@@ -1,0 +1,32 @@
+<resources>
+    <string name="app_name">BackOffice</string>
+    <string name="app_subtitle">BackOffice • Fluent 2</string>
+    <string name="login_title">BackOffice Mobile</string>
+    <string name="login_subtitle">Masuk ke Kasir API v2 untuk melanjutkan</string>
+    <string name="login_server_label">Server API URL</string>
+    <string name="login_username_label">Username</string>
+    <string name="login_password_label">Password</string>
+    <string name="login_button">Masuk</string>
+    <string name="login_footer">BackOffice Fluent 2 • v2.4</string>
+    <string name="login_welcome">Selamat datang kembali, Admin!</string>
+
+    <string name="nav_home">Beranda</string>
+    <string name="nav_master">Master</string>
+    <string name="nav_sales">Penjualan</string>
+    <string name="nav_purchasing">Pembelian</string>
+    <string name="nav_more">Lainnya</string>
+
+    <string name="cd_back">Kembali</string>
+    <string name="cd_sync">Sinkronisasi</string>
+    <string name="cd_profile">Akun &amp; Sesi</string>
+    <string name="cd_close">Tutup</string>
+    <string name="cd_add">Tambah</string>
+    <string name="cd_search">Cari</string>
+
+    <string name="sync_done">Sinkronisasi Kasir API selesai.</string>
+    <string name="conn_title">Terhubung • Kasir API v2</string>
+    <string name="conn_subtitle">Sinkronisasi terakhir: Baru saja</string>
+    <string name="reset_keyword">RESET DATA</string>
+    <string name="reset_done">Cache lokal berhasil direset.</string>
+    <string name="printer_test_sent">Tes cetak label barcode dikirim ke printer.</string>
+</resources>

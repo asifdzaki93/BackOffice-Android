@@ -1,0 +1,6 @@
+{
+  "name": "BackOffice",
+  "description": "Prototipe aplikasi operasional BackOffice Android bergaya Microsoft Fluent 2 dengan penyimpanan lokal Room.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

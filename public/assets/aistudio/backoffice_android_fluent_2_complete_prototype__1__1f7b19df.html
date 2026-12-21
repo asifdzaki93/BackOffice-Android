@@ -1,0 +1,1415 @@
+<!DOCTYPE html>
+<html lang="id" class="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BackOffice Android - Microsoft Fluent 2 Complete Prototype</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['"Segoe UI Variable Display"', '"Segoe UI"', 'Inter', 'system-ui', 'sans-serif'],
+                    },
+                    colors: {
+                        fluent: {
+                            blue: '#0078D4',
+                            blueHover: '#106EBE',
+                            blueLight: '#EFF6FC',
+                            bgLight: '#F3F2F1',
+                            bgDark: '#1B1A19',
+                            surfaceDark: '#252423',
+                            cardDark: '#2B2A29',
+                        }
+                    },
+                    boxShadow: {
+                        'fluent-sm': '0 1.6px 3.6px rgba(0,0,0,0.06), 0 0.3px 0.9px rgba(0,0,0,0.05)',
+                        'fluent-md': '0 4px 14px rgba(0,0,0,0.10), 0 0.6px 1.8px rgba(0,0,0,0.06)',
+                        'fluent-lg': '0 12px 28px rgba(0,0,0,0.16), 0 2px 6px rgba(0,0,0,0.08)',
+                        'phone': '0 28px 70px -14px rgba(0,0,0,0.34), 0 0 0 1px rgba(0,0,0,0.12)',
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+        /* Fluent 2 Surfaces: Mica vs Acrylic */
+        .surface-mica.light-bg {
+            background: linear-gradient(145deg, #EAF3FB 0%, #F3F2F1 45%, #F6F4F2 100%);
+        }
+        .dark .surface-mica.light-bg {
+            background: linear-gradient(145deg, #131C26 0%, #1B1A19 48%, #201E1C 100%);
+        }
+        .surface-acrylic.light-bg {
+            background: radial-gradient(circle at 12% 10%, rgba(0,120,212,0.12), transparent 45%),
+                        radial-gradient(circle at 88% 82%, rgba(0,153,188,0.10), transparent 48%),
+                        #F5F5F5;
+        }
+        .dark .surface-acrylic.light-bg {
+            background: radial-gradient(circle at 12% 10%, rgba(40,134,222,0.16), transparent 45%),
+                        radial-gradient(circle at 88% 82%, rgba(0,183,195,0.10), transparent 48%),
+                        #181818;
+        }
+
+        .acrylic-bar {
+            background: rgba(255, 255, 255, 0.82);
+            backdrop-filter: blur(22px) saturate(145%);
+            -webkit-backdrop-filter: blur(22px) saturate(145%);
+        }
+        .dark .acrylic-bar {
+            background: rgba(37, 36, 35, 0.84);
+            backdrop-filter: blur(22px) saturate(145%);
+            -webkit-backdrop-filter: blur(22px) saturate(145%);
+        }
+
+        /* Animations */
+        .view-enter {
+            animation: viewFadeSlide 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        @keyframes viewFadeSlide {
+            from { opacity: 0; transform: translateY(7px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .sheet-up {
+            animation: sheetSlideUp 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        @keyframes sheetSlideUp {
+            from { transform: translateY(100%); }
+            to { transform: translateY(0); }
+        }
+        .cmd-bar-enter {
+            animation: cmdPop 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        @keyframes cmdPop {
+            from { opacity: 0; transform: translate(-50%, 14px) scale(0.96); }
+            to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+        }
+    </style>
+</head>
+<body class="min-h-screen bg-slate-200/80 dark:bg-neutral-950 flex flex-col items-center justify-center p-2 sm:p-5 font-sans antialiased transition-colors duration-300">
+
+    <!-- External Presentation Controls -->
+    <div class="mb-3 flex flex-wrap items-center justify-center gap-2 text-xs">
+        <div class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/90 dark:bg-neutral-900 border border-black/5 dark:border-white/10 shadow-sm text-neutral-700 dark:text-neutral-200">
+            <span class="w-2.5 h-2.5 rounded-full bg-fluent-blue"></span>
+            <span class="font-semibold">BackOffice Mobile</span>
+            <span class="hidden sm:inline text-neutral-400">• Complete WinUI 3 → Fluent 2</span>
+        </div>
+
+        <button onclick="showLoginOverlay()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/90 dark:bg-neutral-900 border border-black/5 dark:border-white/10 shadow-sm hover:shadow transition font-medium text-neutral-700 dark:text-neutral-200">
+            <span>🔐</span>
+            <span>Login Screen</span>
+        </button>
+
+        <button id="outerThemeBtn" onclick="toggleTheme()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/90 dark:bg-neutral-900 border border-black/5 dark:border-white/10 shadow-sm hover:shadow transition font-medium text-neutral-700 dark:text-neutral-200">
+            <span id="outerThemeIcon">🌙</span>
+            <span id="outerThemeLabel">Mode Gelap</span>
+        </button>
+
+        <button id="outerSurfaceBtn" onclick="toggleSurface()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/90 dark:bg-neutral-900 border border-black/5 dark:border-white/10 shadow-sm hover:shadow transition font-medium text-neutral-700 dark:text-neutral-200">
+            <span class="w-2 h-2 rounded-full bg-sky-500"></span>
+            <span>Surface: <strong id="outerSurfaceLabel">Mica</strong></span>
+        </button>
+    </div>
+
+    <!-- Android Smartphone Shell -->
+    <div class="relative w-full max-w-[396px] h-[832px] max-h-[90vh] bg-neutral-900 rounded-[46px] p-[11px] shadow-phone ring-1 ring-white/20 flex flex-col">
+        <!-- Side Buttons -->
+        <div class="absolute -right-[3px] top-36 w-[3px] h-14 bg-neutral-700 rounded-r-md"></div>
+        <div class="absolute -right-[3px] top-56 w-[3px] h-24 bg-neutral-700 rounded-r-md"></div>
+
+        <!-- Screen Container -->
+        <div id="phoneScreen" class="relative w-full h-full rounded-[36px] overflow-hidden flex flex-col surface-mica light-bg text-neutral-900 dark:text-neutral-100 transition-colors duration-300">
+
+            <!-- Android Status Bar -->
+            <div class="relative z-30 flex items-center justify-between px-6 pt-3 pb-1.5 text-[11.5px] font-semibold select-none shrink-0">
+                <span id="statusClock">23:19</span>
+                <div class="w-3.5 h-3.5 rounded-full bg-neutral-950 ring-2 ring-neutral-800/40 absolute left-1/2 -translate-x-1/2 top-2.5"></div>
+                <div class="flex items-center gap-1.5 opacity-90">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M2 22h20V2L2 22zm18-2h-3v-7h3v7zm-5 0h-3v-4h3v4zm-5 0H7v-2h3v2z"/></svg>
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M12 18c1.1 0 2 .9 2 2s-.9 2-2 2-2-.9-2-2 .9-2 2-2zm-4.9-2.3l1.4 1.4C9.4 16.4 10.6 16 12 16s2.6.4 3.5 1.1l1.4-1.4C15.6 14.6 13.9 14 12 14s-3.6.6-4.9 1.7zm-2.8-2.8l1.4 1.4C7.3 13 9.5 12 12 12s4.7 1 6.3 2.3l1.4-1.4C17.7 11.1 15 10 12 10s-5.7 1.1-7.7 2.9zM1.5 10l1.4 1.4C5.4 9.3 8.5 8 12 8s6.6 1.3 9.1 3.4L22.5 10C19.6 7.5 16 6 12 6s-7.6 1.5-10.5 4z"/></svg>
+                    <div class="w-5 h-2.5 border border-current rounded-[3px] p-[1px] flex items-center">
+                        <div class="w-4/5 h-full bg-current rounded-[1px]"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Fluent 2 Top App Bar -->
+            <header class="relative z-20 px-4 py-2.5 flex items-center justify-between border-b border-black/[0.06] dark:border-white/[0.08] acrylic-bar shrink-0">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <button id="headerBackBtn" onclick="goBackToMore()" class="hidden p-1.5 -ml-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition">
+                        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+                    </button>
+                    <div id="headerLogo" class="w-8 h-8 rounded-xl bg-fluent-blue flex items-center justify-center text-white shadow-sm shrink-0">
+                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+                    </div>
+                    <div class="min-w-0">
+                        <h1 id="headerTitle" class="text-[16.5px] font-semibold leading-tight tracking-tight truncate">Beranda</h1>
+                        <p id="headerSubtitle" class="text-[10.5px] text-neutral-500 dark:text-neutral-400 leading-none truncate">BackOffice • Fluent 2</p>
+                    </div>
+                </div>
+
+                <div class="flex items-center gap-1 shrink-0">
+                    <button onclick="openToast('Sinkronisasi Kasir API selesai.')" title="Sinkronisasi" class="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition text-neutral-700 dark:text-neutral-200">
+                        <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                    </button>
+                    <button onclick="openProfileMenu()" title="Akun & Sesi" class="ml-0.5 w-8 h-8 rounded-full bg-gradient-to-br from-fluent-blue to-sky-500 text-white text-[11px] font-semibold flex items-center justify-center ring-2 ring-white dark:ring-neutral-800 shadow-sm active:scale-95 transition">
+                        AD
+                    </button>
+                </div>
+            </header>
+
+            <!-- Main Scrollable Viewport -->
+            <main id="mainScroll" class="flex-1 overflow-y-auto no-scrollbar px-3.5 pt-3.5 pb-28 space-y-3.5">
+
+                <!-- ================= 1. HOME PAGE ================= -->
+                <section id="view-home" class="app-view view-enter space-y-3.5">
+                    <!-- ConnectionStatusBanner -->
+                    <div id="connBanner" class="px-3.5 py-2.5 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/60 flex items-center justify-between gap-2 shadow-fluent-sm">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <span class="relative flex h-2.5 w-2.5 shrink-0">
+                                <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                                <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+                            </span>
+                            <div class="min-w-0">
+                                <p class="text-[12px] font-semibold text-emerald-800 dark:text-emerald-300 leading-tight truncate">Terhubung • Kasir API v2</p>
+                                <p class="text-[10.5px] text-emerald-700/80 dark:text-emerald-400/80 truncate">Sinkronisasi terakhir: Baru saja</p>
+                            </div>
+                        </div>
+                        <button onclick="document.getElementById('connBanner').classList.add('hidden')" class="p-1 rounded-lg text-emerald-700/70 dark:text-emerald-400/70 hover:bg-emerald-500/10 transition">
+                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                        </button>
+                    </div>
+
+                    <!-- 2x2 KPI Cards Grid -->
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <div onclick="switchTab('sales')" class="cursor-pointer p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm active:scale-[0.98] transition">
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">Omzet Hari Ini</span>
+                                <span class="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-fluent-blue dark:text-sky-400">
+                                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+                                </span>
+                            </div>
+                            <div class="text-[16px] font-bold tracking-tight">Rp 14,8 Jt</div>
+                            <div class="mt-1 inline-flex items-center gap-1 text-[10.5px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                <span>▲ 18,4%</span><span class="text-neutral-400 font-normal">vs kemarin</span>
+                            </div>
+                        </div>
+
+                        <div onclick="switchTab('sales')" class="cursor-pointer p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm active:scale-[0.98] transition">
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">Transaksi</span>
+                                <span class="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400">
+                                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/></svg>
+                                </span>
+                            </div>
+                            <div class="text-[16px] font-bold tracking-tight">94 Struk</div>
+                            <div class="mt-1 inline-flex items-center gap-1 text-[10.5px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                <span>▲ 12%</span><span class="text-neutral-400 font-normal">lunas</span>
+                            </div>
+                        </div>
+
+                        <div onclick="switchTab('inventory', true)" class="cursor-pointer p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm active:scale-[0.98] transition">
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">Nilai Stok</span>
+                                <span class="p-1.5 rounded-lg bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400">
+                                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/></svg>
+                                </span>
+                            </div>
+                            <div class="text-[16px] font-bold tracking-tight">Rp 182,5 Jt</div>
+                            <div class="mt-1 inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-600 dark:text-amber-400">
+                                <span>● 2 menipis</span>
+                            </div>
+                        </div>
+
+                        <div onclick="switchTab('purchasing')" class="cursor-pointer p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm active:scale-[0.98] transition">
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">Pembelian PO</span>
+                                <span class="p-1.5 rounded-lg bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400">
+                                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+                                </span>
+                            </div>
+                            <div class="text-[16px] font-bold tracking-tight">4 Aktif</div>
+                            <div class="mt-1 inline-flex items-center gap-1 text-[10.5px] font-medium text-neutral-500 dark:text-neutral-400">
+                                <span>Rp 28,4 Jt ETA</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- TrendAreaChart (7-Day Sales Trend) -->
+                    <div class="p-4 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm">
+                        <div class="flex items-center justify-between mb-2.5">
+                            <div>
+                                <h3 class="text-[13.5px] font-semibold">Tren Penjualan (7 Hari)</h3>
+                                <p class="text-[10.5px] text-neutral-500 dark:text-neutral-400">Grafik Area • Dalam juta Rp</p>
+                            </div>
+                            <span class="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-900/30 text-fluent-blue dark:text-sky-400 text-[10.5px] font-semibold">Total Rp 78,4 Jt</span>
+                        </div>
+                        <svg viewBox="0 0 320 118" class="w-full h-28 overflow-visible">
+                            <defs>
+                                <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="0%" stop-color="#0078D4" stop-opacity="0.32"/>
+                                    <stop offset="100%" stop-color="#0078D4" stop-opacity="0.01"/>
+                                </linearGradient>
+                            </defs>
+                            <line x1="0" y1="22" x2="320" y2="22" stroke="currentColor" class="text-black/[0.05] dark:text-white/[0.06]" stroke-dasharray="3 3"/>
+                            <line x1="0" y1="54" x2="320" y2="54" stroke="currentColor" class="text-black/[0.05] dark:text-white/[0.06]" stroke-dasharray="3 3"/>
+                            <line x1="0" y1="86" x2="320" y2="86" stroke="currentColor" class="text-black/[0.08] dark:text-white/[0.08]"/>
+                            <path d="M12,72 L61,56 L110,64 L159,40 L208,45 L257,24 L306,18 L306,86 L12,86 Z" fill="url(#areaGrad)"/>
+                            <path d="M12,72 L61,56 L110,64 L159,40 L208,45 L257,24 L306,18" fill="none" stroke="#0078D4" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+                            <circle cx="12" cy="72" r="3" fill="#0078D4"/>
+                            <circle cx="61" cy="56" r="3" fill="#0078D4"/>
+                            <circle cx="110" cy="64" r="3" fill="#0078D4"/>
+                            <circle cx="159" cy="40" r="3" fill="#0078D4"/>
+                            <circle cx="208" cy="45" r="3" fill="#0078D4"/>
+                            <circle cx="257" cy="24" r="3" fill="#0078D4"/>
+                            <circle cx="306" cy="18" r="4" fill="#fff" stroke="#0078D4" stroke-width="2.5"/>
+                            <g class="text-[9.5px] fill-neutral-500 dark:fill-neutral-400" text-anchor="middle">
+                                <text x="12" y="106">Sen</text><text x="61" y="106">Sel</text><text x="110" y="106">Rab</text><text x="159" y="106">Kam</text><text x="208" y="106">Jum</text><text x="257" y="106">Sab</text><text x="306" y="106" font-weight="600" fill="#0078D4">Min</text>
+                            </g>
+                        </svg>
+                    </div>
+
+                    <!-- ComboBarLineChart (Revenue vs Transactions) -->
+                    <div class="p-4 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm">
+                        <div class="flex items-center justify-between mb-2">
+                            <div>
+                                <h3 class="text-[13.5px] font-semibold">Omzet vs Transaksi</h3>
+                                <p class="text-[10.5px] text-neutral-500 dark:text-neutral-400">Grafik Kombinasi • Performa mingguan</p>
+                            </div>
+                            <div class="flex items-center gap-2 text-[10px] text-neutral-500">
+                                <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-fluent-blue"></span>Omzet</span>
+                                <span class="flex items-center gap-1"><span class="w-2 h-0.5 bg-amber-500"></span>Trx</span>
+                            </div>
+                        </div>
+                        <svg viewBox="0 0 320 112" class="w-full h-28">
+                            <rect x="16" y="48" width="20" height="40" rx="5" fill="#0078D4" fill-opacity="0.82"/>
+                            <rect x="61" y="34" width="20" height="54" rx="5" fill="#0078D4" fill-opacity="0.82"/>
+                            <rect x="106" y="54" width="20" height="34" rx="5" fill="#0078D4" fill-opacity="0.82"/>
+                            <rect x="151" y="28" width="20" height="60" rx="5" fill="#0078D4" fill-opacity="0.82"/>
+                            <rect x="196" y="38" width="20" height="50" rx="5" fill="#0078D4" fill-opacity="0.82"/>
+                            <rect x="241" y="18" width="20" height="70" rx="5" fill="#0078D4"/>
+                            <rect x="286" y="24" width="20" height="64" rx="5" fill="#0078D4" fill-opacity="0.88"/>
+                            <path d="M26,42 L71,36 L116,50 L161,22 L206,30 L251,14 L296,20" fill="none" stroke="#F59E0B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                            <circle cx="26" cy="42" r="2.8" fill="#F59E0B"/><circle cx="71" cy="36" r="2.8" fill="#F59E0B"/><circle cx="116" cy="50" r="2.8" fill="#F59E0B"/><circle cx="161" cy="22" r="2.8" fill="#F59E0B"/><circle cx="206" cy="30" r="2.8" fill="#F59E0B"/><circle cx="251" cy="14" r="3.2" fill="#F59E0B"/><circle cx="296" cy="20" r="2.8" fill="#F59E0B"/>
+                            <g class="text-[9.5px] fill-neutral-500 dark:fill-neutral-400" text-anchor="middle">
+                                <text x="26" y="104">M1</text><text x="71" y="104">M2</text><text x="116" y="104">M3</text><text x="161" y="104">M4</text><text x="206" y="104">M5</text><text x="251" y="104">M6</text><text x="296" y="104">M7</text>
+                            </g>
+                        </svg>
+                    </div>
+
+                    <!-- CategoryPieChart (Donut Chart) -->
+                    <div class="p-4 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm">
+                        <h3 class="text-[13.5px] font-semibold">Penjualan per Kategori</h3>
+                        <p class="text-[10.5px] text-neutral-500 dark:text-neutral-400 mb-3">Diagram Kategori • Bulan berjalan</p>
+                        <div class="flex items-center gap-4">
+                            <div class="relative w-24 h-24 shrink-0">
+                                <svg viewBox="0 0 42 42" class="w-full h-full -rotate-90">
+                                    <circle cx="21" cy="21" r="15.915" fill="transparent" stroke="#0078D4" stroke-width="5.5" stroke-dasharray="45 55" stroke-dashoffset="0"/>
+                                    <circle cx="21" cy="21" r="15.915" fill="transparent" stroke="#00B7C3" stroke-width="5.5" stroke-dasharray="28 72" stroke-dashoffset="-45"/>
+                                    <circle cx="21" cy="21" r="15.915" fill="transparent" stroke="#8764B8" stroke-width="5.5" stroke-dasharray="17 83" stroke-dashoffset="-73"/>
+                                    <circle cx="21" cy="21" r="15.915" fill="transparent" stroke="#F59E0B" stroke-width="5.5" stroke-dasharray="10 90" stroke-dashoffset="-90"/>
+                                </svg>
+                                <div class="absolute inset-0 flex flex-col items-center justify-center leading-none">
+                                    <span class="text-[11px] font-bold">100%</span>
+                                    <span class="text-[8.5px] text-neutral-400 mt-0.5">Total</span>
+                                </div>
+                            </div>
+                            <div class="flex-1 space-y-1.5 text-[11.5px]">
+                                <div class="flex items-center justify-between"><span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-[#0078D4]"></span>Sembako</span><strong class="font-semibold">45%</strong></div>
+                                <div class="flex items-center justify-between"><span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-[#00B7C3]"></span>Minuman</span><strong class="font-semibold">28%</strong></div>
+                                <div class="flex items-center justify-between"><span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-[#8764B8]"></span>Snack</span><strong class="font-semibold">17%</strong></div>
+                                <div class="flex items-center justify-between"><span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-[#F59E0B]"></span>Lainnya</span><strong class="font-semibold">10%</strong></div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ================= 2. MASTER PAGE (Items, Customers, Suppliers, Employees) ================= -->
+                <section id="view-master" class="app-view hidden view-enter space-y-3">
+                    <!-- Master Sub-Tabs (Matches MasterPage.xaml in zip) -->
+                    <div class="grid grid-cols-4 gap-1 p-1 rounded-xl bg-black/[0.05] dark:bg-white/[0.08] text-[11px] font-medium">
+                        <button onclick="switchMasterTab('items')" id="mtab-items" class="py-1.5 rounded-lg bg-white dark:bg-fluent-cardDark shadow-sm text-fluent-blue dark:text-sky-400 transition">Barang</button>
+                        <button onclick="switchMasterTab('customers')" id="mtab-customers" class="py-1.5 rounded-lg text-neutral-600 dark:text-neutral-300 transition">Pelanggan</button>
+                        <button onclick="switchMasterTab('suppliers')" id="mtab-suppliers" class="py-1.5 rounded-lg text-neutral-600 dark:text-neutral-300 transition">Pemasok</button>
+                        <button onclick="switchMasterTab('employees')" id="mtab-employees" class="py-1.5 rounded-lg text-neutral-600 dark:text-neutral-300 transition">Karyawan</button>
+                    </div>
+
+                    <!-- Master Tab: Barang -->
+                    <div id="master-panel-items" class="space-y-3">
+                        <div class="relative">
+                            <svg class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                            <input id="masterSearch" oninput="renderMasterItems()" type="text" placeholder="Cari SKU, barcode, atau nama barang..." class="w-full pl-9 pr-4 py-2.5 text-[13px] rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] focus:outline-none focus:ring-2 focus:ring-fluent-blue/40">
+                        </div>
+
+                        <!-- Category & Stock Filter Chips -->
+                        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                            <select id="masterCatFilter" onchange="renderMasterItems()" class="px-2.5 py-1 rounded-full text-[11px] font-medium bg-white dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] text-neutral-700 dark:text-neutral-200 focus:outline-none">
+                                <option value="Semua">Semua Kategori</option>
+                                <option value="Sembako">Sembako</option>
+                                <option value="Minuman">Minuman</option>
+                                <option value="Snack">Snack</option>
+                            </select>
+                            <select id="masterStockFilter" onchange="renderMasterItems()" class="px-2.5 py-1 rounded-full text-[11px] font-medium bg-white dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] text-neutral-700 dark:text-neutral-200 focus:outline-none">
+                                <option value="Semua">Semua Stok</option>
+                                <option value="Tersedia">Tersedia (&gt;6)</option>
+                                <option value="Menipis">Menipis (1-6)</option>
+                                <option value="Habis">Habis (0)</option>
+                            </select>
+                        </div>
+
+                        <div class="flex items-center justify-between gap-1.5">
+                            <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                                <button onclick="sortMaster('name')" id="sort-name" class="sort-pill px-3 py-1 rounded-full text-[11.5px] font-medium bg-fluent-blue text-white transition whitespace-nowrap">Nama ↑</button>
+                                <button onclick="sortMaster('price')" id="sort-price" class="sort-pill px-3 py-1 rounded-full text-[11.5px] font-medium bg-white dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] text-neutral-600 dark:text-neutral-300 transition whitespace-nowrap">Harga</button>
+                                <button onclick="sortMaster('stock')" id="sort-stock" class="sort-pill px-3 py-1 rounded-full text-[11.5px] font-medium bg-white dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] text-neutral-600 dark:text-neutral-300 transition whitespace-nowrap">Stok</button>
+                            </div>
+                            <button onclick="toggleSelectAllMaster()" class="text-[11px] font-semibold text-fluent-blue dark:text-sky-400 whitespace-nowrap px-1">Pilih Semua</button>
+                        </div>
+
+                        <div id="masterItemList" class="space-y-2.5"></div>
+                    </div>
+
+                    <!-- Master Tab: Pelanggan (CustomersTabView) -->
+                    <div id="master-panel-customers" class="hidden space-y-2.5">
+                        <div class="relative">
+                            <svg class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                            <input id="customerSearch" oninput="renderCustomers()" type="text" placeholder="Cari nama atau no. telepon pelanggan..." class="w-full pl-9 pr-4 py-2 text-[12.5px] rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] focus:outline-none">
+                        </div>
+                        <div class="flex items-center justify-between gap-2">
+                            <select id="customerTierFilter" onchange="renderCustomers()" class="px-2.5 py-1 rounded-full text-[11px] font-medium bg-white dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1]">
+                                <option value="Semua">Semua Tier</option>
+                                <option value="VIP">VIP</option>
+                                <option value="Retail">Retail</option>
+                                <option value="Grosir">Grosir</option>
+                            </select>
+                            <button onclick="openCustomerBulkOptions()" class="text-[11px] font-semibold text-fluent-blue dark:text-sky-400 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-900/30">Opsi Massal</button>
+                        </div>
+                        <div id="masterCustomerList" class="space-y-2.5"></div>
+                    </div>
+
+                    <!-- Master Tab: Pemasok (SuppliersTabView) -->
+                    <div id="master-panel-suppliers" class="hidden space-y-2.5">
+                        <div class="relative">
+                            <svg class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                            <input id="supplierSearch" oninput="renderSuppliers()" type="text" placeholder="Cari nama atau kontak pemasok..." class="w-full pl-9 pr-4 py-2 text-[12.5px] rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] focus:outline-none">
+                        </div>
+                        <div id="masterSupplierList" class="space-y-2.5"></div>
+                    </div>
+
+                    <!-- Master Tab: Karyawan (EmployeesTabView) -->
+                    <div id="master-panel-employees" class="hidden space-y-2.5">
+                        <div class="relative">
+                            <svg class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                            <input id="employeeSearch" oninput="renderEmployees()" type="text" placeholder="Cari nama, peran, atau shift..." class="w-full pl-9 pr-4 py-2 text-[12.5px] rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] focus:outline-none">
+                        </div>
+                        <div id="masterEmployeeList" class="space-y-2.5"></div>
+                    </div>
+                </section>
+
+                <!-- ================= 3. SALES PAGE ================= -->
+                <section id="view-sales" class="app-view hidden view-enter space-y-3">
+                    <div class="flex gap-2">
+                        <div class="relative flex-1">
+                            <svg class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                            <input id="salesSearch" oninput="renderSales()" type="text" placeholder="Cari ID struk / pelanggan..." class="w-full pl-9 pr-3 py-2 text-[12.5px] rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] focus:outline-none">
+                        </div>
+                        <select id="salesMethodFilter" onchange="renderSales()" class="px-2.5 py-2 rounded-2xl text-[11.5px] font-medium bg-white dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] focus:outline-none">
+                            <option value="Semua">Metode</option>
+                            <option value="QRIS">QRIS</option>
+                            <option value="Tunai">Tunai</option>
+                            <option value="Transfer">Transfer</option>
+                            <option value="Debit">Debit</option>
+                        </select>
+                    </div>
+                    <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                        <button data-sales-filter="Semua" class="sales-chip px-3.5 py-1.5 rounded-full text-xs font-medium bg-fluent-blue text-white shadow-sm whitespace-nowrap transition">Semua</button>
+                        <button data-sales-filter="Lunas" class="sales-chip px-3.5 py-1.5 rounded-full text-xs font-medium bg-white dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] text-neutral-700 dark:text-neutral-300 whitespace-nowrap transition">Lunas</button>
+                        <button data-sales-filter="Pending" class="sales-chip px-3.5 py-1.5 rounded-full text-xs font-medium bg-white dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] text-neutral-700 dark:text-neutral-300 whitespace-nowrap transition">Pending</button>
+                        <button data-sales-filter="Batal" class="sales-chip px-3.5 py-1.5 rounded-full text-xs font-medium bg-white dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] text-neutral-700 dark:text-neutral-300 whitespace-nowrap transition">Batal</button>
+                    </div>
+                    <div id="salesList" class="space-y-2.5"></div>
+                </section>
+
+                <!-- ================= 4. PURCHASING PAGE ================= -->
+                <section id="view-purchasing" class="app-view hidden view-enter space-y-3">
+                    <div class="p-3.5 rounded-2xl bg-gradient-to-r from-[#0078D4] to-[#005A9E] text-white shadow-fluent-sm flex items-center justify-between">
+                        <div>
+                            <p class="text-[10.5px] uppercase tracking-wider text-sky-100">Pesanan Pembelian Aktif</p>
+                            <h3 id="poSummaryText" class="text-base font-bold mt-0.5">4 Pesanan • Rp 28.450.000</h3>
+                        </div>
+                        <button onclick="openNewPoSheet()" class="px-3 py-1.5 rounded-xl bg-white/20 hover:bg-white/30 text-xs font-semibold backdrop-blur transition">+ PO</button>
+                    </div>
+                    <div class="flex gap-2">
+                        <div class="relative flex-1">
+                            <svg class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                            <input id="poSearch" oninput="renderPurchasing()" type="text" placeholder="Cari no. PO / pemasok..." class="w-full pl-9 pr-3 py-2 text-[12.5px] rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] focus:outline-none">
+                        </div>
+                        <select id="poStatusFilter" onchange="renderPurchasing()" class="px-2.5 py-2 rounded-2xl text-[11.5px] font-medium bg-white dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] focus:outline-none">
+                            <option value="Semua">Status</option>
+                            <option value="Menunggu">Menunggu</option>
+                            <option value="Dikirim">Dikirim</option>
+                            <option value="Diterima">Diterima</option>
+                        </select>
+                    </div>
+                    <div id="purchasingList" class="space-y-2.5"></div>
+                </section>
+
+                <!-- ================= 5. LAINNYA (MORE HUB) ================= -->
+                <section id="view-more" class="app-view hidden view-enter space-y-3">
+                    <p class="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 px-1">Modul BackOffice Lainnya</p>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <button onclick="switchTab('inventory', true)" class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm text-left hover:border-fluent-blue/40 active:scale-[0.98] transition">
+                            <div class="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-fluent-blue dark:text-sky-400 flex items-center justify-center mb-2.5">
+                                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/></svg>
+                            </div>
+                            <h4 class="text-[13px] font-semibold">Inventori</h4>
+                            <p class="text-[10.5px] text-neutral-500 dark:text-neutral-400 mt-0.5">Opname & penyesuaian</p>
+                        </button>
+
+                        <button onclick="switchTab('finance', true)" class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm text-left hover:border-fluent-blue/40 active:scale-[0.98] transition">
+                            <div class="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mb-2.5">
+                                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+                            </div>
+                            <h4 class="text-[13px] font-semibold">Keuangan</h4>
+                            <p class="text-[10.5px] text-neutral-500 dark:text-neutral-400 mt-0.5">Arus kas & saldo</p>
+                        </button>
+
+                        <button onclick="switchTab('reports', true)" class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm text-left hover:border-fluent-blue/40 active:scale-[0.98] transition">
+                            <div class="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mb-2.5">
+                                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+                            </div>
+                            <h4 class="text-[13px] font-semibold">Laporan Analitik</h4>
+                            <p class="text-[10.5px] text-neutral-500 dark:text-neutral-400 mt-0.5">Ringkasan & grafik</p>
+                        </button>
+
+                        <button onclick="switchTab('pdfreports', true)" class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm text-left hover:border-fluent-blue/40 active:scale-[0.98] transition">
+                            <div class="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center mb-2.5">
+                                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg>
+                            </div>
+                            <h4 class="text-[13px] font-semibold">Laporan PDF</h4>
+                            <p class="text-[10.5px] text-neutral-500 dark:text-neutral-400 mt-0.5">Ekspor dokumen PDF</p>
+                        </button>
+
+                        <button onclick="switchTab('admin', true)" class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm text-left hover:border-fluent-blue/40 active:scale-[0.98] transition">
+                            <div class="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center mb-2.5">
+                                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                            </div>
+                            <h4 class="text-[13px] font-semibold">Admin</h4>
+                            <p class="text-[10.5px] text-neutral-500 dark:text-neutral-400 mt-0.5">Peran & akses pengguna</p>
+                        </button>
+
+                        <button onclick="switchTab('settings', true)" class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm text-left hover:border-fluent-blue/40 active:scale-[0.98] transition">
+                            <div class="w-9 h-9 rounded-xl bg-slate-100 dark:bg-neutral-800 text-slate-600 dark:text-neutral-300 flex items-center justify-center mb-2.5">
+                                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                            </div>
+                            <h4 class="text-[13px] font-semibold">Pengaturan</h4>
+                            <p class="text-[10.5px] text-neutral-500 dark:text-neutral-400 mt-0.5">Tema & Printer Barcode</p>
+                        </button>
+                    </div>
+                </section>
+
+                <!-- ================= SUB-VIEW: INVENTORY ================= -->
+                <section id="view-inventory" class="app-view hidden view-enter space-y-3">
+                    <div class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm flex items-center justify-between">
+                        <div>
+                            <h3 class="text-sm font-semibold">Stok Opname Cepat</h3>
+                            <p class="text-[11px] text-neutral-500">Inventori • Gudang Utama</p>
+                        </div>
+                        <button onclick="openToast('Jadwal & penyesuaian stok opname disimpan.')" class="px-3 py-1.5 rounded-xl bg-fluent-blue text-white text-xs font-medium">Simpan</button>
+                    </div>
+                    <div id="inventoryList" class="space-y-2.5"></div>
+                </section>
+
+                <!-- ================= SUB-VIEW: FINANCE ================= -->
+                <section id="view-finance" class="app-view hidden view-enter space-y-3">
+                    <div class="p-4 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-fluent-md">
+                        <p class="text-[11px] text-emerald-100 uppercase tracking-wider">Saldo Kas & Bank</p>
+                        <h3 class="text-2xl font-bold mt-1">Rp 142.650.000</h3>
+                        <div class="mt-3 pt-3 border-t border-white/20 grid grid-cols-2 gap-2 text-xs">
+                            <div><span class="text-emerald-100">Pemasukan</span><p class="font-semibold text-sm">+ Rp 48,2 Jt</p></div>
+                            <div><span class="text-emerald-100">Pengeluaran</span><p class="font-semibold text-sm">- Rp 19,4 Jt</p></div>
+                        </div>
+                    </div>
+                    <div class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm space-y-2.5">
+                        <h4 class="text-xs font-semibold uppercase tracking-wider text-neutral-400">Mutasi Terakhir</h4>
+                        <div class="flex justify-between text-xs py-1.5 border-b border-black/[0.05] dark:border-white/[0.06]"><span>Setoran Penjualan Harian</span><span class="font-semibold text-emerald-600">+ Rp 14.800.000</span></div>
+                        <div class="flex justify-between text-xs py-1.5 border-b border-black/[0.05] dark:border-white/[0.06]"><span>Pembayaran PO #PO-2026-091</span><span class="font-semibold text-rose-500">- Rp 6.200.000</span></div>
+                        <div class="flex justify-between text-xs py-1.5"><span>Biaya Listrik & Internet Toko</span><span class="font-semibold text-rose-500">- Rp 1.450.000</span></div>
+                    </div>
+                </section>
+
+                <!-- ================= SUB-VIEW: REPORTS (Analytics - ReportsPage.xaml) ================= -->
+                <section id="view-reports" class="app-view hidden view-enter space-y-3">
+                    <div class="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                        <button onclick="openToast('Filter: Bulan Ini')" class="px-3 py-1 rounded-full bg-fluent-blue text-white text-xs font-medium whitespace-nowrap">Bulan Ini</button>
+                        <button onclick="openToast('Filter: Kuartal 4')" class="px-3 py-1 rounded-full bg-white dark:bg-fluent-cardDark border border-black/10 dark:border-white/10 text-xs font-medium whitespace-nowrap">Kuartal 4</button>
+                        <button onclick="openToast('Filter: Tahun 2026')" class="px-3 py-1 rounded-full bg-white dark:bg-fluent-cardDark border border-black/10 dark:border-white/10 text-xs font-medium whitespace-nowrap">Tahun 2026</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <div class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm">
+                            <p class="text-[11px] text-neutral-500">Laba Kotor</p>
+                            <p class="text-base font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">Rp 32,4 Jt</p>
+                        </div>
+                        <div class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm">
+                            <p class="text-[11px] text-neutral-500">Margin Rata-rata</p>
+                            <p class="text-base font-bold text-fluent-blue dark:text-sky-400 mt-0.5">24,8%</p>
+                        </div>
+                    </div>
+                    <div class="p-4 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm space-y-2.5">
+                        <h4 class="text-sm font-semibold">Produk Terlaris</h4>
+                        <div class="flex justify-between items-center text-xs py-1 border-b border-black/[0.05] dark:border-white/[0.06]"><span>1. Beras Pandan Wangi 5kg</span><span class="font-semibold">412 terjual</span></div>
+                        <div class="flex justify-between items-center text-xs py-1 border-b border-black/[0.05] dark:border-white/[0.06]"><span>2. Minyak Goreng 2L</span><span class="font-semibold">380 terjual</span></div>
+                        <div class="flex justify-between items-center text-xs py-1"><span>3. Kopi Susu Gula Aren 1L</span><span class="font-semibold">215 terjual</span></div>
+                    </div>
+                    <button onclick="switchTab('pdfreports', true)" class="w-full py-2.5 rounded-xl bg-fluent-blue text-white text-xs font-semibold shadow-sm">Buka Pusat Ekspor PDF</button>
+                </section>
+
+                <!-- ================= SUB-VIEW: PDF REPORTS (PdfReportsPage.xaml) ================= -->
+                <section id="view-pdfreports" class="app-view hidden view-enter space-y-2.5">
+                    <div class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm flex items-center justify-between gap-2">
+                        <div>
+                            <h4 class="text-sm font-semibold">Laporan Penjualan Bulanan</h4>
+                            <p class="text-[11px] text-neutral-500">Laporan PDF • Desember 2026</p>
+                        </div>
+                        <button onclick="openToast('Mengunduh Laporan_Penjualan_Des2026.pdf')" class="px-3 py-1.5 rounded-xl bg-fluent-blue text-white text-xs font-medium shrink-0">Unduh PDF</button>
+                    </div>
+                    <div class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm flex items-center justify-between gap-2">
+                        <div>
+                            <h4 class="text-sm font-semibold">Laporan Valuasi Stok Gudang</h4>
+                            <p class="text-[11px] text-neutral-500">Laporan Inventori • 6 kategori aktif</p>
+                        </div>
+                        <button onclick="openToast('Mengunduh Valuasi_Stok_Des2026.pdf')" class="px-3 py-1.5 rounded-xl bg-fluent-blue text-white text-xs font-medium shrink-0">Unduh PDF</button>
+                    </div>
+                    <div class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm flex items-center justify-between gap-2">
+                        <div>
+                            <h4 class="text-sm font-semibold">Rekap Pajak & Laba Rugi</h4>
+                            <p class="text-[11px] text-neutral-500">Laporan Keuangan • PPN 11%</p>
+                        </div>
+                        <button onclick="openToast('Mengunduh Rekap_Pajak_Des2026.pdf')" class="px-3 py-1.5 rounded-xl bg-fluent-blue text-white text-xs font-medium shrink-0">Unduh PDF</button>
+                    </div>
+                </section>
+
+                <!-- ================= SUB-VIEW: ADMIN ================= -->
+                <section id="view-admin" class="app-view hidden view-enter space-y-2.5">
+                    <div class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm flex items-center justify-between">
+                        <div><h4 class="text-sm font-semibold">Super Administrator</h4><p class="text-[11px] text-neutral-500">Akses penuh semua modul</p></div>
+                        <span class="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-blue-50 text-fluent-blue dark:bg-blue-900/30 dark:text-sky-400">1 User</span>
+                    </div>
+                    <div class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm flex items-center justify-between">
+                        <div><h4 class="text-sm font-semibold">Manager Toko</h4><p class="text-[11px] text-neutral-500">Master, Sales, Purchasing, Reports</p></div>
+                        <span class="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">2 User</span>
+                    </div>
+                    <div class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm flex items-center justify-between">
+                        <div><h4 class="text-sm font-semibold">Kasir / Operator</h4><p class="text-[11px] text-neutral-500">Transaksi & Cek Stok saja</p></div>
+                        <span class="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400">5 User</span>
+                    </div>
+                    <div class="p-3.5 rounded-2xl bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/50 space-y-2 mt-2">
+                        <h4 class="text-xs font-semibold text-rose-700 dark:text-rose-400">Zona Berbahaya</h4>
+                        <button onclick="openTypedConfirm('RESET DATA', 'Tindakan ini akan mereset cache lokal & sinkronisasi ulang dari server.', () => openToast('Cache lokal berhasil direset.'))" class="w-full py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold">Reset Cache Lokal</button>
+                    </div>
+                </section>
+
+                <!-- ================= SUB-VIEW: SETTINGS ================= -->
+                <section id="view-settings" class="app-view hidden view-enter space-y-3">
+                    <div class="rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm overflow-hidden divide-y divide-black/[0.05] dark:divide-white/[0.06]">
+                        <div class="px-4 py-2 text-[10.5px] font-semibold uppercase tracking-wider text-neutral-400">Tampilan & Bahasa</div>
+                        <div class="px-4 py-3 flex items-center justify-between">
+                            <div><p class="text-sm font-medium">Mode Gelap</p><p class="text-[11px] text-neutral-500">Beralih tema Terang / Gelap</p></div>
+                            <button onclick="toggleTheme()" class="px-3 py-1.5 rounded-lg bg-black/5 dark:bg-white/10 text-xs font-medium"><span id="settingsThemeLabel">Aktifkan Gelap</span></button>
+                        </div>
+                        <div class="px-4 py-3 flex items-center justify-between">
+                            <div><p class="text-sm font-medium">Backdrop Surface</p><p class="text-[11px] text-neutral-500">Gaya latar Mica / Acrylic</p></div>
+                            <button onclick="toggleSurface()" class="px-3 py-1.5 rounded-lg bg-black/5 dark:bg-white/10 text-xs font-medium"><span id="settingsSurfaceLabel">Mica</span></button>
+                        </div>
+                        <div class="px-4 py-3 flex items-center justify-between">
+                            <div><p class="text-sm font-medium">Bahasa Aplikasi</p><p class="text-[11px] text-neutral-500">Lokalisasi antarmuka</p></div>
+                            <select class="px-2.5 py-1.5 rounded-lg bg-black/5 dark:bg-white/10 text-xs font-medium">
+                                <option>Bahasa Indonesia</option>
+                                <option>English (US)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm p-4 space-y-3">
+                        <div class="flex items-center justify-between">
+                            <div><h4 class="text-sm font-semibold">Pengaturan Printer Barcode</h4><p class="text-[11px] text-neutral-500">Konfigurasi cetak label thermal</p></div>
+                        </div>
+                        <div class="grid grid-cols-2 gap-2.5 text-xs">
+                            <div>
+                                <label class="text-neutral-500 block mb-1">Ukuran Label</label>
+                                <select class="w-full p-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10">
+                                    <option>33 x 15 mm (3 Kolom)</option>
+                                    <option>40 x 30 mm (1 Kolom)</option>
+                                    <option>50 x 30 mm (Standar)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="text-neutral-500 block mb-1">Resolusi (DPI)</label>
+                                <select class="w-full p-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10">
+                                    <option>203 DPI</option>
+                                    <option>300 DPI</option>
+                                </select>
+                            </div>
+                        </div>
+                        <button onclick="openToast('Tes cetak label barcode dikirim ke printer.')" class="w-full py-2.5 rounded-xl bg-fluent-blue hover:bg-fluent-blueHover text-white text-xs font-semibold shadow-sm transition">Tes Cetak Label</button>
+                    </div>
+                </section>
+            </main>
+
+            <!-- Floating Fluent Command Bar (Shown when Master items are selected) -->
+            <div id="bulkCommandBar" class="hidden cmd-bar-enter absolute left-1/2 -translate-x-1/2 bottom-[84px] z-30 w-[92%] px-3 py-2 rounded-2xl bg-neutral-900/95 dark:bg-white/95 text-white dark:text-neutral-900 shadow-fluent-lg backdrop-blur flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2 pl-1">
+                    <span id="selectedCountBadge" class="w-6 h-6 rounded-full bg-fluent-blue text-white text-xs font-bold flex items-center justify-center">0</span>
+                    <span class="text-xs font-medium">dipilih</span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                    <button onclick="openBulkSheet('pricing')" class="px-2.5 py-1.5 rounded-xl bg-white/15 dark:bg-black/10 hover:bg-white/25 text-[11px] font-semibold transition">Harga</button>
+                    <button onclick="openBulkSheet('attributes')" class="px-2.5 py-1.5 rounded-xl bg-white/15 dark:bg-black/10 hover:bg-white/25 text-[11px] font-semibold transition">Atribut</button>
+                    <button onclick="openBulkSheet('barcode')" class="px-2.5 py-1.5 rounded-xl bg-fluent-blue text-white text-[11px] font-semibold transition">Barcode</button>
+                </div>
+            </div>
+
+            <!-- FAB (+) on Master Page -->
+            <button id="masterFab" onclick="handleMasterFab()" class="hidden absolute right-4 bottom-[86px] z-20 p-3.5 rounded-2xl bg-fluent-blue hover:bg-fluent-blueHover text-white shadow-fluent-lg active:scale-95 transition">
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+
+            <!-- 5-Tab Bottom Navigation Bar -->
+            <nav class="relative z-20 px-1.5 pt-1.5 pb-1 border-t border-black/[0.06] dark:border-white/[0.08] acrylic-bar shrink-0">
+                <div class="grid grid-cols-5 gap-0.5">
+                    <button data-nav="home" onclick="switchTab('home')" class="nav-tab flex flex-col items-center py-1 rounded-xl">
+                        <div class="nav-pill w-11 h-6.5 py-1 rounded-full flex items-center justify-center bg-blue-100 dark:bg-blue-900/50 text-fluent-blue dark:text-sky-400 transition">
+                            <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+                        </div>
+                        <span class="nav-text text-[10px] font-semibold mt-0.5 text-fluent-blue dark:text-sky-400">Beranda</span>
+                    </button>
+                    <button data-nav="master" onclick="switchTab('master')" class="nav-tab flex flex-col items-center py-1 rounded-xl">
+                        <div class="nav-pill w-11 h-6.5 py-1 rounded-full flex items-center justify-center text-neutral-500 dark:text-neutral-400 transition">
+                            <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/></svg>
+                        </div>
+                        <span class="nav-text text-[10px] font-medium mt-0.5 text-neutral-500 dark:text-neutral-400">Master</span>
+                    </button>
+                    <button data-nav="sales" onclick="switchTab('sales')" class="nav-tab flex flex-col items-center py-1 rounded-xl">
+                        <div class="nav-pill w-11 h-6.5 py-1 rounded-full flex items-center justify-center text-neutral-500 dark:text-neutral-400 transition">
+                            <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M12 17.5v-11"/></svg>
+                        </div>
+                        <span class="nav-text text-[10px] font-medium mt-0.5 text-neutral-500 dark:text-neutral-400">Penjualan</span>
+                    </button>
+                    <button data-nav="purchasing" onclick="switchTab('purchasing')" class="nav-tab flex flex-col items-center py-1 rounded-xl">
+                        <div class="nav-pill w-11 h-6.5 py-1 rounded-full flex items-center justify-center text-neutral-500 dark:text-neutral-400 transition">
+                            <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/></svg>
+                        </div>
+                        <span class="nav-text text-[10px] font-medium mt-0.5 text-neutral-500 dark:text-neutral-400">Pembelian</span>
+                    </button>
+                    <button data-nav="more" onclick="switchTab('more')" class="nav-tab flex flex-col items-center py-1 rounded-xl">
+                        <div class="nav-pill w-11 h-6.5 py-1 rounded-full flex items-center justify-center text-neutral-500 dark:text-neutral-400 transition">
+                            <svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+                        </div>
+                        <span class="nav-text text-[10px] font-medium mt-0.5 text-neutral-500 dark:text-neutral-400">Lainnya</span>
+                    </button>
+                </div>
+                <div class="w-full flex justify-center pt-1.5 pb-1">
+                    <div class="w-28 h-1 rounded-full bg-neutral-400/50 dark:bg-neutral-500/50"></div>
+                </div>
+            </nav>
+
+            <!-- Login Overlay (LoginPage.xaml) -->
+            <div id="loginOverlay" class="hidden absolute inset-0 z-50 surface-mica light-bg flex flex-col justify-between p-6">
+                <div class="pt-10 text-center space-y-2">
+                    <div class="w-14 h-14 mx-auto rounded-2xl bg-fluent-blue text-white flex items-center justify-center shadow-fluent-md">
+                        <svg class="w-7 h-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+                    </div>
+                    <h2 class="text-xl font-bold tracking-tight pt-2">BackOffice Mobile</h2>
+                    <p class="text-xs text-neutral-500 dark:text-neutral-400">Masuk ke Kasir API v2 untuk melanjutkan</p>
+                </div>
+
+                <form onsubmit="handleLogin(event)" class="p-5 rounded-3xl bg-white/90 dark:bg-fluent-cardDark/90 backdrop-blur border border-black/[0.06] dark:border-white/[0.08] shadow-fluent-md space-y-3.5 text-sm">
+                    <div>
+                        <label class="text-xs text-neutral-500 font-medium">Server API URL</label>
+                        <input type="text" value="https://api.kasir-toko.local/v2" class="w-full mt-1 px-3 py-2.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10 text-xs">
+                    </div>
+                    <div>
+                        <label class="text-xs text-neutral-500 font-medium">Username</label>
+                        <input type="text" value="admin" required class="w-full mt-1 px-3 py-2.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10 text-sm">
+                    </div>
+                    <div>
+                        <label class="text-xs text-neutral-500 font-medium">Password</label>
+                        <input type="password" value="••••••••" required class="w-full mt-1 px-3 py-2.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10 text-sm">
+                    </div>
+                    <button type="submit" class="w-full py-2.5 rounded-xl bg-fluent-blue hover:bg-fluent-blueHover text-white font-semibold shadow-sm transition">Masuk</button>
+                </form>
+
+                <p class="text-center text-[10.5px] text-neutral-400 pb-2">BackOffice WinUI 3 → Android Fluent 2 • v2.4</p>
+            </div>
+
+            <!-- Reusable Bottom Sheet Modal -->
+            <div id="sheetOverlay" onclick="closeSheet()" class="hidden absolute inset-0 z-40 bg-black/45 backdrop-blur-[2px] flex items-end">
+                <div onclick="event.stopPropagation()" class="sheet-up w-full rounded-t-[26px] bg-white dark:bg-fluent-surfaceDark border-t border-black/10 dark:border-white/10 shadow-2xl p-5 max-h-[82%] overflow-y-auto no-scrollbar">
+                    <div class="w-10 h-1 rounded-full bg-neutral-300 dark:bg-neutral-600 mx-auto mb-4"></div>
+                    <div id="sheetInner"></div>
+                </div>
+            </div>
+
+            <!-- In-App Toast -->
+            <div id="toast" class="hidden absolute top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 text-xs font-medium shadow-fluent-lg whitespace-nowrap"></div>
+        </div>
+    </div>
+
+    <script>
+        // ===== DATA STORE =====
+        const masterItems = [
+            { id: 'BRG-001', sku: '899276113', name: 'Beras Pandan Wangi 5kg', category: 'Sembako', price: 78000, cost: 65000, stock: 45 },
+            { id: 'BRG-002', sku: '899276204', name: 'Minyak Goreng 2L', category: 'Sembako', price: 36500, cost: 31000, stock: 6 },
+            { id: 'BRG-003', sku: '899100210', name: 'Kopi Susu Gula Aren 1L', category: 'Minuman', price: 42000, cost: 28000, stock: 28 },
+            { id: 'BRG-004', sku: '899886620', name: 'Gula Pasir Kristal 1kg', category: 'Sembako', price: 17500, cost: 14500, stock: 0 },
+            { id: 'BRG-005', sku: '899600134', name: 'Keripik Kentang Balado', category: 'Snack', price: 14500, cost: 10000, stock: 64 },
+            { id: 'BRG-006', sku: '899300881', name: 'Teh Celup Melati Box', category: 'Minuman', price: 11000, cost: 8000, stock: 4 }
+        ];
+
+        const salesData = [
+            { id: 'TRX-20261220-01', customer: 'Budi Santoso', method: 'QRIS', status: 'Lunas', total: 245000, discount: 10000, tax: 24500, items: ['2x Beras Pandan Wangi 5kg', '2x Minyak Goreng 2L'] },
+            { id: 'TRX-20261220-02', customer: 'Warung Berkah', method: 'Transfer', status: 'Pending', total: 1480000, discount: 50000, tax: 148000, items: ['15x Beras Pandan Wangi 5kg', '10x Minyak Goreng 2L'] },
+            { id: 'TRX-20261220-03', customer: 'Siti Rahmawati', method: 'Tunai', status: 'Lunas', total: 84000, discount: 0, tax: 8400, items: ['2x Kopi Susu Gula Aren 1L'] },
+            { id: 'TRX-20261219-09', customer: 'Pelanggan Umum', method: 'Debit', status: 'Batal', total: 58000, discount: 0, tax: 5800, items: ['4x Keripik Kentang Balado'] }
+        ];
+
+        const poData = [
+            { po: 'PO-2026-094', supplier: 'PT Sumber Pangan Jaya', eta: 'Besok, 21 Des', total: 12450000, status: 'Dikirim' },
+            { po: 'PO-2026-093', supplier: 'CV Maju Distribusi', eta: '23 Des 2026', total: 8200000, status: 'Menunggu' },
+            { po: 'PO-2026-092', supplier: 'PT Kopi Nusantara', eta: 'Hari ini', total: 4800000, status: 'Dikirim' },
+            { po: 'PO-2026-091', supplier: 'UD Snack Makmur', eta: '19 Des 2026', total: 3000000, status: 'Diterima' }
+        ];
+
+        const customersData = [
+            { id: 'CST-1', name: 'Warung Berkah', phone: '0812-3456-7890', tier: 'VIP', balance: 1480000 },
+            { id: 'CST-2', name: 'Budi Santoso', phone: '0857-9911-2233', tier: 'Retail', balance: 0 }
+        ];
+        const suppliersData = [
+            { id: 'SUP-1', name: 'PT Sumber Pangan Jaya', contact: '024-7788-9900', terms: 'Tempo 14 Hari' },
+            { id: 'SUP-2', name: 'CV Maju Distribusi', contact: '024-5566-1122', terms: 'Cash' }
+        ];
+        const employeesData = [
+            { id: 'EMP-1', name: 'Asif Dzaki', role: 'Super Admin', shift: 'Shift Pagi' },
+            { id: 'EMP-2', name: 'Rina Marlina', role: 'Kasir', shift: 'Shift Sore' }
+        ];
+
+        let selectedMasterIds = new Set();
+        let masterSortField = 'name';
+        let masterSortAsc = true;
+        let currentMasterTab = 'items';
+        let currentSalesFilter = 'Semua';
+        let currentSurface = 'mica';
+
+        const rp = (n) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(n);
+
+        // ===== TOAST & SHEET =====
+        let toastTimeout;
+        function openToast(msg) {
+            const el = document.getElementById('toast');
+            el.textContent = msg;
+            el.classList.remove('hidden');
+            clearTimeout(toastTimeout);
+            toastTimeout = setTimeout(() => el.classList.add('hidden'), 2400);
+        }
+
+        function openSheet(html) {
+            document.getElementById('sheetInner').innerHTML = html;
+            document.getElementById('sheetOverlay').classList.remove('hidden');
+        }
+        function closeSheet() {
+            document.getElementById('sheetOverlay').classList.add('hidden');
+        }
+
+        // ===== LOGIN & PROFILE =====
+        function showLoginOverlay() {
+            document.getElementById('loginOverlay').classList.remove('hidden');
+        }
+        function handleLogin(e) {
+            e.preventDefault();
+            document.getElementById('loginOverlay').classList.add('hidden');
+            openToast('Selamat datang kembali, Admin!');
+        }
+        function openProfileMenu() {
+            openSheet(`
+                <div class="flex items-center gap-3 mb-4">
+                    <div class="w-11 h-11 rounded-full bg-fluent-blue text-white font-bold flex items-center justify-center">AD</div>
+                    <div><h3 class="text-sm font-bold">Asif Dzaki</h3><p class="text-xs text-neutral-500">Super Administrator • Kasir API v2</p></div>
+                </div>
+                <div class="space-y-2 text-xs">
+                    <button onclick="closeSheet(); switchTab('settings', true)" class="w-full py-2.5 px-3 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-left font-medium">Pengaturan & Printer Barcode</button>
+                    <button onclick="closeSheet(); showLoginOverlay()" class="w-full py-2.5 px-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 text-left font-semibold">Keluar (Logout)</button>
+                </div>
+            `);
+        }
+
+        // ===== TYPED CONFIRM DIALOG (TypedConfirmDialog.cs) =====
+        function openTypedConfirm(keyword, message, onConfirm) {
+            window._typedConfirmCb = onConfirm;
+            openSheet(`
+                <h3 class="text-base font-semibold text-rose-600 dark:text-rose-400 mb-1">Konfirmasi Tindakan</h3>
+                <p class="text-xs text-neutral-500 mb-3">${message}</p>
+                <p class="text-xs mb-1.5">Ketik <strong>${keyword}</strong> untuk melanjutkan:</p>
+                <input id="typedConfirmInput" oninput="document.getElementById('typedConfirmBtn').disabled = (this.value.trim() !== '${keyword}')" type="text" placeholder="${keyword}" class="w-full px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10 text-sm mb-4">
+                <div class="grid grid-cols-2 gap-2.5">
+                    <button onclick="closeSheet()" class="py-2.5 rounded-xl border border-black/10 dark:border-white/15 text-xs font-semibold">Batal</button>
+                    <button id="typedConfirmBtn" disabled onclick="closeSheet(); window._typedConfirmCb && window._typedConfirmCb();" class="py-2.5 rounded-xl bg-rose-600 disabled:opacity-40 text-white text-xs font-semibold">Konfirmasi</button>
+                </div>
+            `);
+        }
+
+        // ===== THEME & SURFACE =====
+        function toggleTheme() {
+            const isDark = document.documentElement.classList.toggle('dark');
+            document.getElementById('outerThemeIcon').textContent = isDark ? '☀️' : '🌙';
+            document.getElementById('outerThemeLabel').textContent = isDark ? 'Mode Terang' : 'Mode Gelap';
+            document.getElementById('settingsThemeLabel').textContent = isDark ? 'Aktifkan Terang' : 'Aktifkan Gelap';
+        }
+
+        function toggleSurface() {
+            const screen = document.getElementById('phoneScreen');
+            if (currentSurface === 'mica') {
+                currentSurface = 'acrylic';
+                screen.classList.replace('surface-mica', 'surface-acrylic');
+            } else {
+                currentSurface = 'mica';
+                screen.classList.replace('surface-acrylic', 'surface-mica');
+            }
+            const label = currentSurface === 'mica' ? 'Mica' : 'Acrylic';
+            document.getElementById('outerSurfaceLabel').textContent = label;
+            document.getElementById('settingsSurfaceLabel').textContent = label;
+        }
+
+        // ===== NAVIGATION =====
+        const viewMeta = {
+            home: { title: 'Beranda', sub: 'BackOffice • Fluent 2' },
+            master: { title: 'Master Data', sub: 'Barang, Pelanggan, Pemasok, Karyawan' },
+            sales: { title: 'Penjualan', sub: 'Riwayat Transaksi Kasir' },
+            purchasing: { title: 'Pembelian', sub: 'Pesanan Pembelian (PO)' },
+            more: { title: 'Lainnya', sub: 'Semua Modul BackOffice' },
+            inventory: { title: 'Inventori', sub: 'Stok Opname & Penyesuaian' },
+            finance: { title: 'Keuangan', sub: 'Arus Kas & Saldo' },
+            reports: { title: 'Laporan Analitik', sub: 'Ringkasan & Performa' },
+            pdfreports: { title: 'Laporan PDF', sub: 'Pusat Ekspor Dokumen PDF' },
+            admin: { title: 'Admin', sub: 'Peran & Akses Pengguna' },
+            settings: { title: 'Pengaturan', sub: 'Tampilan & Printer Barcode' }
+        };
+
+        function switchTab(id, isSubView = false) {
+            document.querySelectorAll('.app-view').forEach(v => v.classList.add('hidden'));
+            document.getElementById(`view-${id}`).classList.remove('hidden');
+            document.getElementById('headerTitle').textContent = viewMeta[id].title;
+            document.getElementById('headerSubtitle').textContent = viewMeta[id].sub;
+
+            document.getElementById('headerBackBtn').classList.toggle('hidden', !isSubView);
+            document.getElementById('headerLogo').classList.toggle('hidden', isSubView);
+
+            document.getElementById('masterFab').classList.toggle('hidden', id !== 'master');
+            if (id !== 'master' || currentMasterTab !== 'items') document.getElementById('bulkCommandBar').classList.add('hidden');
+            else updateBulkCommandBar();
+
+            const activeNav = isSubView ? 'more' : id;
+            document.querySelectorAll('.nav-tab').forEach(btn => {
+                const active = btn.dataset.nav === activeNav;
+                const pill = btn.querySelector('.nav-pill');
+                const txt = btn.querySelector('.nav-text');
+                pill.className = active
+                    ? 'nav-pill w-11 h-6.5 py-1 rounded-full flex items-center justify-center bg-blue-100 dark:bg-blue-900/50 text-fluent-blue dark:text-sky-400 transition'
+                    : 'nav-pill w-11 h-6.5 py-1 rounded-full flex items-center justify-center text-neutral-500 dark:text-neutral-400 transition';
+                txt.className = active
+                    ? 'nav-text text-[10px] font-semibold mt-0.5 text-fluent-blue dark:text-sky-400'
+                    : 'nav-text text-[10px] font-medium mt-0.5 text-neutral-500 dark:text-neutral-400';
+            });
+
+            document.getElementById('mainScroll').scrollTop = 0;
+        }
+        function goBackToMore() { switchTab('more', false); }
+
+        // ===== MASTER TABS & FAB =====
+        function switchMasterTab(tab) {
+            currentMasterTab = tab;
+            ['items', 'customers', 'suppliers', 'employees'].forEach(t => {
+                document.getElementById(`master-panel-${t}`).classList.toggle('hidden', t !== tab);
+                document.getElementById(`mtab-${t}`).className = t === tab
+                    ? 'py-1.5 rounded-lg bg-white dark:bg-fluent-cardDark shadow-sm text-fluent-blue dark:text-sky-400 transition'
+                    : 'py-1.5 rounded-lg text-neutral-600 dark:text-neutral-300 transition';
+            });
+            if (tab !== 'items') document.getElementById('bulkCommandBar').classList.add('hidden');
+            else updateBulkCommandBar();
+        }
+
+        function handleMasterFab() {
+            if (currentMasterTab === 'items') openItemEditor(null);
+            else if (currentMasterTab === 'customers') openCustomerEditor(null);
+            else if (currentMasterTab === 'suppliers') openSupplierEditor(null);
+            else openEmployeeEditor(null);
+        }
+
+        // ===== MASTER: ITEMS =====
+        function stockBadge(stock) {
+            if (stock === 0) return { label: 'Habis', cls: 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-400' };
+            if (stock <= 6) return { label: `Menipis (${stock})`, cls: 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400' };
+            return { label: `Tersedia (${stock})`, cls: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' };
+        }
+
+        function sortMaster(field) {
+            if (masterSortField === field) masterSortAsc = !masterSortAsc;
+            else { masterSortField = field; masterSortAsc = true; }
+            ['name', 'price', 'stock'].forEach(f => {
+                const el = document.getElementById(`sort-${f}`);
+                const label = f === 'name' ? 'Nama' : f === 'price' ? 'Harga' : 'Stok';
+                if (f === field) {
+                    el.textContent = `${label} ${masterSortAsc ? '↑' : '↓'}`;
+                    el.className = 'sort-pill px-3 py-1 rounded-full text-[11.5px] font-medium bg-fluent-blue text-white transition whitespace-nowrap';
+                } else {
+                    el.textContent = label;
+                    el.className = 'sort-pill px-3 py-1 rounded-full text-[11.5px] font-medium bg-white dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] text-neutral-600 dark:text-neutral-300 transition whitespace-nowrap';
+                }
+            });
+            renderMasterItems();
+        }
+
+        function renderMasterItems() {
+            const q = (document.getElementById('masterSearch').value || '').toLowerCase();
+            const cat = (document.getElementById('masterCatFilter')?.value || 'Semua');
+            const st = (document.getElementById('masterStockFilter')?.value || 'Semua');
+            const list = masterItems
+                .filter(i => {
+                    const matchQ = i.name.toLowerCase().includes(q) || i.sku.includes(q);
+                    const matchCat = cat === 'Semua' || i.category === cat;
+                    const matchSt = st === 'Semua'
+                        || (st === 'Habis' && i.stock === 0)
+                        || (st === 'Menipis' && i.stock > 0 && i.stock <= 6)
+                        || (st === 'Tersedia' && i.stock > 6);
+                    return matchQ && matchCat && matchSt;
+                })
+                .sort((a, b) => {
+                    const cmp = typeof a[masterSortField] === 'string'
+                        ? a[masterSortField].localeCompare(b[masterSortField])
+                        : a[masterSortField] - b[masterSortField];
+                    return masterSortAsc ? cmp : -cmp;
+                });
+
+            document.getElementById('masterItemList').innerHTML = list.length ? list.map(item => {
+                const b = stockBadge(item.stock);
+                const checked = selectedMasterIds.has(item.id);
+                return `
+                    <div class="p-3 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border ${checked ? 'border-fluent-blue ring-1 ring-fluent-blue/30' : 'border-black/[0.05] dark:border-white/[0.06]'} shadow-fluent-sm flex items-center gap-3 transition">
+                        <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleMasterCheck('${item.id}')" class="w-4 h-4 rounded accent-[#0078D4] shrink-0 cursor-pointer">
+                        <div onclick="openItemEditor('${item.id}')" class="flex-1 min-w-0 cursor-pointer">
+                            <div class="flex items-start justify-between gap-2">
+                                <h4 class="text-[13px] font-semibold truncate">${item.name}</h4>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 ${b.cls}">${b.label}</span>
+                            </div>
+                            <div class="mt-1 flex items-center justify-between text-[11.5px]">
+                                <span class="text-neutral-400">SKU ${item.sku} • ${item.category}</span>
+                                <span class="font-bold text-fluent-blue dark:text-sky-400">${rp(item.price)}</span>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('') : `<div class="p-6 text-center text-xs text-neutral-400">Tidak ada barang yang cocok.</div>`;
+            renderInventoryList();
+        }
+        function updateItemMarginPreview() {
+            const cost = parseFloat(document.getElementById('edCost')?.value) || 0;
+            const price = parseFloat(document.getElementById('edPrice')?.value) || 0;
+            const profit = price - cost;
+            const pct = cost > 0 ? ((profit / cost) * 100).toFixed(1) : '0.0';
+            const el = document.getElementById('edMarginPreview');
+            if (el) el.textContent = `Estimasi Margin: ${rp(profit)} (${pct}%)`;
+        }
+
+        function openItemEditor(id) {
+            const item = masterItems.find(i => i.id === id);
+            const isEdit = Boolean(item);
+            openSheet(`
+                <h3 class="text-base font-semibold mb-3">${isEdit ? 'Edit Barang' : 'Tambah Barang Baru'}</h3>
+                <form onsubmit="saveItem(event, '${id || ''}')" class="space-y-3 text-sm">
+                    <div><label class="text-xs text-neutral-500">Nama Barang</label><input id="edName" required value="${item ? item.name : ''}" class="w-full mt-1 px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10"></div>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <div><label class="text-xs text-neutral-500">Harga Modal (Rp)</label><input id="edCost" oninput="updateItemMarginPreview()" type="number" required value="${item ? item.cost : 0}" class="w-full mt-1 px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10"></div>
+                        <div><label class="text-xs text-neutral-500">Harga Jual (Rp)</label><input id="edPrice" oninput="updateItemMarginPreview()" type="number" required value="${item ? item.price : ''}" class="w-full mt-1 px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10"></div>
+                    </div>
+                    <p id="edMarginPreview" class="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 px-1">Estimasi Margin: Rp 0 (0.0%)</p>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <div><label class="text-xs text-neutral-500">Stok</label><input id="edStock" type="number" required value="${item ? item.stock : 0}" class="w-full mt-1 px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10"></div>
+                        <div><label class="text-xs text-neutral-500">Kategori</label><select id="edCat" class="w-full mt-1 px-2.5 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10"><option ${item?.category==='Sembako'?'selected':''}>Sembako</option><option ${item?.category==='Minuman'?'selected':''}>Minuman</option><option ${item?.category==='Snack'?'selected':''}>Snack</option></select></div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2.5 pt-2">
+                        <button type="button" onclick="closeSheet()" class="py-2.5 rounded-xl border border-black/10 dark:border-white/15 font-medium">Batal</button>
+                        <button type="submit" class="py-2.5 rounded-xl bg-fluent-blue text-white font-medium shadow-sm">Simpan</button>
+                    </div>
+                </form>
+            `);
+            updateItemMarginPreview();
+        }
+
+        function toggleSelectAllMaster() {
+            if (selectedMasterIds.size === masterItems.length) selectedMasterIds.clear();
+            else masterItems.forEach(i => selectedMasterIds.add(i.id));
+            renderMasterItems();
+            updateBulkCommandBar();
+        }
+
+        function updateBulkCommandBar() {
+            const bar = document.getElementById('bulkCommandBar');
+            const fab = document.getElementById('masterFab');
+            const count = selectedMasterIds.size;
+            if (count > 0 && currentMasterTab === 'items' && !document.getElementById('view-master').classList.contains('hidden')) {
+                document.getElementById('selectedCountBadge').textContent = count;
+                bar.classList.remove('hidden');
+                fab.classList.add('hidden');
+            } else {
+                bar.classList.add('hidden');
+                if (!document.getElementById('view-master').classList.contains('hidden')) fab.classList.remove('hidden');
+            }
+        }
+
+        function openItemEditor(id) {
+            const item = masterItems.find(i => i.id === id);
+            const isEdit = Boolean(item);
+            openSheet(`
+                <h3 class="text-base font-semibold mb-3">${isEdit ? 'Edit Barang' : 'Tambah Barang Baru'}</h3>
+                <form onsubmit="saveItem(event, '${id || ''}')" class="space-y-3 text-sm">
+                    <div><label class="text-xs text-neutral-500">Nama Barang</label><input id="edName" required value="${item ? item.name : ''}" class="w-full mt-1 px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10"></div>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <div><label class="text-xs text-neutral-500">Harga Modal (Rp)</label><input id="edCost" type="number" required value="${item ? item.cost : 0}" class="w-full mt-1 px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10"></div>
+                        <div><label class="text-xs text-neutral-500">Harga Jual (Rp)</label><input id="edPrice" type="number" required value="${item ? item.price : ''}" class="w-full mt-1 px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10"></div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <div><label class="text-xs text-neutral-500">Stok</label><input id="edStock" type="number" required value="${item ? item.stock : 0}" class="w-full mt-1 px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10"></div>
+                        <div><label class="text-xs text-neutral-500">Kategori</label><select id="edCat" class="w-full mt-1 px-2.5 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10"><option>Sembako</option><option>Minuman</option><option>Snack</option></select></div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2.5 pt-2">
+                        <button type="button" onclick="closeSheet()" class="py-2.5 rounded-xl border border-black/10 dark:border-white/15 font-medium">Batal</button>
+                        <button type="submit" class="py-2.5 rounded-xl bg-fluent-blue text-white font-medium shadow-sm">Simpan</button>
+                    </div>
+                </form>
+            `);
+        }
+
+        function saveItem(e, id) {
+            e.preventDefault();
+            const name = document.getElementById('edName').value.trim();
+            const cost = parseInt(document.getElementById('edCost').value, 10) || 0;
+            const price = parseInt(document.getElementById('edPrice').value, 10) || 0;
+            const stock = parseInt(document.getElementById('edStock').value, 10) || 0;
+            const category = document.getElementById('edCat').value;
+            if (id) {
+                const it = masterItems.find(i => i.id === id);
+                if (it) { it.name = name; it.cost = cost; it.price = price; it.stock = stock; it.category = category; }
+                openToast('Perubahan barang disimpan.');
+            } else {
+                masterItems.unshift({ id: 'BRG-' + Date.now(), sku: '899' + Math.floor(100000 + Math.random() * 899999), name, category, cost, price, stock });
+                openToast('Barang baru ditambahkan.');
+            }
+            renderMasterItems();
+            closeSheet();
+        }
+
+        // ===== MASTER: CUSTOMERS, SUPPLIERS, EMPLOYEES =====
+        function renderCustomers() {
+            const q = (document.getElementById('customerSearch')?.value || '').toLowerCase();
+            const tier = (document.getElementById('customerTierFilter')?.value || 'Semua');
+            const list = customersData.filter(c =>
+                (c.name.toLowerCase().includes(q) || c.phone.includes(q)) &&
+                (tier === 'Semua' || c.tier === tier)
+            );
+            document.getElementById('masterCustomerList').innerHTML = list.length ? list.map(c => `
+                <div onclick="openCustomerEditor('${c.id}')" class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm flex items-center justify-between cursor-pointer">
+                    <div><h4 class="text-sm font-semibold">${c.name}</h4><p class="text-[11px] text-neutral-500">${c.phone} • Piutang: ${rp(c.balance)}</p></div>
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-blue-50 text-fluent-blue dark:bg-blue-900/30 dark:text-sky-400">${c.tier}</span>
+                </div>
+            `).join('') : `<div class="p-6 text-center text-xs text-neutral-400">Tidak ada pelanggan ditemukan.</div>`;
+        }
+        function openCustomerBulkOptions() {
+            openSheet(`
+                <h3 class="text-base font-semibold mb-1">Opsi Massal Pelanggan</h3>
+                <p class="text-xs text-neutral-500 mb-3">Aksi cepat untuk seluruh pelanggan terpilih.</p>
+                <div class="space-y-2 text-xs">
+                    <button onclick="closeSheet(); openToast('Tier pelanggan diperbarui ke VIP.')" class="w-full py-2.5 px-3 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-left font-medium">Ubah Tier ke VIP</button>
+                    <button onclick="closeSheet(); openToast('Export daftar pelanggan CSV selesai.')" class="w-full py-2.5 px-3 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-left font-medium">Ekspor Kontak (CSV)</button>
+                </div>
+            `);
+        }
+        function openCustomerEditor(id) {
+            const c = customersData.find(x => x.id === id);
+            openSheet(`
+                <h3 class="text-base font-semibold mb-3">${c ? 'Edit Pelanggan' : 'Tambah Pelanggan'}</h3>
+                <form onsubmit="event.preventDefault(); closeSheet(); openToast('Data pelanggan disimpan.');" class="space-y-3 text-sm">
+                    <input required placeholder="Nama Pelanggan" value="${c ? c.name : ''}" class="w-full px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10">
+                    <input required placeholder="No. Telepon" value="${c ? c.phone : ''}" class="w-full px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10">
+                    <select class="w-full px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10"><option>Retail</option><option>VIP</option><option>Grosir</option></select>
+                    <button type="submit" class="w-full py-2.5 rounded-xl bg-fluent-blue text-white font-semibold">Simpan</button>
+                </form>
+            `);
+        }
+
+        function renderSuppliers() {
+            const q = (document.getElementById('supplierSearch')?.value || '').toLowerCase();
+            const list = suppliersData.filter(s => s.name.toLowerCase().includes(q) || s.contact.includes(q));
+            document.getElementById('masterSupplierList').innerHTML = list.length ? list.map(s => `
+                <div onclick="openSupplierEditor('${s.id}')" class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm flex items-center justify-between cursor-pointer">
+                    <div><h4 class="text-sm font-semibold">${s.name}</h4><p class="text-[11px] text-neutral-500">${s.contact}</p></div>
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">${s.terms}</span>
+                </div>
+            `).join('') : `<div class="p-6 text-center text-xs text-neutral-400">Tidak ada pemasok ditemukan.</div>`;
+        }
+        function openSupplierEditor(id) {
+            const s = suppliersData.find(x => x.id === id);
+            openSheet(`
+                <h3 class="text-base font-semibold mb-3">${s ? 'Edit Pemasok' : 'Tambah Pemasok'}</h3>
+                <form onsubmit="event.preventDefault(); closeSheet(); openToast('Data pemasok disimpan.');" class="space-y-3 text-sm">
+                    <input required placeholder="Nama Pemasok" value="${s ? s.name : ''}" class="w-full px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10">
+                    <input required placeholder="Kontak" value="${s ? s.contact : ''}" class="w-full px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10">
+                    <button type="submit" class="w-full py-2.5 rounded-xl bg-fluent-blue text-white font-semibold">Simpan</button>
+                </form>
+            `);
+        }
+
+        function renderEmployees() {
+            const q = (document.getElementById('employeeSearch')?.value || '').toLowerCase();
+            const list = employeesData.filter(e =>
+                e.name.toLowerCase().includes(q) || e.role.toLowerCase().includes(q) || e.shift.toLowerCase().includes(q)
+            );
+            document.getElementById('masterEmployeeList').innerHTML = list.length ? list.map(e => `
+                <div onclick="openEmployeeEditor('${e.id}')" class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm flex items-center justify-between cursor-pointer">
+                    <div><h4 class="text-sm font-semibold">${e.name}</h4><p class="text-[11px] text-neutral-500">${e.role}</p></div>
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-purple-50 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400">${e.shift}</span>
+                </div>
+            `).join('') : `<div class="p-6 text-center text-xs text-neutral-400">Tidak ada karyawan ditemukan.</div>`;
+        }
+        function openEmployeeEditor(id) {
+            const e = employeesData.find(x => x.id === id);
+            openSheet(`
+                <h3 class="text-base font-semibold mb-3">${e ? 'Edit Karyawan' : 'Tambah Karyawan'}</h3>
+                <form onsubmit="event.preventDefault(); closeSheet(); openToast('Data karyawan disimpan.');" class="space-y-3 text-sm">
+                    <input required placeholder="Nama Karyawan" value="${e ? e.name : ''}" class="w-full px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10">
+                    <select class="w-full px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10"><option>Kasir</option><option>Manager Toko</option><option>Super Admin</option></select>
+                    <button type="submit" class="w-full py-2.5 rounded-xl bg-fluent-blue text-white font-semibold">Simpan</button>
+                </form>
+            `);
+        }
+
+        // ===== BULK SHEETS =====
+        function openBulkSheet(type) {
+            const count = selectedMasterIds.size;
+            if (type === 'pricing') {
+                openSheet(`
+                    <h3 class="text-base font-semibold mb-1">Ubah Harga Massal</h3>
+                    <p class="text-xs text-neutral-500 mb-3">Ubah harga untuk <strong>${count} barang</strong> terpilih.</p>
+                    <select class="w-full p-2.5 text-sm rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 mb-3">
+                        <option>Naikkan Harga (%)</option>
+                        <option>Turunkan Harga (%)</option>
+                        <option>Set Harga Tetap (Rp)</option>
+                    </select>
+                    <input type="number" value="5" class="w-full p-2.5 text-sm rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 mb-4">
+                    <button onclick="closeSheet(); selectedMasterIds.clear(); renderMasterItems(); updateBulkCommandBar(); openToast('Harga massal berhasil diperbarui.');" class="w-full py-2.5 rounded-xl bg-fluent-blue text-white text-sm font-semibold">Terapkan ke ${count} Item</button>
+                `);
+            } else if (type === 'attributes') {
+                openSheet(`
+                    <h3 class="text-base font-semibold mb-1">Ubah Atribut Massal</h3>
+                    <p class="text-xs text-neutral-500 mb-3">Perbarui kategori & pajak untuk <strong>${count} barang</strong>.</p>
+                    <select class="w-full p-2.5 text-sm rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10 mb-4">
+                        <option>Kategori: Sembako (PPN 0%)</option>
+                        <option>Kategori: Minuman (PPN 11%)</option>
+                        <option>Kategori: Snack (PPN 11%)</option>
+                    </select>
+                    <button onclick="closeSheet(); selectedMasterIds.clear(); renderMasterItems(); updateBulkCommandBar(); openToast('Atribut massal diperbarui.');" class="w-full py-2.5 rounded-xl bg-fluent-blue text-white text-sm font-semibold">Simpan Atribut</button>
+                `);
+            } else {
+                openSheet(`
+                    <h3 class="text-base font-semibold mb-1">Cetak Barcode Massal</h3>
+                    <p class="text-xs text-neutral-500 mb-3">Pratinjau cetak label untuk <strong>${count} barang</strong>.</p>
+                    <div class="p-3 rounded-xl border border-dashed border-black/20 dark:border-white/20 text-center mb-4">
+                        <div class="h-10 w-44 mx-auto bg-[repeating-linear-gradient(90deg,#111_0,#111_2px,transparent_2px,transparent_5px,#111_5px,#111_6px,transparent_6px,transparent_9px)] dark:invert"></div>
+                        <p class="text-[11px] font-mono mt-1.5">899276113 • 33x15mm • 203 DPI</p>
+                    </div>
+                    <button onclick="closeSheet(); openToast('Mencetak ${count} label barcode...');" class="w-full py-2.5 rounded-xl bg-fluent-blue text-white text-sm font-semibold">Cetak Sekarang</button>
+                `);
+            }
+        }
+
+        // ===== SALES PAGE =====
+        function salesBadge(st) {
+            if (st === 'Lunas') return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400';
+            if (st === 'Pending') return 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400';
+            return 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-400';
+        }
+
+        function renderSales() {
+            const q = (document.getElementById('salesSearch')?.value || '').toLowerCase();
+            const method = (document.getElementById('salesMethodFilter')?.value || 'Semua');
+            const list = salesData.filter(s =>
+                (currentSalesFilter === 'Semua' || s.status === currentSalesFilter) &&
+                (method === 'Semua' || s.method === method) &&
+                (s.id.toLowerCase().includes(q) || s.customer.toLowerCase().includes(q))
+            );
+            document.getElementById('salesList').innerHTML = list.length ? list.map(s => `
+                <div onclick="openTxDetail('${s.id}')" class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm cursor-pointer active:scale-[0.99] transition">
+                    <div class="flex justify-between items-start gap-2">
+                        <div>
+                            <p class="text-[10.5px] font-medium text-neutral-400">${s.id}</p>
+                            <h4 class="text-sm font-semibold mt-0.5">${s.customer}</h4>
+                        </div>
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-medium ${salesBadge(s.status)}">${s.status}</span>
+                    </div>
+                    <div class="mt-2.5 pt-2 border-t border-black/[0.04] dark:border-white/[0.05] flex items-center justify-between text-xs">
+                        <span class="px-2 py-0.5 rounded bg-black/5 dark:bg-white/10 font-medium">${s.method}</span>
+                        <span class="font-bold">${rp(s.total)}</span>
+                    </div>
+                </div>
+            `).join('') : `<div class="p-6 text-center text-xs text-neutral-400">Tidak ada transaksi ditemukan.</div>`;
+        }
+
+        function openTxDetail(id) {
+            const s = salesData.find(x => x.id === id);
+            if (!s) return;
+            openSheet(`
+                <div class="flex justify-between items-center mb-3">
+                    <h3 class="text-base font-semibold">Detail Transaksi</h3>
+                    <span class="px-2.5 py-0.5 rounded-full text-xs font-medium ${salesBadge(s.status)}">${s.status}</span>
+                </div>
+                <p class="text-xs text-neutral-500 mb-2">${s.id} • ${s.customer} (${s.method})</p>
+                <div class="border-y border-black/[0.06] dark:border-white/[0.08] py-2.5 space-y-1.5 text-xs">
+                    ${s.items.map(i => `<div class="flex justify-between"><span>${i}</span><span>OK</span></div>`).join('')}
+                </div>
+                <div class="py-2.5 space-y-1 text-xs">
+                    <div class="flex justify-between text-neutral-500"><span>Diskon</span><span>- ${rp(s.discount)}</span></div>
+                    <div class="flex justify-between text-neutral-500"><span>Pajak (PPN)</span><span>+ ${rp(s.tax)}</span></div>
+                    <div class="flex justify-between font-bold text-sm pt-1"><span>Total</span><span class="text-fluent-blue dark:text-sky-400">${rp(s.total)}</span></div>
+                </div>
+                <div class="grid grid-cols-2 gap-2.5 mt-2">
+                    <button onclick="closeSheet(); openToast('Struk dikirim ke printer thermal.');" class="py-2.5 rounded-xl border border-black/10 dark:border-white/15 text-xs font-semibold">Cetak Struk</button>
+                    <button onclick="closeSheet()" class="py-2.5 rounded-xl bg-fluent-blue text-white text-xs font-semibold">Tutup</button>
+                </div>
+            `);
+        }
+
+        // ===== PURCHASING PAGE =====
+        function renderPurchasing() {
+            const q = (document.getElementById('poSearch')?.value || '').toLowerCase();
+            const st = (document.getElementById('poStatusFilter')?.value || 'Semua');
+            const total = poData.reduce((acc, p) => acc + p.total, 0);
+            document.getElementById('poSummaryText').textContent = `${poData.length} Pesanan • ${rp(total)}`;
+            const list = poData.filter(p =>
+                (st === 'Semua' || p.status === st) &&
+                (p.po.toLowerCase().includes(q) || p.supplier.toLowerCase().includes(q))
+            );
+            document.getElementById('purchasingList').innerHTML = list.length ? list.map(p => {
+                const cls = p.status === 'Diterima' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
+                    : p.status === 'Dikirim' ? 'bg-blue-50 text-fluent-blue dark:bg-blue-900/30 dark:text-sky-400'
+                    : 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400';
+                return `
+                    <div onclick="openPoSheet('${p.po}')" class="p-3.5 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] shadow-fluent-sm cursor-pointer active:scale-[0.99] transition">
+                        <div class="flex justify-between items-start gap-2">
+                            <div>
+                                <p class="text-[10.5px] font-medium text-neutral-400">${p.po} • ETA ${p.eta}</p>
+                                <h4 class="text-sm font-semibold mt-0.5">${p.supplier}</h4>
+                            </div>
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-medium ${cls}">${p.status}</span>
+                        </div>
+                        <div class="mt-2 pt-2 border-t border-black/[0.04] dark:border-white/[0.05] flex justify-between items-center text-xs">
+                            <span class="text-neutral-500">Tap untuk detail / terima</span>
+                            <span class="font-bold">${rp(p.total)}</span>
+                        </div>
+                    </div>
+                `;
+            }).join('') : `<div class="p-6 text-center text-xs text-neutral-400">Tidak ada PO ditemukan.</div>`;
+        }
+
+        function openNewPoSheet() {
+            openSheet(`
+                <h3 class="text-base font-semibold mb-3">Buat PO Baru</h3>
+                <form onsubmit="createPo(event)" class="space-y-3 text-sm">
+                    <select id="poSupplier" class="w-full px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10">
+                        <option>PT Sumber Pangan Jaya</option>
+                        <option>CV Maju Distribusi</option>
+                    </select>
+                    <input id="poTotal" type="number" required placeholder="Estimasi Total (Rp)" class="w-full px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-black/10">
+                    <button type="submit" class="w-full py-2.5 rounded-xl bg-fluent-blue text-white font-semibold">Simpan PO</button>
+                </form>
+            `);
+        }
+        function createPo(e) {
+            e.preventDefault();
+            poData.unshift({
+                po: 'PO-2026-' + Math.floor(100 + Math.random() * 899),
+                supplier: document.getElementById('poSupplier').value,
+                eta: '25 Des 2026',
+                total: parseInt(document.getElementById('poTotal').value, 10) || 0,
+                status: 'Menunggu'
+            });
+            renderPurchasing();
+            closeSheet();
+            openToast('PO baru berhasil dibuat.');
+        }
+
+        function openPoSheet(poNo) {
+            const p = poData.find(x => x.po === poNo);
+            if (!p) return;
+            openSheet(`
+                <h3 class="text-base font-semibold mb-1">${p.po}</h3>
+                <p class="text-xs text-neutral-500 mb-3">${p.supplier} • ETA: ${p.eta}</p>
+                <div class="p-3 rounded-xl bg-neutral-100 dark:bg-neutral-800 flex justify-between text-sm font-semibold mb-4">
+                    <span>Nilai PO</span><span class="text-fluent-blue dark:text-sky-400">${rp(p.total)}</span>
+                </div>
+                ${p.status !== 'Diterima'
+                    ? `<button onclick="receivePo('${p.po}')" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm">Terima Barang Sekarang</button>`
+                    : `<button onclick="closeSheet()" class="w-full py-2.5 rounded-xl bg-fluent-blue text-white text-sm font-semibold">Sudah Diterima</button>`
+                }
+            `);
+        }
+
+        function receivePo(poNo) {
+            const p = poData.find(x => x.po === poNo);
+            if (p) p.status = 'Diterima';
+            renderPurchasing();
+            closeSheet();
+            openToast(`${poNo} berhasil diterima & stok diperbarui.`);
+        }
+
+        // ===== INVENTORY =====
+        function renderInventoryList() {
+            document.getElementById('inventoryList').innerHTML = masterItems.slice(0, 4).map(i => `
+                <div class="p-3 rounded-2xl bg-white/95 dark:bg-fluent-cardDark border border-black/[0.05] dark:border-white/[0.06] flex items-center justify-between">
+                    <div class="min-w-0 pr-2"><p class="text-[13px] font-semibold truncate">${i.name}</p><p class="text-[11px] text-neutral-500">Sistem: ${i.stock} pcs</p></div>
+                    <input type="number" value="${i.stock}" class="w-16 px-2 py-1 text-center text-xs font-semibold rounded-lg bg-neutral-100 dark:bg-neutral-800 border border-black/10 dark:border-white/10">
+                </div>
+            `).join('');
+        }
+
+        // ===== INIT =====
+        document.addEventListener('DOMContentLoaded', () => {
+            renderMasterItems();
+            renderCustomers();
+            renderSuppliers();
+            renderEmployees();
+            renderSales();
+            renderPurchasing();
+
+            document.querySelectorAll('.sales-chip').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    currentSalesFilter = btn.dataset.salesFilter;
+                    document.querySelectorAll('.sales-chip').forEach(c => {
+                        c.className = 'sales-chip px-3.5 py-1.5 rounded-full text-xs font-medium bg-white dark:bg-fluent-cardDark border border-black/[0.08] dark:border-white/[0.1] text-neutral-700 dark:text-neutral-300 whitespace-nowrap transition';
+                    });
+                    btn.className = 'sales-chip px-3.5 py-1.5 rounded-full text-xs font-medium bg-fluent-blue text-white shadow-sm whitespace-nowrap transition';
+                    renderSales();
+                });
+            });
+        });
+    </script>
+</body>
+</html>

@@ -47,13 +47,21 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK (API 37)
+      - name: Set up Android SDK (cmdline-tools & platform-tools)
         uses: android-actions/setup-android@v4
         with:
-          packages: |
-            platform-tools
-            platforms;android-37
-            build-tools;37.0.0
+          packages: platform-tools
+
+      - name: Install Android SDK Platform & Build-Tools (API 37)
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          AVAILABLE=$(sdkmanager --list 2>/dev/null || true)
+          PLATFORM_PKG=$(echo "$AVAILABLE" | awk '{print $1}' | grep -E '^platforms;android-37(\.0)?$' | sort -V | tail -n 1 || true)
+          BUILD_TOOLS_PKG=$(echo "$AVAILABLE" | awk '{print $1}' | grep -E '^build-tools;37\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          PLATFORM_PKG="${PLATFORM_PKG:-platforms;android-37.0}"
+          BUILD_TOOLS_PKG="${BUILD_TOOLS_PKG:-build-tools;37.0.0}"
+          echo "Installing ${PLATFORM_PKG} and ${BUILD_TOOLS_PKG}..."
+          sdkmanager --install "platform-tools" "${PLATFORM_PKG}" "${BUILD_TOOLS_PKG}"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -158,13 +166,21 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK (API 37)
+      - name: Set up Android SDK (cmdline-tools & platform-tools)
         uses: android-actions/setup-android@v4
         with:
-          packages: |
-            platform-tools
-            platforms;android-37
-            build-tools;37.0.0
+          packages: platform-tools
+
+      - name: Install Android SDK Platform & Build-Tools (API 37)
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          AVAILABLE=$(sdkmanager --list 2>/dev/null || true)
+          PLATFORM_PKG=$(echo "$AVAILABLE" | awk '{print $1}' | grep -E '^platforms;android-37(\.0)?$' | sort -V | tail -n 1 || true)
+          BUILD_TOOLS_PKG=$(echo "$AVAILABLE" | awk '{print $1}' | grep -E '^build-tools;37\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          PLATFORM_PKG="${PLATFORM_PKG:-platforms;android-37.0}"
+          BUILD_TOOLS_PKG="${BUILD_TOOLS_PKG:-build-tools;37.0.0}"
+          echo "Installing ${PLATFORM_PKG} and ${BUILD_TOOLS_PKG}..."
+          sdkmanager --install "platform-tools" "${PLATFORM_PKG}" "${BUILD_TOOLS_PKG}"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6

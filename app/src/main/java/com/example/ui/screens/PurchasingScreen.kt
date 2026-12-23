@@ -1,8 +1,7 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,68 +12,77 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.PurchaseOrderEntity
+import com.example.data.TransactionReturnEntity
 import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
 import com.example.ui.MainUiState
+import com.example.ui.PurchasingTab
 import com.example.ui.TxSortOption
-import com.example.ui.components.FluentAdvancedFilterButton
 import com.example.ui.components.FluentCard
-import com.example.ui.components.FluentEmptyState
-import com.example.ui.components.FluentIcon
 import com.example.ui.components.FluentIcons
 import com.example.ui.components.FluentListShimmer
-import com.example.ui.components.FluentSearchField
+import com.example.ui.components.FluentSelectableAvatar
+import com.example.ui.components.FluentStickySearchHeader
+import com.example.ui.components.HorizontalKpiStrip
 import com.example.ui.components.StatusBadge
-import com.example.ui.theme.FluentBlue
-import com.example.ui.theme.FluentBlueDark
+import com.example.ui.components.TransactionSubTabBar
+import com.example.ui.components.TxKpiCardSpec
+import com.example.ui.components.TxSubTabSpec
+import com.example.ui.components.fluentSelectableCardBackground
+import com.example.ui.components.fluentSelectableCardBorder
+import com.example.ui.components.selectableGroupedItems
 import com.example.ui.theme.FluentTheme
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PurchasingScreen(
     uiState: MainUiState,
     purchaseOrders: List<PurchaseOrderEntity>,
+    purchaseReturns: List<TransactionReturnEntity>,
+    onSelectTab: (PurchasingTab) -> Unit,
     onSearchChange: (String) -> Unit,
     onOpenFilterDrawer: () -> Unit,
-    onNewPoClick: () -> Unit,
+    onQuickFilterPoStatus: (String) -> Unit,
+    onResetFilters: () -> Unit,
     onPoClick: (PurchaseOrderEntity) -> Unit,
+    onReturnClick: (TransactionReturnEntity) -> Unit,
+    onToggleSelection: (String) -> Unit,
+    onSelectAllVisible: (List<String>) -> Unit,
+    onClearSelection: () -> Unit,
     isSyncing: Boolean = false
 ) {
+    BackHandler(enabled = uiState.isPoSelectionMode) {
+        onClearSelection()
+    }
     val colors = FluentTheme.colors
-    val totalValue = purchaseOrders.sumOf { it.total }
-    val filtered = remember(
-        purchaseOrders,
-        uiState.poSearch,
-        uiState.poPeriodFilter,
-        uiState.poSupplierFilter,
-        uiState.poStatusFilter,
-        uiState.poSortOption
+    val q = uiState.poSearch.trim().lowercase()
+
+    // Filter Tab 1: Pembelian & PO
+    val filteredPos = remember(
+        purchaseOrders, q, uiState.poPeriodFilter, uiState.poSupplierFilter,
+        uiState.poStatusFilter, uiState.poPaymentMethodFilter, uiState.poSortOption
     ) {
-        val q = uiState.poSearch.trim().lowercase()
         val base = purchaseOrders.filter { p ->
             FilterDateUtils.matchesPeriod(p.dateIso, uiState.poPeriodFilter) &&
                 (uiState.poSupplierFilter == "Semua" || p.supplier == uiState.poSupplierFilter) &&
                 (uiState.poStatusFilter == "Semua" || p.status == uiState.poStatusFilter) &&
-                (q.isEmpty() || p.poNumber.lowercase().contains(q) || p.supplier.lowercase().contains(q) || p.paymentMethod.lowercase().contains(q))
+                (uiState.poPaymentMethodFilter == "Semua" || p.paymentMethod.contains(uiState.poPaymentMethodFilter, ignoreCase = true)) &&
+                (q.isEmpty() || p.poNumber.lowercase().contains(q) || p.supplier.lowercase().contains(q) || p.warehouse.lowercase().contains(q) || p.paymentMethod.lowercase().contains(q))
         }
         when (uiState.poSortOption) {
             TxSortOption.NEWEST -> base.sortedByDescending { it.dateIso }
@@ -83,160 +91,389 @@ fun PurchasingScreen(
         }
     }
 
+    // Filter Tab 2: Hutang & Cicilan
+    val filteredPayables = remember(
+        purchaseOrders, q, uiState.poSupplierFilter, uiState.poPayableStatusFilter, uiState.poSortOption
+    ) {
+        val base = purchaseOrders.filter { p ->
+            p.status == "Diterima" &&
+                (uiState.poSupplierFilter == "Semua" || p.supplier == uiState.poSupplierFilter) &&
+                when (uiState.poPayableStatusFilter) {
+                    "Belum Lunas" -> p.remainingDebt > 0L
+                    "Sebagian" -> p.paidAmount > 0L && p.remainingDebt > 0L
+                    "Lunas" -> p.remainingDebt == 0L
+                    else -> true
+                } &&
+                (q.isEmpty() || p.poNumber.lowercase().contains(q) || p.supplier.lowercase().contains(q))
+        }
+        when (uiState.poSortOption) {
+            TxSortOption.NEWEST -> base.sortedByDescending { it.dateIso }
+            TxSortOption.TOTAL_DESC -> base.sortedByDescending { it.remainingDebt }
+            TxSortOption.TOTAL_ASC -> base.sortedBy { it.remainingDebt }
+        }
+    }
+
+    // Filter Tab 3: Retur Beli
+    val filteredReturns = remember(purchaseReturns, q, uiState.poPeriodFilter, uiState.poSupplierFilter) {
+        purchaseReturns.filter { r ->
+            FilterDateUtils.matchesPeriod(r.dateIso, uiState.poPeriodFilter) &&
+                (uiState.poSupplierFilter == "Semua" || r.partyName == uiState.poSupplierFilter) &&
+                (q.isEmpty() || r.id.lowercase().contains(q) || r.refNumber.lowercase().contains(q) || r.partyName.lowercase().contains(q))
+        }
+    }
+
+    // 4 Kartu KPI Pembelian memakai ringkasan meta resmi server (status=all) saat online
+    val serverMeta = uiState.purchasingMeta
+    val totalPurchaseDocs = if (serverMeta.isFromServer) serverMeta.total else purchaseOrders.size
+    val kpiCards = remember(purchaseOrders, serverMeta, uiState.purchasingTab, uiState.poStatusFilter, colors) {
+        val waitingPos = purchaseOrders.filter { it.status != "Diterima" }
+        val receivedPos = purchaseOrders.filter { it.status == "Diterima" }
+        val openDebtCount = receivedPos.count { it.remainingDebt > 0L }
+
+        val poCount = if (serverMeta.isFromServer) serverMeta.poCount else waitingPos.size
+        val poTotal = if (serverMeta.isFromServer) serverMeta.poTotal else waitingPos.sumOf { it.total }
+        val receivedCount = if (serverMeta.isFromServer) serverMeta.receivedCount else receivedPos.size
+        val receivedTotal = if (serverMeta.isFromServer) serverMeta.receivedTotal else receivedPos.sumOf { it.total }
+        val totalDocs = if (serverMeta.isFromServer) serverMeta.total else purchaseOrders.size
+        val totalBeli = if (serverMeta.isFromServer) serverMeta.totalBeli else purchaseOrders.sumOf { it.total }
+        val totalHutang = if (serverMeta.isFromServer) serverMeta.totalHutang else receivedPos.sumOf { it.remainingDebt }
+
+        listOf(
+            TxKpiCardSpec(
+                title = "PO Menunggu",
+                value = "${FormatUtils.formatNumber(poCount)} PO",
+                subtitle = FormatUtils.formatRupiahCompact(poTotal),
+                iconRes = FluentIcons.CartRegular,
+                iconTint = colors.amberText,
+                iconBg = colors.amberBg,
+                subtitleDotColor = colors.amberText,
+                isActive = uiState.purchasingTab == PurchasingTab.RECEIPTS_PO && uiState.poStatusFilter == "Menunggu",
+                testTag = "kpi_po_waiting",
+                onClick = { onQuickFilterPoStatus("Menunggu") }
+            ),
+            TxKpiCardSpec(
+                title = "Sudah Diterima",
+                value = "${FormatUtils.formatNumber(receivedCount)} GRN",
+                subtitle = FormatUtils.formatRupiahCompact(receivedTotal),
+                iconRes = FluentIcons.CheckmarkCircleFilled,
+                iconTint = colors.emeraldText,
+                iconBg = colors.emeraldBg,
+                subtitleDotColor = colors.emeraldText,
+                isActive = uiState.purchasingTab == PurchasingTab.RECEIPTS_PO && uiState.poStatusFilter == "Diterima",
+                testTag = "kpi_po_received",
+                onClick = { onQuickFilterPoStatus("Diterima") }
+            ),
+            TxKpiCardSpec(
+                title = "Total Pembelian",
+                value = FormatUtils.formatRupiahCompact(totalBeli),
+                subtitle = "${FormatUtils.formatNumber(totalDocs)} trx belanja",
+                iconRes = FluentIcons.DataTrending,
+                iconTint = colors.accentBlue,
+                iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
+                subtitleDotColor = colors.accentBlue,
+                isActive = false,
+                testTag = "kpi_po_total",
+                onClick = onResetFilters
+            ),
+            TxKpiCardSpec(
+                title = "Total Hutang",
+                value = FormatUtils.formatRupiahCompact(totalHutang),
+                subtitle = if (totalHutang <= 0L) "Lunas semua" else "${FormatUtils.formatNumber(openDebtCount.coerceAtLeast(1))} belum lunas",
+                iconRes = FluentIcons.ErrorCircleFilled,
+                iconTint = if (totalHutang > 0L) colors.roseText else colors.emeraldText,
+                iconBg = if (totalHutang > 0L) colors.roseBg else colors.emeraldBg,
+                subtitleDotColor = if (totalHutang > 0L) colors.roseText else colors.emeraldText,
+                isActive = uiState.purchasingTab == PurchasingTab.PAYABLES,
+                testTag = "kpi_po_debt",
+                onClick = { onSelectTab(PurchasingTab.PAYABLES) }
+            )
+        )
+    }
+
+    val openDebtBadge = remember(purchaseOrders) { purchaseOrders.count { it.remainingDebt > 0L } }
+    val subTabs = remember(totalPurchaseDocs, openDebtBadge, purchaseReturns.size) {
+        listOf(
+            TxSubTabSpec(PurchasingTab.RECEIPTS_PO, "Pembelian", totalPurchaseDocs),
+            TxSubTabSpec(PurchasingTab.PAYABLES, "Hutang", openDebtBadge),
+            TxSubTabSpec(PurchasingTab.RETURNS, "Retur", purchaseReturns.size)
+        )
+    }
+
+    val allPayables = remember(purchaseOrders) { purchaseOrders.filter { it.status == "Diterima" } }
+    val visibleSelectableIds = when (uiState.purchasingTab) {
+        PurchasingTab.RECEIPTS_PO -> filteredPos.map { it.poNumber }
+        PurchasingTab.PAYABLES -> filteredPayables.map { it.poNumber }
+        PurchasingTab.RETURNS -> filteredReturns.map { it.id }
+    }
+    val allVisibleSelected = visibleSelectableIds.isNotEmpty() && visibleSelectableIds.all { it in uiState.selectedPoIds }
+
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val onViewSelected: () -> Unit = {
+        coroutineScope.launch {
+            val target = 2.coerceAtMost((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+            listState.animateScrollToItem(index = target, scrollOffset = 0)
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 104.dp),
+        contentPadding = PaddingValues(top = 14.dp, bottom = 140.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item(key = "po_banner") {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Brush.horizontalGradient(listOf(FluentBlue, FluentBlueDark)))
-                    .padding(16.dp)
-            ) {
+        // Fluent 2 Pivot / Segmented Control (ikut scroll hilang bersama KPI)
+        item(key = "po_tabs") {
+            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                TransactionSubTabBar(
+                    tabs = subTabs,
+                    selected = uiState.purchasingTab,
+                    onSelect = onSelectTab,
+                    tagPrefix = "purchasing"
+                )
+            }
+        }
+
+        // KPI Strip Pembelian (ikut scroll hilang ke atas saat scroll daftar)
+        item(key = "po_kpi_actions") {
+            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                HorizontalKpiStrip(cards = kpiCards)
+            }
+        }
+
+        // Sticky Search + Filter + Bilah Mode Pilih
+        stickyHeader(key = "po_sticky_search") {
+            val placeholder = when (uiState.purchasingTab) {
+                PurchasingTab.RECEIPTS_PO -> "Cari no. PO, pemasok, gudang..."
+                PurchasingTab.PAYABLES -> "Cari no. faktur / pemasok hutang..."
+                PurchasingTab.RETURNS -> "Cari no. retur / PO asal..."
+            }
+            val countText = when (uiState.purchasingTab) {
+                PurchasingTab.RECEIPTS_PO -> "Menampilkan ${FormatUtils.formatNumber(filteredPos.size)} dari ${FormatUtils.formatNumber(totalPurchaseDocs)} trx belanja (${uiState.poPeriodFilter}) • Tahan untuk GRN/CSV"
+                PurchasingTab.PAYABLES -> "Menampilkan ${FormatUtils.formatNumber(filteredPayables.size)} faktur pembelian • Ketuk faktur untuk bayar / lunasi hutang"
+                PurchasingTab.RETURNS -> "Menampilkan ${FormatUtils.formatNumber(filteredReturns.size)} retur pembelian • Tahan untuk ekspor CSV"
+            }
+            FluentStickySearchHeader(
+                searchValue = uiState.poSearch,
+                onSearchChange = onSearchChange,
+                searchPlaceholder = placeholder,
+                activeFilterCount = uiState.activePoFilterCount,
+                onOpenFilterDrawer = onOpenFilterDrawer,
+                isSelectionMode = uiState.isPoSelectionMode,
+                selectedCount = uiState.selectedPoIds.size,
+                allVisibleSelected = allVisibleSelected,
+                onToggleSelectAll = { onSelectAllVisible(visibleSelectableIds) },
+                onClearSelection = onClearSelection,
+                onViewSelected = onViewSelected,
+                countSubtitle = countText,
+                filterButtonTestTag = "po_filter_drawer_button",
+                selectionHeaderTestTag = "po_selection_header"
+            )
+        }
+
+        if (isSyncing) {
+            item(key = "po_shimmer") {
+                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    FluentListShimmer(count = 4)
+                }
+            }
+        } else {
+            when (uiState.purchasingTab) {
+                PurchasingTab.RECEIPTS_PO -> {
+                    selectableGroupedItems(
+                        allItems = purchaseOrders,
+                        filteredItems = filteredPos,
+                        selectedIds = uiState.selectedPoIds,
+                        idSelector = { it.poNumber },
+                        keyPrefix = "po_",
+                        emptyMessage = "Tidak ada PO / pembelian ditemukan."
+                    ) { po, isSelected ->
+                        PurchaseOrderCard(
+                            po = po,
+                            selected = isSelected,
+                            selectionMode = uiState.isPoSelectionMode,
+                            showDebtFocus = false,
+                            onToggleSelection = { onToggleSelection(po.poNumber) },
+                            onClick = {
+                                if (uiState.isPoSelectionMode) onToggleSelection(po.poNumber)
+                                else onPoClick(po)
+                            },
+                            onLongClick = { onToggleSelection(po.poNumber) },
+                            modifier = Modifier
+                                .padding(horizontal = 14.dp)
+                                .animateItem()
+                        )
+                    }
+                }
+
+                PurchasingTab.PAYABLES -> {
+                    selectableGroupedItems(
+                        allItems = allPayables,
+                        filteredItems = filteredPayables,
+                        selectedIds = uiState.selectedPoIds,
+                        idSelector = { it.poNumber },
+                        keyPrefix = "pay_",
+                        emptyMessage = "Tidak ada hutang pemasok pada filter ini."
+                    ) { po, isSelected ->
+                        PurchaseOrderCard(
+                            po = po,
+                            selected = isSelected,
+                            selectionMode = uiState.isPoSelectionMode,
+                            showDebtFocus = true,
+                            onToggleSelection = { onToggleSelection(po.poNumber) },
+                            onClick = {
+                                if (uiState.isPoSelectionMode) onToggleSelection(po.poNumber)
+                                else onPoClick(po)
+                            },
+                            onLongClick = { onToggleSelection(po.poNumber) },
+                            modifier = Modifier
+                                .padding(horizontal = 14.dp)
+                                .animateItem()
+                        )
+                    }
+                }
+
+                PurchasingTab.RETURNS -> {
+                    selectableGroupedItems(
+                        allItems = purchaseReturns,
+                        filteredItems = filteredReturns,
+                        selectedIds = uiState.selectedPoIds,
+                        idSelector = { it.id },
+                        keyPrefix = "pret_",
+                        emptyMessage = "Belum ada catatan retur pembelian."
+                    ) { ret, isSelected ->
+                        ReturnDocumentCard(
+                            ret = ret,
+                            selected = isSelected,
+                            selectionMode = uiState.isPoSelectionMode,
+                            onToggleSelection = { onToggleSelection(ret.id) },
+                            onClick = {
+                                if (uiState.isPoSelectionMode) onToggleSelection(ret.id)
+                                else onReturnClick(ret)
+                            },
+                            onLongClick = { onToggleSelection(ret.id) },
+                            modifier = Modifier
+                                .padding(horizontal = 14.dp)
+                                .animateItem()
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PurchaseOrderCard(
+    po: PurchaseOrderEntity,
+    selected: Boolean,
+    selectionMode: Boolean,
+    showDebtFocus: Boolean,
+    onToggleSelection: () -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = FluentTheme.colors
+    val isOverdue = po.remainingDebt > 0L && po.dueDateIso.isNotBlank() && po.dueDateIso < FilterDateUtils.REFERENCE_TODAY_ISO
+    val badgeLabel = when {
+        showDebtFocus && isOverdue -> "Jatuh Tempo"
+        showDebtFocus -> po.paymentStatus
+        else -> po.status
+    }
+    val (badgeText, badgeBg) = when (badgeLabel) {
+        "Diterima", "Lunas" -> colors.emeraldText to colors.emeraldBg
+        "Dikirim" -> colors.accentBlue to colors.navPillActiveBg.copy(alpha = 0.7f)
+        "Jatuh Tempo" -> colors.roseText to colors.roseBg
+        else -> colors.amberText to colors.amberBg
+    }
+    val displayAmount = if (showDebtFocus && po.remainingDebt > 0L) po.remainingDebt else po.total
+    val amountColor = when {
+        showDebtFocus && isOverdue -> colors.roseText
+        showDebtFocus && po.remainingDebt > 0L -> colors.amberText
+        else -> colors.accentBlue
+    }
+
+    FluentCard(
+        borderColor = fluentSelectableCardBorder(selected),
+        backgroundColor = fluentSelectableCardBackground(selected),
+        contentPadding = PaddingValues(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        onClick = onClick,
+        onLongClick = onLongClick,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FluentSelectableAvatar(
+                iconRes = FluentIcons.CartRegular,
+                iconTint = if (showDebtFocus) colors.roseText else colors.accentBlue,
+                iconBg = if (showDebtFocus) colors.roseBg else colors.navPillActiveBg.copy(alpha = 0.72f),
+                isSelected = selected,
+                isSelectionMode = selectionMode,
+                contentDesc = "Pilih ${po.poNumber}",
+                onToggleSelect = onToggleSelection
+            )
+            Column(modifier = Modifier.weight(1f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = "PESANAN PEMBELIAN AKTIF",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFE0F2FE),
-                            maxLines = 1
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "${purchaseOrders.size} Pesanan • ${FormatUtils.formatRupiah(totalValue)}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onNewPoClick)
-                            .testTag("new_po_button"),
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.White.copy(alpha = 0.22f),
-                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.35f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            FluentIcon(resId = FluentIcons.Add, tint = Color.White, modifier = Modifier.size(16.dp))
-                            Text("PO", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
+                    Text(
+                        text = po.supplier,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    StatusBadge(text = badgeLabel, textColor = badgeText, backgroundColor = badgeBg)
                 }
-            }
-        }
-
-        item(key = "po_filters") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(modifier = Modifier.height(3.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FluentSearchField(
-                        value = uiState.poSearch,
-                        onValueChange = onSearchChange,
-                        placeholder = "Cari no. PO / pemasok...",
-                        modifier = Modifier.weight(1f)
+                    val subtitle = buildString {
+                        append(po.poNumber)
+                        append(" • ")
+                        append(FilterDateUtils.formatShortDate(po.dateIso))
+                        append(" • ")
+                        append(po.paymentMethod)
+                        if (showDebtFocus && po.dueDateIso.isNotBlank()) {
+                            append(" • JT ")
+                            append(FilterDateUtils.formatShortDate(po.dueDateIso))
+                        } else if (po.warehouse.isNotBlank()) {
+                            append(" • ")
+                            append(po.warehouse)
+                        }
+                    }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
-                    FluentAdvancedFilterButton(
-                        activeCount = uiState.activePoFilterCount,
-                        onClick = onOpenFilterDrawer,
-                        modifier = Modifier.testTag("po_filter_drawer_button")
+                    Text(
+                        text = FormatUtils.formatRupiah(displayAmount),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = amountColor
                     )
                 }
-                Text(
-                    text = "Menampilkan ${filtered.size} dari ${purchaseOrders.size} PO",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        if (isSyncing) {
-            item(key = "po_shimmer") { FluentListShimmer(count = 4) }
-        } else if (filtered.isEmpty()) {
-            item(key = "po_empty") { FluentEmptyState("Tidak ada PO ditemukan.") }
-        } else {
-            items(filtered, key = { it.poNumber }) { po ->
-                val (badgeText, badgeBg) = when (po.status) {
-                    "Diterima" -> colors.emeraldText to colors.emeraldBg
-                    "Dikirim" -> colors.accentBlue to colors.navPillActiveBg.copy(alpha = 0.7f)
-                    else -> colors.amberText to colors.amberBg
-                }
-                FluentCard(onClick = { onPoClick(po) }) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${po.poNumber} • ${FilterDateUtils.formatShortDate(po.dateIso)} • ETA ${po.eta}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = po.supplier,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        StatusBadge(text = po.status, textColor = badgeText, backgroundColor = badgeBg)
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    HorizontalDivider(color = colors.dividerColor)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(colors.inputBackground)
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    text = po.paymentMethod,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            FluentIcon(
-                                resId = FluentIcons.ChevronRight,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(13.dp)
-                            )
-                        }
-                        Text(
-                            text = FormatUtils.formatRupiah(po.total),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+                if (!showDebtFocus && po.remainingDebt > 0L) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    StatusBadge(
+                        text = "Sisa Hutang ${FormatUtils.formatRupiah(po.remainingDebt)}",
+                        textColor = colors.roseText,
+                        backgroundColor = colors.roseBg
+                    )
                 }
             }
         }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -24,17 +25,24 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.PrintableTransactionDoc
+import com.example.data.ReportExporter
+import com.example.data.TransactionExporter
 import com.example.ui.ActiveSheet
 import com.example.ui.AppDestination
 import com.example.ui.BulkActionType
+import com.example.ui.FilterDateUtils
 import com.example.ui.MainViewModel
 import com.example.ui.theme.FluentTheme
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -46,6 +54,8 @@ fun BackOfficeSheetHost(
     viewModel: MainViewModel
 ) {
     if (sheet == null) return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val colors = FluentTheme.colors
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -53,8 +63,10 @@ fun BackOfficeSheetHost(
     val customers by viewModel.customers.collectAsStateWithLifecycle()
     val suppliers by viewModel.suppliers.collectAsStateWithLifecycle()
     val employees by viewModel.employees.collectAsStateWithLifecycle()
+    val purchaseOrders by viewModel.purchaseOrders.collectAsStateWithLifecycle()
+    val installments by viewModel.installments.collectAsStateWithLifecycle()
 
-    val supplierNames = suppliers.map { it.name }.ifEmpty { listOf("PT Sumber Pangan Jaya", "CV Maju Distribusi") }
+    val supplierNames = suppliers.map { it.name }.filter { it.isNotBlank() }.distinct()
     val selectedItems = items.filter { it.id in uiState.selectedItemIds }
 
     ModalBottomSheet(
@@ -74,109 +86,433 @@ fun BackOfficeSheetHost(
         ) {
             when (sheet) {
                 ActiveSheet.Profile -> ProfileSheetContent(
+                    displayName = uiState.authUserName,
+                    roleLabel = uiState.authUserRole,
                     onOpenSettings = {
                         viewModel.closeSheet()
                         viewModel.navigateTo(AppDestination.SETTINGS)
                     },
+                    onChangePassword = { viewModel.openSheet(ActiveSheet.ChangePassword) },
                     onLogout = { viewModel.logout() }
+                )
+
+                ActiveSheet.ChangePassword -> ChangePasswordSheetContent(
+                    usrId = uiState.authUsrId.ifBlank { uiState.authUserName },
+                    isBusy = uiState.isBulkBusy,
+                    onCancel = { viewModel.closeSheet() },
+                    onSubmit = { newPwd -> viewModel.changePassword(newPwd) {} }
+                )
+
+                is ActiveSheet.ItemDetail -> ProductDetailSheetContent(
+                    item = sheet.item,
+                    onLoadPhotoBytes = { entity, kode -> viewModel.fetchEntityImageBytes(entity, kode) },
+                    onLoadAdvancedDetail = { kode -> viewModel.fetchItemAdvancedDetail(kode) },
+                    onEdit = { viewModel.openSheet(ActiveSheet.ItemEditor(sheet.item)) },
+                    onViewKartuStok = {
+                        viewModel.closeSheet()
+                        viewModel.openKartuStokForItem(sheet.item.id)
+                    },
+                    onPrintLabel = {
+                        viewModel.clearAllMasterSelections()
+                        viewModel.toggleMasterSelection(com.example.ui.MasterTab.ITEMS, sheet.item.id)
+                        viewModel.openSheet(ActiveSheet.BulkAction(BulkActionType.BARCODE))
+                    }
                 )
 
                 is ActiveSheet.ItemEditor -> ItemEditorSheetContent(
                     item = sheet.item,
-                    suggestedCode = viewModel.nextCode("B", items.map { it.id }),
                     supplierOptions = supplierNames,
-                    onGenerateCode = { viewModel.nextCode("B", items.map { it.id }) },
+                    catalogItems = items,
+                    isBusy = uiState.isBulkBusy,
+                    onGenerateCode = { div, grp -> viewModel.fetchNextItemPlu(div, grp) },
+                    onLoadAdvancedDetail = { kode -> viewModel.fetchItemAdvancedDetail(kode) },
+                    onSavePricing = { kode, req, onDone -> viewModel.saveItemPricing(kode, req, onDone) },
+                    onUpsertUnit = { kode, req, onDone -> viewModel.upsertItemUnit(kode, req, onDone) },
+                    onDeleteUnit = { kode, sat, onDone -> viewModel.deleteItemUnit(kode, sat, onDone) },
+                    onLoadPhotoBytes = { entity, kode -> viewModel.fetchEntityImageBytes(entity, kode) },
+                    onUploadPhoto = { ctx, entity, kode, uri, onDone -> viewModel.uploadEntityImage(ctx, entity, kode, uri, onDone) },
+                    onDeletePhoto = { entity, kode, onDone -> viewModel.deleteEntityImage(entity, kode, onDone) },
+                    onViewKartuStok = { code -> viewModel.openKartuStokForItem(code) },
                     onCancel = { viewModel.closeSheet() },
                     onSave = { entity, saveAndNew ->
                         viewModel.saveItem(entity, isEdit = sheet.item != null, saveAndNew = saveAndNew)
                     }
                 )
 
+                is ActiveSheet.CustomerDetail -> CustomerDetailSheetContent(
+                    customer = sheet.customer,
+                    onLoadPhotoBytes = { entity, kode -> viewModel.fetchEntityImageBytes(entity, kode) },
+                    onEdit = { viewModel.openSheet(ActiveSheet.CustomerEditor(sheet.customer)) },
+                    onViewLoyaltyHistory = { viewModel.openSheet(ActiveSheet.CustomerLoyaltyHistorySheet(sheet.customer)) },
+                    onExtendExpired = {
+                        viewModel.openSheet(
+                            ActiveSheet.CustomerExtendExpired(
+                                codes = listOf(sheet.customer.id),
+                                targetLabel = "${sheet.customer.name} (${sheet.customer.id})"
+                            )
+                        )
+                    }
+                )
+
                 is ActiveSheet.CustomerEditor -> CustomerEditorSheetContent(
                     customer = sheet.customer,
                     suggestedCode = viewModel.nextCode("C", customers.map { it.id }),
-                    onGenerateCode = { viewModel.nextCode("C", customers.map { it.id }) },
+                    isBusy = uiState.isBulkBusy,
+                    onGenerateCode = { viewModel.fetchNextPartnerCode("customers", "C", customers.map { it.id }) },
+                    onLoadPhotoBytes = { entity, kode -> viewModel.fetchEntityImageBytes(entity, kode) },
+                    onUploadPhoto = { ctx, entity, kode, uri, onDone -> viewModel.uploadEntityImage(ctx, entity, kode, uri, onDone) },
+                    onDeletePhoto = { entity, kode, onDone -> viewModel.deleteEntityImage(entity, kode, onDone) },
+                    onOpenLoyalty = { cust -> viewModel.openSheet(ActiveSheet.CustomerLoyaltyHistorySheet(cust)) },
                     onCancel = { viewModel.closeSheet() },
                     onSave = { entity -> viewModel.saveCustomer(entity) }
                 )
 
-                ActiveSheet.CustomerBulkOptions -> CustomerBulkOptionsSheetContent(
-                    customerCount = customers.size,
-                    onCancel = { viewModel.closeSheet() },
-                    onApply = { patch -> viewModel.applyCustomerBulkPatch(patch) },
-                    onExportCsv = {
-                        viewModel.closeSheet()
-                        viewModel.showToast("Export daftar pelanggan CSV selesai.")
-                    }
+                ActiveSheet.CustomerBulkOptions -> {
+                    val targetCount = uiState.selectedCustomerIds.size.takeIf { it > 0 } ?: customers.size
+                    CustomerBulkOptionsSheetContent(
+                        customerCount = targetCount,
+                        onCancel = { viewModel.closeSheet() },
+                        onApply = { patch -> viewModel.applyCustomerBulkPatch(patch) },
+                        onExportCsv = {
+                            viewModel.exportSelectedMasterCsv(context, com.example.ui.MasterTab.CUSTOMERS)
+                        }
+                    )
+                }
+
+                is ActiveSheet.SupplierDetail -> SupplierDetailSheetContent(
+                    supplier = sheet.supplier,
+                    onEdit = { viewModel.openSheet(ActiveSheet.SupplierEditor(sheet.supplier)) }
                 )
 
                 is ActiveSheet.SupplierEditor -> SupplierEditorSheetContent(
                     supplier = sheet.supplier,
                     suggestedCode = viewModel.nextCode("S", suppliers.map { it.id }),
-                    onGenerateCode = { viewModel.nextCode("S", suppliers.map { it.id }) },
+                    onGenerateCode = { viewModel.fetchNextPartnerCode("suppliers", "S", suppliers.map { it.id }) },
                     onCancel = { viewModel.closeSheet() },
                     onSave = { entity -> viewModel.saveSupplier(entity) }
+                )
+
+                ActiveSheet.SupplierBulkOptions -> SupplierBulkOptionsSheetContent(
+                    supplierCount = uiState.selectedSupplierIds.size,
+                    onCancel = { viewModel.closeSheet() },
+                    onApply = { patch -> viewModel.applySupplierBulkPatch(patch) }
+                )
+
+                is ActiveSheet.EmployeeDetail -> EmployeeDetailSheetContent(
+                    employee = sheet.employee,
+                    onLoadPhotoBytes = { entity, kode -> viewModel.fetchEntityImageBytes(entity, kode) },
+                    onEdit = { viewModel.openSheet(ActiveSheet.EmployeeEditor(sheet.employee)) },
+                    onAdjustPoints = { viewModel.openSheet(ActiveSheet.EmployeePointAdjust(sheet.employee)) }
                 )
 
                 is ActiveSheet.EmployeeEditor -> EmployeeEditorSheetContent(
                     employee = sheet.employee,
                     suggestedCode = viewModel.nextCode("E", employees.map { it.id }),
-                    onGenerateCode = { viewModel.nextCode("E", employees.map { it.id }) },
+                    isBusy = uiState.isBulkBusy,
+                    onGenerateCode = { viewModel.fetchNextPartnerCode("employees", "E", employees.map { it.id }) },
+                    onLoadPhotoBytes = { entity, kode -> viewModel.fetchEntityImageBytes(entity, kode) },
+                    onUploadPhoto = { ctx, entity, kode, uri, onDone -> viewModel.uploadEntityImage(ctx, entity, kode, uri, onDone) },
+                    onDeletePhoto = { entity, kode, onDone -> viewModel.deleteEntityImage(entity, kode, onDone) },
+                    onAdjustPoints = { emp -> viewModel.openSheet(ActiveSheet.EmployeePointAdjust(emp)) },
                     onCancel = { viewModel.closeSheet() },
                     onSave = { entity -> viewModel.saveEmployee(entity) }
                 )
 
-                is ActiveSheet.BulkAction -> when (sheet.type) {
-                    BulkActionType.PRICING -> BulkPricingSheetContent(
-                        selectedItems = selectedItems,
-                        onCancel = { viewModel.closeSheet() },
-                        onApply = { updates -> viewModel.applyBulkPriceUpdates(updates) }
-                    )
+                ActiveSheet.EmployeeBulkOptions -> EmployeeBulkOptionsSheetContent(
+                    employeeCount = uiState.selectedEmployeeIds.size,
+                    onCancel = { viewModel.closeSheet() },
+                    onApply = { patch -> viewModel.applyEmployeeBulkPatch(patch) }
+                )
 
-                    BulkActionType.ATTRIBUTES -> BulkAttributesSheetContent(
-                        count = selectedItems.size.coerceAtLeast(selectedCount),
-                        supplierOptions = supplierNames,
-                        onCancel = { viewModel.closeSheet() },
-                        onApply = { patch -> viewModel.applyBulkAttributes(patch) }
-                    )
+                ActiveSheet.BulkBundleCreate -> CreateBundleFromSelectionSheetContent(
+                    selectedItems = selectedItems,
+                    catalogItems = items,
+                    isBusy = uiState.isBulkBusy,
+                    onGenerateCode = { div, grp -> viewModel.fetchNextItemPlu(div, grp) },
+                    onCancel = { viewModel.closeSheet() },
+                    onCreateBundle = { bundleEntity, comps ->
+                        viewModel.createBundleFromSelection(bundleEntity, comps)
+                    }
+                )
 
-                    BulkActionType.BARCODE -> BulkBarcodeSheetContent(
-                        selectedItems = selectedItems,
-                        labelSize = labelSize,
-                        printerDpi = printerDpi,
-                        onPreviewPdf = { total ->
-                            viewModel.closeSheet()
-                            viewModel.showToast("Pratinjau PDF dibuat ($total label barcode).")
-                        },
-                        onPrintDirect = { total ->
-                            viewModel.closeSheet()
-                            viewModel.showToast("Mencetak $total label barcode langsung...")
-                        },
-                        onClose = { viewModel.closeSheet() }
-                    )
-                }
-
-                is ActiveSheet.SaleDetail -> SaleDetailSheetContent(
-                    sale = sheet.sale,
-                    onPrint = {
+                is ActiveSheet.MassPoSupplierConfirm -> MultiSupplierPoConfirmSheetContent(
+                    selectedItems = sheet.items,
+                    distinctSuppliers = sheet.distinctSuppliers,
+                    allSuppliers = supplierNames,
+                    recommendedSupplier = sheet.recommendedSupplier,
+                    onRejectAndClearSelection = {
+                        viewModel.clearAllMasterSelections()
                         viewModel.closeSheet()
-                        viewModel.showToast("Struk dikirim ke printer thermal.")
+                    },
+                    onConfirmProceed = { targetSupplier ->
+                        viewModel.confirmMassPoWithSupplier(targetSupplier, sheet.items)
+                    }
+                )
+
+                is ActiveSheet.BulkDeleteConfirm -> TypedConfirmSheetContent(
+                    keyword = "HAPUS ${sheet.count}",
+                    message = "Anda akan menghapus permanen ${sheet.count} data ${sheet.tab.label.lowercase()} terpilih.",
+                    warningNote = "Tindakan ini tidak dapat dibatalkan setelah dikonfirmasi.",
+                    accentRose = colors.roseText,
+                    onCancel = { viewModel.closeSheet() },
+                    onConfirm = { viewModel.confirmBulkDelete(sheet.tab) }
+                )
+
+                is ActiveSheet.BulkDeactivateConfirm -> TypedConfirmSheetContent(
+                    keyword = sheet.count.toString(),
+                    message = "Anda akan menonaktifkan ${sheet.count} data ${sheet.tab.label.lowercase()} terpilih sekaligus.",
+                    warningNote = "Data nonaktif tidak akan muncul di transaksi kasir sampai diaktifkan kembali.",
+                    accentRose = colors.roseText,
+                    onCancel = { viewModel.closeSheet() },
+                    onConfirm = { viewModel.bulkSetMasterActiveStatus(sheet.tab, isActive = false) }
+                )
+
+                is ActiveSheet.BulkExportPicker -> BulkExportPickerSheetContent(
+                    title = "Ekspor ${sheet.tab.label} Terpilih",
+                    subtitle = "Pilih format dokumen untuk ${uiState.activeMasterSelectedCount} data ${sheet.tab.label.lowercase()}.",
+                    supportsPdf = sheet.tab != com.example.ui.MasterTab.EMPLOYEES,
+                    isBusy = uiState.isBulkBusy,
+                    onExportPdf = { viewModel.exportSelectedMasterPdf(context, sheet.tab) },
+                    onExportCsv = { viewModel.exportSelectedMasterCsv(context, sheet.tab) },
+                    onClose = { viewModel.closeSheet() }
+                )
+
+                is ActiveSheet.CustomerExtendExpired -> CustomerExtendExpiredSheetContent(
+                    targetLabel = sheet.targetLabel,
+                    onCancel = { viewModel.closeSheet() },
+                    onConfirm = { addMonths, newDate ->
+                        viewModel.extendCustomersExpired(sheet.codes, addMonths, newDate)
+                    }
+                )
+
+                is ActiveSheet.ResetPointsConfirm -> ResetPointsConfirmSheetContent(
+                    title = if (sheet.isEmployee) "Reset Poin Karyawan" else "Reset Poin Member",
+                    targetCount = sheet.codes.size,
+                    targetLabel = sheet.targetLabel,
+                    defaultReason = if (sheet.isEmployee) "Reset periode poin karyawan" else "Reset periode poin member",
+                    onCancel = { viewModel.closeSheet() },
+                    onConfirm = { reason ->
+                        viewModel.resetSelectedPoints(sheet.isEmployee, sheet.codes, reason)
+                    }
+                )
+
+                is ActiveSheet.CustomerLoyaltyHistorySheet -> CustomerLoyaltyHistorySheetContent(
+                    customerCode = sheet.customer.id,
+                    customerName = sheet.customer.name,
+                    fallbackPoints = sheet.customer.points,
+                    fallbackExpired = sheet.customer.expiryDate,
+                    onFetchHistory = { viewModel.fetchCustomerLoyaltyHistory(sheet.customer) },
+                    onPrintMemberCard = { viewModel.printMemberCardsPdf(context, listOf(sheet.customer.id)) },
+                    onExtendExpired = {
+                        viewModel.openSheet(
+                            ActiveSheet.CustomerExtendExpired(
+                                codes = listOf(sheet.customer.id),
+                                targetLabel = "${sheet.customer.name} (${sheet.customer.id})"
+                            )
+                        )
+                    },
+                    onResetPoints = {
+                        viewModel.openSheet(
+                            ActiveSheet.ResetPointsConfirm(
+                                isEmployee = false,
+                                codes = listOf(sheet.customer.id),
+                                targetLabel = "${sheet.customer.name} (${sheet.customer.id})"
+                            )
+                        )
                     },
                     onClose = { viewModel.closeSheet() }
                 )
 
-                ActiveSheet.NewPo -> NewPoSheetContent(
-                    supplierOptions = supplierNames,
+                is ActiveSheet.EmployeePointAdjust -> EmployeePointAdjustSheetContent(
+                    employeeName = "${sheet.employee.name} (${sheet.employee.id})",
                     onCancel = { viewModel.closeSheet() },
-                    onCreate = { sup, method, eta, notes, total ->
-                        viewModel.createPurchaseOrder(sup, method, eta, notes, total)
+                    onConfirm = { delta, alasan ->
+                        viewModel.adjustEmployeePoints(sheet.employee, delta, alasan)
                     }
                 )
 
-                is ActiveSheet.PoDetail -> PoDetailSheetContent(
-                    po = sheet.po,
-                    onReceive = { viewModel.receivePo(sheet.po.poNumber) },
+                is ActiveSheet.BulkReceivePoWarehouse -> {
+                    val whNames = com.example.data.api.MasterLookupStore.current.warehouses.codeToName.values.distinct()
+                    BulkReceiveWarehouseSheetContent(
+                        pendingCount = sheet.pendingCount,
+                        warehouseOptions = whNames,
+                        onCancel = { viewModel.closeSheet() },
+                        onConfirm = { warehouse -> viewModel.bulkReceiveSelectedPos(warehouse) }
+                    )
+                }
+
+                is ActiveSheet.BulkDeletePoConfirm -> TypedConfirmSheetContent(
+                    keyword = "HAPUS ${sheet.pendingCount}",
+                    message = "Anda akan menghapus permanen ${sheet.pendingCount} PO berstatus Menunggu / Dikirim.",
+                    warningNote = "PO yang sudah berstatus Diterima akan otomatis dilewati.",
+                    accentRose = colors.roseText,
+                    onCancel = { viewModel.closeSheet() },
+                    onConfirm = { viewModel.bulkDeleteSelectedPendingPos() }
+                )
+
+                is ActiveSheet.BulkAction -> when (sheet.type) {
+                    BulkActionType.PRICING -> CrossEditableBulkPricingSheetContent(
+                        selectedItems = selectedItems,
+                        isBusy = uiState.isBulkBusy,
+                        onCancel = { viewModel.closeSheet() },
+                        onApplyPrices = { updates -> viewModel.applyBulkPriceUpdates(updates) }
+                    )
+
+                    BulkActionType.ATTRIBUTES -> UnifiedBulkEditSheetContent(
+                        selectedCount = selectedItems.size.coerceAtLeast(selectedCount),
+                        supplierOptions = supplierNames,
+                        catalogItems = items,
+                        isBusy = uiState.isBulkBusy,
+                        onCancel = { viewModel.closeSheet() },
+                        onApply = { patch -> viewModel.applyBulkAttributes(patch) }
+                    )
+
+                    BulkActionType.BARCODE, BulkActionType.PRICETAG -> {
+                        val isPriceTag = sheet.type == BulkActionType.PRICETAG
+                        BulkBarcodeSheetContent(
+                            selectedItems = selectedItems,
+                            labelSize = labelSize,
+                            printerDpi = printerDpi,
+                            template = if (isPriceTag) "pricetag" else "barcode_label",
+                            storeName = viewModel.preferences.value.printerSettings.storeName,
+                            isBusy = uiState.isBulkBusy,
+                            onPreviewPdf = { req, _ ->
+                                viewModel.printBarcodeOrPriceTagPdf(context, req, isPriceTag = isPriceTag, printDirect = false)
+                            },
+                            onPrintDirect = { req, _ ->
+                                viewModel.printBarcodeOrPriceTagPdf(context, req, isPriceTag = isPriceTag, printDirect = true)
+                            },
+                            onClose = { viewModel.closeSheet() }
+                        )
+                    }
+                }
+
+                is ActiveSheet.SaleDetail -> {
+                    val saleInstallments = installments.filter { it.txType == "RECEIVABLE" && it.refNumber == sheet.sale.id }
+                    EnhancedSaleDetailSheet(
+                        sale = sheet.sale,
+                        installments = saleInstallments,
+                        onPrintPdf = { viewModel.openSalePdfPreview(sheet.sale) },
+                        onOpenReturn = { viewModel.openSheet(ActiveSheet.SaleReturnForm(sheet.sale)) },
+                        onOpenInstallment = { viewModel.openSheet(ActiveSheet.ReceivablePaymentForm(sheet.sale)) },
+                        onClose = { viewModel.closeSheet() }
+                    )
+                }
+
+                is ActiveSheet.SaleReturnForm -> TransactionReturnSheet(
+                    isSaleReturn = true,
+                    docNumber = sheet.sale.id,
+                    partyName = sheet.sale.customer,
+                    rawItems = sheet.sale.itemsList,
+                    catalogItems = items,
+                    onCancel = { viewModel.openSheet(ActiveSheet.SaleDetail(sheet.sale)) },
+                    onSubmit = { returnedQtys, totalRet, reason ->
+                        viewModel.submitSaleReturn(sheet.sale, returnedQtys, totalRet, reason)
+                    }
+                )
+
+                is ActiveSheet.ReceivablePaymentForm -> InstallmentPaymentSheet(
+                    title = "Bayar Cicilan Piutang",
+                    docNumber = sheet.sale.id,
+                    partyName = sheet.sale.customer,
+                    remainingAmount = sheet.sale.remainingBalance,
+                    onCancel = { viewModel.openSheet(ActiveSheet.SaleDetail(sheet.sale)) },
+                    onSubmit = { amount, method, notes, potongan, denda ->
+                        viewModel.payReceivableInstallment(sheet.sale, amount, method, notes, potongan, denda)
+                    }
+                )
+
+                is ActiveSheet.ReturnDetail -> ReturnDetailSheet(
+                    ret = sheet.ret,
+                    onJumpToRef = {
+                        if (sheet.ret.returnType == "SALE") {
+                            viewModel.openReferencedSale(sheet.ret.refNumber)
+                        } else {
+                            viewModel.openReferencedPo(sheet.ret.refNumber)
+                        }
+                    },
+                    onPrintPdf = { viewModel.openReturnPdfPreview(sheet.ret) },
                     onClose = { viewModel.closeSheet() }
+                )
+
+                is ActiveSheet.NewPo -> EnhancedNewPoSheet(
+                    supplierOptions = supplierNames,
+                    employeeOptions = employees.filter { it.isActive }.map { it.name },
+                    catalogItems = items,
+                    initialSupplier = sheet.prefillSupplier,
+                    initialItems = sheet.prefillItems,
+                    defaultReceiveImmediately = sheet.defaultReceiveImmediately,
+                    onFetchLowStockSuggestions = { sup -> viewModel.fetchLowStockSuggestions(sup) },
+                    onCancel = { viewModel.closeSheet() },
+                    onCreate = { sub ->
+                        viewModel.createPurchaseOrder(
+                            supplier = sub.supplier,
+                            warehouse = sub.warehouse,
+                            paymentMethod = sub.paymentMethod,
+                            eta = sub.eta,
+                            notes = sub.notes,
+                            itemsSummary = sub.itemsSummary,
+                            total = sub.total,
+                            receiveImmediately = sub.receiveImmediately,
+                            noFaktur = sub.noFaktur,
+                            potongan = sub.potongan,
+                            biayaLain = sub.biayaLain,
+                            jmlBayar = sub.jmlBayar,
+                            jmlCicilan = sub.jmlCicilan,
+                            dueDateIso = sub.dueDateIso,
+                            assignedBuyer = sub.assignedBuyer,
+                            openPdfAfterSave = sub.openPdfAfterSave
+                        )
+                    }
+                )
+
+                is ActiveSheet.PoDetail -> {
+                    val poInstallments = installments.filter { it.txType == "PAYABLE" && it.refNumber == sheet.po.poNumber }
+                    EnhancedPoDetailSheet(
+                        po = sheet.po,
+                        installments = poInstallments,
+                        onReceiveGrn = { viewModel.openSheet(ActiveSheet.ReceivePoDetail(sheet.po)) },
+                        onDeletePending = { viewModel.deletePendingPo(sheet.po.poNumber) },
+                        onOpenReturn = { viewModel.openSheet(ActiveSheet.PurchaseReturnForm(sheet.po)) },
+                        onOpenInstallment = { viewModel.openSheet(ActiveSheet.PayablePaymentForm(sheet.po)) },
+                        onPrintPdf = { viewModel.openPurchasePdfPreview(sheet.po) },
+                        onClose = { viewModel.closeSheet() }
+                    )
+                }
+
+                is ActiveSheet.ReceivePoDetail -> {
+                    val whNames = com.example.data.api.MasterLookupStore.current.warehouses.codeToName.values.distinct()
+                    ReceiveOrderDetailSheetContent(
+                        po = sheet.po,
+                        catalogItems = items,
+                        warehouseOptions = whNames,
+                        isBusy = uiState.isBulkBusy,
+                        onCancel = { viewModel.openSheet(ActiveSheet.PoDetail(sheet.po)) },
+                        onConfirm = { detailReq -> viewModel.receivePoWithDetail(sheet.po.poNumber, detailReq) }
+                    )
+                }
+
+                is ActiveSheet.PurchaseReturnForm -> TransactionReturnSheet(
+                    isSaleReturn = false,
+                    docNumber = sheet.po.poNumber,
+                    partyName = sheet.po.supplier,
+                    rawItems = sheet.po.itemsList,
+                    catalogItems = items,
+                    onCancel = { viewModel.openSheet(ActiveSheet.PoDetail(sheet.po)) },
+                    onSubmit = { returnedQtys, totalRet, reason ->
+                        viewModel.submitPurchaseReturn(sheet.po, returnedQtys, totalRet, reason)
+                    }
+                )
+
+                is ActiveSheet.PayablePaymentForm -> InstallmentPaymentSheet(
+                    title = "Bayar Cicilan Hutang",
+                    docNumber = sheet.po.poNumber,
+                    partyName = sheet.po.supplier,
+                    remainingAmount = sheet.po.remainingDebt,
+                    onCancel = { viewModel.openSheet(ActiveSheet.PoDetail(sheet.po)) },
+                    onSubmit = { amount, method, notes, potongan, denda ->
+                        viewModel.payPayableInstallment(sheet.po, amount, method, notes, potongan, denda)
+                    }
                 )
 
                 ActiveSheet.ResetCacheConfirm -> TypedConfirmSheetContent(
@@ -201,6 +537,7 @@ private fun SheetActionTile(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = FluentTheme.controls.button.height)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(8.dp),
@@ -208,7 +545,7 @@ private fun SheetActionTile(
         border = BorderStroke(FluentTheme.alias.strokeWidthDefault, FluentTheme.colors.cardBorder)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -225,23 +562,35 @@ private fun SheetActionTile(
 
 @Composable
 private fun ProfileSheetContent(
+    displayName: String,
+    roleLabel: String,
     onOpenSettings: () -> Unit,
+    onChangePassword: () -> Unit,
     onLogout: () -> Unit
 ) {
     val colors = FluentTheme.colors
+    val initials = displayName.trim()
+        .split(Regex("\\s+"))
+        .filter { it.isNotBlank() }
+        .take(2)
+        .joinToString("") { it.first().uppercase() }
+        .ifBlank { "AD" }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        FluentPersonaAvatar(initials = "AD", size = 46.dp, showPresence = true)
+        FluentPersonaAvatar(initials = initials, size = 46.dp, showPresence = true)
         Column {
-            Text("Asif Dzaki", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text("Super Administrator • Kasir API v2", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(displayName.ifBlank { "Admin" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text("${roleLabel.ifBlank { "Administrator" }} • Kasir API", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     Spacer(modifier = Modifier.height(18.dp))
     SheetActionTile("Pengaturan & Printer Barcode", FluentIcons.Settings, onClick = onOpenSettings)
+    Spacer(modifier = Modifier.height(8.dp))
+    SheetActionTile("Ganti Password Akun", FluentIcons.LockClosed, onClick = onChangePassword)
     Spacer(modifier = Modifier.height(10.dp))
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = FluentTheme.controls.button.height)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onLogout),
         shape = RoundedCornerShape(8.dp),
@@ -249,7 +598,7 @@ private fun ProfileSheetContent(
         border = BorderStroke(FluentTheme.alias.strokeWidthDefault, colors.roseBorder)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {

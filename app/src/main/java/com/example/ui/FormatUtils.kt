@@ -15,11 +15,22 @@ object FormatUtils {
     }
 
     fun formatRupiahCompact(amount: Long): String {
-        return if (amount >= 1_000_000L) {
-            val jt = amount / 1_000_000.0
-            String.format(idLocale, "Rp %.1f Jt", jt)
-        } else {
-            formatRupiah(amount)
+        val absAmount = kotlin.math.abs(amount)
+        val sign = if (amount < 0) "-" else ""
+        return when {
+            absAmount >= 1_000_000_000L -> {
+                val m = absAmount / 1_000_000_000.0
+                String.format(idLocale, "%sRp %.2f M", sign, m)
+            }
+            absAmount >= 1_000_000L -> {
+                val jt = absAmount / 1_000_000.0
+                String.format(idLocale, "%sRp %.1f Jt", sign, jt)
+            }
+            else -> formatRupiah(amount)
         }
+    }
+
+    fun formatNumber(value: Int): String {
+        return NumberFormat.getIntegerInstance(idLocale).format(value)
     }
 }

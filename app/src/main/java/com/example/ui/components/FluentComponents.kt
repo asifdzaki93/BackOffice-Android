@@ -10,9 +10,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -75,6 +78,7 @@ import com.example.ui.theme.FluentBlue
 import com.example.ui.theme.FluentBlueDark
 import com.example.ui.theme.FluentEmerald
 import com.example.ui.theme.FluentTheme
+import com.example.ui.theme.tokens.GlobalTokens
 
 @Composable
 fun FluentBackdrop(
@@ -201,6 +205,7 @@ fun FluentPersonaAvatar(
  * Kartu khas Fluent 2 / WinUI 3 dengan sudut tegas 12.dp, garis tepi dual-elevation,
  * dan bayangan lembut.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FluentCard(
     modifier: Modifier = Modifier,
@@ -209,6 +214,7 @@ fun FluentCard(
     backgroundColor: Color = FluentTheme.controls.card.background,
     contentPadding: PaddingValues = PaddingValues(14.dp),
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val cardTokens = FluentTheme.controls.card
@@ -216,14 +222,15 @@ fun FluentCard(
     val shape = RoundedCornerShape(cornerRadius)
     Surface(
         modifier = modifier.then(
-            if (onClick != null) {
+            if (onClick != null || onLongClick != null) {
                 Modifier
                     .clip(shape)
-                    .clickable(
+                    .combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = ripple(bounded = true, color = alias.brandBackground1.copy(alpha = 0.14f)),
                         role = Role.Button,
-                        onClick = onClick
+                        onClick = { onClick?.invoke() },
+                        onLongClick = onLongClick
                     )
             } else {
                 Modifier
@@ -296,6 +303,7 @@ fun FluentTextBox(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = tokens.height)
             .clip(shape)
             .background(if (isFocused) tokens.focusedBackground else tokens.background)
             .border(tokens.borderWidth, tokens.border, shape)
@@ -310,14 +318,15 @@ fun FluentTextBox(
             }
             .padding(
                 start = 12.dp,
-                end = if (trailingContent != null) 2.dp else 12.dp,
-                top = if (trailingContent != null) 2.dp else 12.dp,
-                bottom = if (trailingContent != null) 2.dp else 12.dp
-            )
+                end = if (trailingContent != null) 0.dp else 12.dp,
+                top = if (singleLine) 0.dp else 12.dp,
+                bottom = if (singleLine) 0.dp else 12.dp
+            ),
+        contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top
         ) {
             if (leadingIcon != null) {
                 FluentIcon(
@@ -328,16 +337,15 @@ fun FluentTextBox(
                 Spacer(modifier = Modifier.width(8.dp))
             }
             Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(vertical = if (trailingContent != null) 10.dp else 0.dp)
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
             ) {
                 if (value.isEmpty()) {
                     Text(
                         text = placeholder,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = if (singleLine) 1 else Int.MAX_VALUE,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -402,6 +410,7 @@ fun FluentFilterChip(
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
+            .height(tokens.chipHeight)
             .semantics {
                 this.role = Role.Tab
                 this.selected = selected
@@ -415,7 +424,7 @@ fun FluentFilterChip(
                 shape = shape
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 8.dp),
+            .padding(horizontal = 13.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -437,22 +446,39 @@ fun FluentDropdownChip(
     options: List<String>,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    isHighlighted: Boolean = false
 ) {
     var expanded by remember { mutableStateOf(false) }
     val colors = FluentTheme.colors
     val alias = FluentTheme.alias
-    val shape = RoundedCornerShape(8.dp)
+    val textBoxTokens = FluentTheme.controls.textBox
+    val shape = RoundedCornerShape(textBoxTokens.cornerRadius)
+    val activeBg = if (isHighlighted && !alias.isHighContrast) {
+        alias.brandBackground2.copy(alpha = 0.42f)
+    } else {
+        colors.cardBackground
+    }
+    val activeBorder = if (isHighlighted) {
+        alias.brandForeground1.copy(alpha = if (alias.isHighContrast) 1f else 0.55f)
+    } else {
+        colors.cardBorder
+    }
     Box(modifier = modifier) {
         Row(
             modifier = Modifier
-                .minimumInteractiveComponentSize()
+                .fillMaxWidth()
+                .heightIn(min = textBoxTokens.height)
                 .clip(shape)
-                .background(colors.cardBackground)
-                .border(alias.strokeWidthDefault, colors.cardBorder, shape)
+                .background(activeBg)
+                .border(
+                    width = if (isHighlighted || alias.isHighContrast) GlobalTokens.StrokeWidth.Thick else alias.strokeWidthDefault,
+                    color = activeBorder,
+                    shape = shape
+                )
                 .drawWithContent {
                     drawContent()
-                    if (!alias.isHighContrast) {
+                    if (!alias.isHighContrast && !isHighlighted) {
                         drawRect(
                             color = if (colors.isDark) Color(0x38FFFFFF) else Color(0x28000000),
                             topLeft = Offset(0f, size.height - 1.dp.toPx()),
@@ -461,23 +487,27 @@ fun FluentDropdownChip(
                     }
                 }
                 .clickable(enabled = enabled) { expanded = true }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = selectedLabel,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.Medium,
+                color = when {
+                    !enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                    isHighlighted -> alias.brandForeground1
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+                fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
+                modifier = Modifier.weight(1f)
             )
             Spacer(modifier = Modifier.width(6.dp))
             FluentIcon(
                 resId = FluentIcons.ChevronDown,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (isHighlighted) alias.brandForeground1 else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp)
             )
         }

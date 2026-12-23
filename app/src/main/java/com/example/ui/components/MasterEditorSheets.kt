@@ -1,6 +1,9 @@
 package com.example.ui.components
 
+import android.content.Context
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,12 +17,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,22 +36,21 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CustomerEntity
 import com.example.data.EmployeeEntity
 import com.example.data.MasterItemEntity
 import com.example.data.SupplierEntity
+import com.example.data.api.BundleComponentRequest
+import com.example.data.api.ItemAdvancedDetail
+import com.example.data.api.ItemPricingRequest
+import com.example.data.api.UnitConversionRequest
 import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
 import com.example.ui.theme.FluentTheme
+import kotlinx.coroutines.launch
 import java.util.Locale
-
-private val DIVISION_GROUPS = mapOf(
-    "Sembako" to listOf("Beras & Biji", "Minyak & Bumbu", "Umum"),
-    "Minuman" to listOf("Kopi & Susu", "Teh & Herbal", "Air Mineral"),
-    "Snack" to listOf("Keripik & Biskuit", "Cokelat & Permen", "Umum"),
-    "Operasional" to listOf("Kemasan", "Layanan", "Umum")
-)
 
 @Composable
 private fun EditorActiveStatusSwitch(
@@ -70,71 +76,239 @@ private fun EditorActiveStatusSwitch(
     }
 }
 
+data class PluLookupResult(
+    val code: String? = null,
+    val error: String? = null
+)
+
 @Composable
 fun ItemEditorSheetContent(
     item: MasterItemEntity?,
-    suggestedCode: String,
     supplierOptions: List<String>,
-    onGenerateCode: () -> String,
+    catalogItems: List<MasterItemEntity> = emptyList(),
+    isBusy: Boolean = false,
+    onGenerateCode: suspend (divisi: String?, kelompok: String?) -> PluLookupResult,
+    onLoadAdvancedDetail: (suspend (String) -> ItemAdvancedDetail?)? = null,
+    onSavePricing: ((String, ItemPricingRequest, (Boolean) -> Unit) -> Unit)? = null,
+    onUpsertUnit: ((String, UnitConversionRequest, (Boolean) -> Unit) -> Unit)? = null,
+    onDeleteUnit: ((String, String, (Boolean) -> Unit) -> Unit)? = null,
+    onLoadPhotoBytes: (suspend (String, String) -> ByteArray?)? = null,
+    onUploadPhoto: ((Context, String, String, Uri, (Boolean) -> Unit) -> Unit)? = null,
+    onDeletePhoto: ((String, String, (Boolean) -> Unit) -> Unit)? = null,
+    onViewKartuStok: ((String) -> Unit)? = null,
     onCancel: () -> Unit,
     onSave: (MasterItemEntity, Boolean) -> Unit
 ) {
     val isNew = item == null
-    var code by remember(item) { mutableStateOf(item?.id ?: suggestedCode) }
+    val scope = rememberCoroutineScope()
+    val lookups = remember { com.example.data.api.MasterLookupStore.current }
+
+    // Daftar referensi murni dari database (MasterLookupStore + data katalog sinkron), tanpa hardcode
+    val divisionPairs = remember(lookups, catalogItems) {
+        val dbPairs = lookups.divisions.allPairs()
+        if (dbPairs.isNotEmpty()) dbPairs
+        else catalogItems.map { it.category.trim() }.filter { it.isNotBlank() }.distinct().sorted().map { it to it }
+    }
+    val initialCategory = remember(item, divisionPairs) {
+        item?.category?.takeIf { it.isNotBlank() } ?: divisionPairs.firstOrNull()?.second.orEmpty()
+    }
+
+    var activeTab by remember(item) { mutableIntStateOf(0) }
+    var advancedDetail by remember(item) { mutableStateOf<ItemAdvancedDetail?>(null) }
+    var isLoadingAdvanced by remember(item) { mutableStateOf(false) }
+    var advancedRefreshKey by remember(item) { mutableIntStateOf(0) }
+
+    var category by remember(item) { mutableStateOf(initialCategory) }
+
+    val groupPairs = remember(lookups, category, catalogItems) {
+        val dbGroups = lookups.groupsForDivision(category)
+        if (dbGroups.isNotEmpty()) {
+            dbGroups
+        } else {
+            val fromCatalog = catalogItems
+                .filter { category.isBlank() || it.category.equals(category, ignoreCase = true) }
+                .map { it.groupName.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
+            if (fromCatalog.isNotEmpty()) fromCatalog.map { it to it }
+            else catalogItems.map { it.groupName.trim() }.filter { it.isNotBlank() }.distinct().sorted().map { it to it }
+        }
+    }
+    var groupName by remember(item) {
+        mutableStateOf(item?.groupName?.takeIf { it.isNotBlank() } ?: groupPairs.firstOrNull()?.second.orEmpty())
+    }
+
+    val unitChoices = remember(lookups, catalogItems, item?.unit) {
+        val dbUnits = lookups.units.allNames()
+        val fromCatalog = catalogItems.map { it.unit.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+        val base = (dbUnits + fromCatalog).distinct()
+        val cur = item?.unit?.trim().orEmpty()
+        if (cur.isNotBlank() && cur !in base) listOf(cur) + base else base
+    }
+    val rackPairs = remember(lookups, catalogItems, item?.rack) {
+        val dbRacks = lookups.racks.allPairs()
+        val base = if (dbRacks.isNotEmpty()) dbRacks
+        else catalogItems.map { it.rack.trim() }.filter { it.isNotBlank() && it != "-" }.distinct().sorted().map { it to it }
+        val cur = item?.rack?.trim().orEmpty()
+        if (cur.isNotBlank() && cur != "-" && base.none { it.second.equals(cur, true) || it.first.equals(cur, true) }) {
+            listOf(cur to cur) + base
+        } else base
+    }
+    val itemTypeChoices = remember(lookups, item?.itemType) {
+        val dbTypes = lookups.itemTypes.allNames()
+        val base = dbTypes.ifEmpty { listOf("Barang", "BHP", "Barang Gabungan", "Jasa") }
+        val cur = item?.itemType?.trim().orEmpty()
+        if (cur.isNotBlank() && cur !in base) listOf(cur) + base else base
+    }
+
+    var code by remember(item) { mutableStateOf(item?.id.orEmpty()) }
+    var userEditedCode by remember(item) { mutableStateOf(!isNew) }
+    var isFetchingPlu by remember(item) { mutableStateOf(false) }
+    var pluStatusMessage by remember(item) { mutableStateOf<String?>(null) }
+
     var sku by remember(item) { mutableStateOf(item?.sku.orEmpty()) }
+    var userEditedSku by remember(item) { mutableStateOf(!isNew && !item?.sku.equals(item?.id, ignoreCase = true)) }
+    var factoryBarcode by remember(item) { mutableStateOf(item?.factoryBarcode.orEmpty()) }
+
     var name by remember(item) { mutableStateOf(item?.name.orEmpty()) }
     var alias by remember(item) { mutableStateOf(item?.alias.orEmpty()) }
-    var unit by remember(item) { mutableStateOf(item?.unit ?: "PCS") }
-    var itemType by remember(item) { mutableStateOf(item?.itemType ?: "Barang") }
-    var category by remember(item) { mutableStateOf(item?.category ?: "Sembako") }
-    var groupName by remember(item) { mutableStateOf(item?.groupName ?: "Beras & Biji") }
-    var rack by remember(item) { mutableStateOf(item?.rack ?: "R-A1") }
-    var supplier by remember(item) { mutableStateOf(item?.supplier ?: supplierOptions.firstOrNull().orEmpty().ifBlank { "-" }) }
+    var unit by remember(item) { mutableStateOf(item?.unit?.takeIf { it.isNotBlank() } ?: unitChoices.firstOrNull().orEmpty()) }
+    var itemType by remember(item) { mutableStateOf(item?.itemType?.takeIf { it.isNotBlank() } ?: itemTypeChoices.firstOrNull() ?: "Barang") }
+    var rack by remember(item) { mutableStateOf(item?.rack?.takeIf { it.isNotBlank() } ?: rackPairs.firstOrNull()?.second ?: "-") }
+    var supplier by remember(item) { mutableStateOf(item?.supplier?.takeIf { it.isNotBlank() } ?: supplierOptions.firstOrNull().orEmpty().ifBlank { "-" }) }
     var costText by remember(item) { mutableStateOf((item?.cost ?: 0L).toString()) }
     var priceText by remember(item) { mutableStateOf(item?.price?.toString().orEmpty()) }
     var stockText by remember(item) { mutableStateOf((item?.stock ?: 0).toString()) }
+    var minStockText by remember(item) { mutableStateOf((item?.minStock ?: 0).toString()) }
+    var maxStockText by remember(item) { mutableStateOf((item?.maxStock ?: 0).toString()) }
+    var reorderText by remember(item) { mutableStateOf((item?.reorderQty ?: 0).toString()) }
+    var activeScannerTarget by remember { mutableStateOf<String?>(null) } // "primary" or "factory"
     var isConsignment by remember(item) { mutableStateOf(item?.isConsignment ?: false) }
     var isActive by remember(item) { mutableStateOf(item?.isActive ?: true) }
     var promoNote by remember(item) { mutableStateOf(item?.promoQtyNote.orEmpty()) }
     var showPromo by remember(item) { mutableStateOf(item?.promoQtyNote?.isNotBlank() == true) }
     var errorMessage by remember(item) { mutableStateOf<String?>(null) }
 
+    // Helper: Ambil Auto PLU dari server (wajib online agar urutan nomor aman & sinkron desktop)
+    suspend fun requestOnlinePlu(div: String, grp: String) {
+        if (div.isBlank() || grp.isBlank()) {
+            pluStatusMessage = "Pilih Divisi & Kelompok terlebih dahulu untuk Auto PLU."
+            return
+        }
+        isFetchingPlu = true
+        pluStatusMessage = null
+        val res = onGenerateCode(div, grp)
+        isFetchingPlu = false
+        if (!res.code.isNullOrBlank()) {
+            code = res.code
+            if (!userEditedSku) {
+                sku = res.code
+            }
+            pluStatusMessage = null
+        } else {
+            pluStatusMessage = res.error ?: "Auto PLU gagal. Pastikan perangkat terhubung online ke server."
+        }
+    }
+
+    // Otomatis ambil PLU dari server saat form baru dibuka atau Divisi/Kelompok berubah
+    LaunchedEffect(isNew, category, groupName) {
+        if (isNew && !userEditedCode && category.isNotBlank() && groupName.isNotBlank()) {
+            requestOnlinePlu(category, groupName)
+        }
+    }
+
+    LaunchedEffect(item?.id, advancedRefreshKey) {
+        val kode = item?.id?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val loader = onLoadAdvancedDetail ?: return@LaunchedEffect
+        isLoadingAdvanced = true
+        advancedDetail = loader(kode)
+        isLoadingAdvanced = false
+    }
+
     val costVal = costText.toLongOrNull() ?: 0L
     val priceVal = priceText.toLongOrNull() ?: 0L
     val profit = priceVal - costVal
     val pct = if (costVal > 0) (profit.toDouble() / costVal) * 100.0 else 0.0
     val pctText = String.format(Locale.US, "%.1f", pct)
-    val groupChoices = remember(category, groupName) {
-        val base = DIVISION_GROUPS[category] ?: listOf("Umum")
-        if (groupName.isNotBlank() && groupName !in base) listOf(groupName) + base else base
+
+    val divisionDisplayOptions = remember(divisionPairs, category) {
+        val base = divisionPairs.map { lookups.formatCodeName(it.first, it.second) }
+        val currentLabel = divisionPairs.firstOrNull { it.second.equals(category, true) || it.first.equals(category, true) }
+            ?.let { lookups.formatCodeName(it.first, it.second) } ?: category
+        if (currentLabel.isNotBlank() && currentLabel !in base) listOf(currentLabel) + base else base
     }
+    val selectedDivisionLabel = remember(divisionPairs, category) {
+        divisionPairs.firstOrNull { it.second.equals(category, true) || it.first.equals(category, true) }
+            ?.let { lookups.formatCodeName(it.first, it.second) } ?: category.ifBlank { "Pilih Divisi" }
+    }
+
+    val groupDisplayOptions = remember(groupPairs, groupName) {
+        val base = groupPairs.map { lookups.formatCodeName(it.first, it.second) }
+        val currentLabel = groupPairs.firstOrNull { it.second.equals(groupName, true) || it.first.equals(groupName, true) }
+            ?.let { lookups.formatCodeName(it.first, it.second) } ?: groupName
+        if (currentLabel.isNotBlank() && currentLabel !in base) listOf(currentLabel) + base else base
+    }
+    val selectedGroupLabel = remember(groupPairs, groupName) {
+        groupPairs.firstOrNull { it.second.equals(groupName, true) || it.first.equals(groupName, true) }
+            ?.let { lookups.formatCodeName(it.first, it.second) } ?: groupName.ifBlank { "Pilih Kelompok" }
+    }
+
+    val rackDisplayOptions = remember(rackPairs, rack) {
+        val base = listOf("-") + rackPairs.map { lookups.formatCodeName(it.first, it.second) }
+        val currentLabel = rackPairs.firstOrNull { it.second.equals(rack, true) || it.first.equals(rack, true) }
+            ?.let { lookups.formatCodeName(it.first, it.second) } ?: rack
+        if (currentLabel.isNotBlank() && currentLabel !in base) listOf(currentLabel) + base else base.distinct()
+    }
+    val selectedRackLabel = remember(rackPairs, rack) {
+        if (rack.isBlank() || rack == "-") "-"
+        else rackPairs.firstOrNull { it.second.equals(rack, true) || it.first.equals(rack, true) }
+            ?.let { lookups.formatCodeName(it.first, it.second) } ?: rack
+    }
+
     val itemSupplierChoices = remember(supplierOptions, item?.supplier) {
         (supplierOptions + listOfNotNull(item?.supplier?.takeIf { it.isNotBlank() }) + "-").distinct()
     }
 
     fun submit(saveAndNew: Boolean) {
         when {
-            code.isBlank() -> errorMessage = "Kode barang wajib diisi."
+            category.isBlank() -> errorMessage = "Divisi wajib dipilih dari database."
+            groupName.isBlank() -> errorMessage = "Kelompok wajib dipilih dari database."
+            code.isBlank() -> errorMessage = "PLU / Kode barang wajib diisi (hubungkan ke server untuk Auto PLU)."
             name.isBlank() -> errorMessage = "Nama barang wajib diisi."
+            unit.isBlank() -> errorMessage = "Satuan barang wajib dipilih."
             priceVal <= 0L -> errorMessage = "Harga jual harus lebih besar dari Rp 0."
             else -> {
                 errorMessage = null
-                val finalSku = sku.ifBlank { "899${(100000..999999).random()}" }
+                val finalCode = code.trim()
+                val finalSku = sku.trim().ifBlank { finalCode }
                 onSave(
-                    MasterItemEntity(
-                        id = code.trim(),
-                        sku = finalSku.trim(),
+                    (item ?: MasterItemEntity(
+                        id = finalCode,
+                        sku = finalSku,
+                        name = name.trim(),
+                        category = category,
+                        price = priceVal,
+                        cost = costVal,
+                        stock = stockText.toIntOrNull() ?: 0
+                    )).copy(
+                        id = finalCode,
+                        sku = finalSku,
+                        factoryBarcode = factoryBarcode.trim(),
                         name = name.trim(),
                         alias = alias.trim(),
-                        unit = unit,
-                        itemType = itemType,
-                        category = category,
-                        groupName = groupName,
+                        unit = unit.trim(),
+                        itemType = itemType.trim(),
+                        category = category.trim(),
+                        groupName = groupName.trim(),
                         rack = rack.trim().ifBlank { "-" },
-                        supplier = supplier,
+                        supplier = supplier.trim().ifBlank { "-" },
                         price = priceVal,
                         cost = costVal,
                         stock = stockText.toIntOrNull() ?: 0,
+                        minStock = (minStockText.toIntOrNull() ?: 0).coerceAtLeast(0),
+                        maxStock = (maxStockText.toIntOrNull() ?: 0).coerceAtLeast(0),
+                        reorderQty = (reorderText.toIntOrNull() ?: 0).coerceAtLeast(0),
                         isConsignment = isConsignment,
                         isActive = isActive,
                         promoQtyNote = promoNote.trim()
@@ -145,8 +319,26 @@ fun ItemEditorSheetContent(
         }
     }
 
+    if (activeScannerTarget != null) {
+        val isFactory = activeScannerTarget == "factory"
+        BarcodeScannerDialog(
+            title = if (isFactory) "Scan Barcode Pabrik" else "Scan Barcode Utama",
+            subtitle = if (isFactory) "Arahkan ke barcode EAN/UPC kemasan pabrik" else "Arahkan kamera ke barcode produk",
+            onDismiss = { activeScannerTarget = null },
+            onScanned = { scanned ->
+                if (isFactory) {
+                    factoryBarcode = scanned
+                } else {
+                    sku = scanned
+                    userEditedSku = true
+                }
+                activeScannerTarget = null
+            }
+        )
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Header Tetap ala WinUI 3 ItemEditorDialog
+        // Header Ringkas
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -155,7 +347,7 @@ fun ItemEditorSheetContent(
             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(if (isNew) "Tambah Barang Baru" else "Edit Data Barang", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Barang, BHP, Gabungan & Jasa • tanda * wajib diisi",
+                    "Auto PLU sinkron server • tanda * wajib diisi",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -167,11 +359,112 @@ fun ItemEditorSheetContent(
             )
         }
 
+        // 4 Tab Ringkas di Dalam Sheet Editor Barang (Tab 3: Satuan saja; Paket dibuat lewat Mass Action)
+        val tabLabels = listOf("Info", "Harga/Level", "Satuan", "Foto")
+        val aliasColors = FluentTheme.alias
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            tabLabels.forEachIndexed { idx, label ->
+                val selected = activeTab == idx
+                Surface(
+                    onClick = { activeTab = idx },
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("item_editor_tab_$idx"),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) aliasColors.brandBackground1 else aliasColors.neutralBackground3,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) aliasColors.brandBackground1 else aliasColors.neutralStroke1
+                    )
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) aliasColors.brandForegroundOnBrand else aliasColors.neutralForeground1,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp)
+                    )
+                }
+            }
+        }
+
+        if (activeTab == 1) {
+            ItemPricingLevelTab(
+                isNewRecord = isNew,
+                costVal = costVal,
+                initialPricing = advancedDetail?.pricing ?: ItemPricingRequest(),
+                isLoading = isLoadingAdvanced,
+                isBusy = isBusy,
+                onSavePricing = { req ->
+                    val targetCode = item?.id ?: code.trim()
+                    onSavePricing?.invoke(targetCode, req) { ok ->
+                        if (ok) advancedRefreshKey++
+                    }
+                }
+            )
+            FluentSecondaryButton("Tutup", onClick = onCancel, modifier = Modifier.fillMaxWidth())
+            return@Column
+        }
+
+        if (activeTab == 2) {
+            ItemUnitsTab(
+                isNewRecord = isNew,
+                units = advancedDetail?.units.orEmpty(),
+                unitOptions = unitChoices,
+                isLoading = isLoadingAdvanced,
+                isBusy = isBusy,
+                onUpsertUnit = { req ->
+                    val targetCode = item?.id ?: code.trim()
+                    onUpsertUnit?.invoke(targetCode, req) { ok ->
+                        if (ok) advancedRefreshKey++
+                    }
+                },
+                onDeleteUnit = { unitKode ->
+                    val targetCode = item?.id ?: code.trim()
+                    onDeleteUnit?.invoke(targetCode, unitKode) { ok ->
+                        if (ok) advancedRefreshKey++
+                    }
+                }
+            )
+            FluentSecondaryButton("Tutup", onClick = onCancel, modifier = Modifier.fillMaxWidth())
+            return@Column
+        }
+
+        if (activeTab == 3) {
+            if (onLoadPhotoBytes != null && onUploadPhoto != null && onDeletePhoto != null) {
+                MasterEntityPhotoCard(
+                    entityLabel = "Barang",
+                    entityApiKey = "items",
+                    code = item?.id ?: code.trim(),
+                    isNewRecord = isNew,
+                    isBusy = isBusy,
+                    onLoadBytes = onLoadPhotoBytes,
+                    onUploadUri = onUploadPhoto,
+                    onDeletePhoto = onDeletePhoto
+                )
+            }
+            FluentSecondaryButton("Tutup", onClick = onCancel, modifier = Modifier.fillMaxWidth())
+            return@Column
+        }
+
         if (errorMessage != null) {
             FluentInfoBar(
                 message = errorMessage.orEmpty(),
                 severity = InfoBarSeverity.ERROR,
                 onDismiss = { errorMessage = null }
+            )
+        }
+        if (pluStatusMessage != null) {
+            FluentInfoBar(
+                message = pluStatusMessage.orEmpty(),
+                severity = InfoBarSeverity.WARNING,
+                onDismiss = { pluStatusMessage = null }
             )
         }
         if (costVal > 0 && priceVal in 1 until costVal) {
@@ -181,91 +474,192 @@ fun ItemEditorSheetContent(
             )
         }
 
-        // Section 1: Identitas & Foto
-        FluentFormSection(title = "Identitas & Foto Barang") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                FluentPhotoPlaceholder(label = "Foto", iconRes = FluentIcons.BoxRegular)
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FluentCodeFieldWithAuto(
-                        label = "Kode Barang [Auto]",
-                        value = code,
-                        onValueChange = { code = it },
-                        placeholder = "B0009",
-                        onGenerateAuto = { code = onGenerateCode() }
-                    )
+        // Section 1: Divisi, Kelompok & Auto PLU (sinkron BackOffice Desktop)
+        FluentFormSection(title = "Divisi, Kelompok & PLU") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FluentFieldLabel("Divisi", required = true)
+                    if (divisionDisplayOptions.isNotEmpty()) {
+                        FluentDropdownChip(
+                            selectedLabel = selectedDivisionLabel,
+                            options = divisionDisplayOptions,
+                            onSelect = { chosen ->
+                                val matched = divisionPairs.firstOrNull {
+                                    lookups.formatCodeName(it.first, it.second) == chosen
+                                }
+                                val nextDiv = matched?.second ?: chosen.substringAfter(" - ", chosen)
+                                category = nextDiv
+                                val nextGroups = lookups.groupsForDivision(nextDiv)
+                                if (nextGroups.isNotEmpty() && nextGroups.none { it.second.equals(groupName, true) }) {
+                                    groupName = nextGroups.first().second
+                                }
+                                if (isNew) userEditedCode = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        FluentTextBox(
+                            value = category,
+                            onValueChange = { category = it },
+                            placeholder = "Sinkronkan referensi divisi..."
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FluentFieldLabel("Kelompok", required = true)
+                    if (groupDisplayOptions.isNotEmpty()) {
+                        FluentDropdownChip(
+                            selectedLabel = selectedGroupLabel,
+                            options = groupDisplayOptions,
+                            onSelect = { chosen ->
+                                val matched = groupPairs.firstOrNull {
+                                    lookups.formatCodeName(it.first, it.second) == chosen
+                                }
+                                groupName = matched?.second ?: chosen.substringAfter(" - ", chosen)
+                                if (isNew) userEditedCode = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        FluentTextBox(
+                            value = groupName,
+                            onValueChange = { groupName = it },
+                            placeholder = "Sinkronkan referensi kelompok..."
+                        )
+                    }
                 }
             }
+
+            FluentCodeFieldWithAuto(
+                label = if (isFetchingPlu) "PLU / Kode * (Mengambil dari server...)" else "PLU / Kode *",
+                value = code,
+                onValueChange = {
+                    code = it
+                    userEditedCode = true
+                    if (isNew && !userEditedSku) sku = it
+                },
+                placeholder = "Otomatis: Divisi+Kelompok+5 digit (online)",
+                onGenerateAuto = {
+                    userEditedCode = false
+                    scope.launch { requestOnlinePlu(category, groupName) }
+                }
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FluentFieldLabel("Barcode Utama", required = true)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FluentTextBox(
+                            value = sku,
+                            onValueChange = {
+                                sku = it
+                                userEditedSku = true
+                            },
+                            placeholder = "Sama dgn PLU",
+                            modifier = Modifier.weight(1f)
+                        )
+                        FluentCompactIconButton(
+                            iconRes = FluentIcons.BarcodeScanner,
+                            contentDesc = "Pindai barcode utama",
+                            onClick = { activeScannerTarget = "primary" },
+                            modifier = Modifier.testTag("item_editor_scan_barcode")
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FluentFieldLabel("Barcode Pabrik (EAN/UPC)")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FluentTextBox(
+                            value = factoryBarcode,
+                            onValueChange = { factoryBarcode = it },
+                            placeholder = "Scan kemasan...",
+                            modifier = Modifier.weight(1f)
+                        )
+                        FluentCompactIconButton(
+                            iconRes = FluentIcons.BarcodeScanner,
+                            contentDesc = "Pindai barcode pabrik",
+                            onClick = { activeScannerTarget = "factory" },
+                            modifier = Modifier.testTag("item_editor_scan_factory_barcode")
+                        )
+                    }
+                }
+            }
+        }
+
+        // Section 2: Identitas, Satuan & Lokasi Rak (semua dari DB)
+        FluentFormSection(title = "Identitas, Satuan & Rak") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 FluentFieldLabel("Nama Barang", required = true)
                 FluentTextBox(value = name, onValueChange = { name = it }, placeholder = "Contoh: Beras Pandan Wangi 5kg")
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FluentFieldLabel("Nama Alias / Pendek")
-                    FluentTextBox(value = alias, onValueChange = { alias = it }, placeholder = "Opsional...")
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FluentFieldLabel("Barcode / PLU")
-                    FluentTextBox(value = sku, onValueChange = { sku = it }, placeholder = "Auto jika kosong", leadingIcon = FluentIcons.BarcodeScanner)
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FluentFieldLabel("Nama Alias / Pendek")
+                FluentTextBox(value = alias, onValueChange = { alias = it }, placeholder = "Opsional untuk struk...")
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.weight(1.3f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.weight(1.1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Jenis Barang")
                     FluentDropdownChip(
                         selectedLabel = itemType,
-                        options = listOf("Barang", "BHP", "Barang Gabungan", "Jasa"),
+                        options = itemTypeChoices,
                         onSelect = { itemType = it },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
                 Column(modifier = Modifier.weight(0.9f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FluentFieldLabel("Satuan")
-                    FluentDropdownChip(
-                        selectedLabel = unit,
-                        options = listOf("PCS", "SAK", "PCH", "BTL", "BOX", "PAK", "PAKET"),
-                        onSelect = { unit = it },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        }
-
-        // Section 2: Klasifikasi, Lokasi & Pemasok
-        FluentFormSection(title = "Klasifikasi & Lokasi Rak") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FluentFieldLabel("Divisi / Kategori")
-                    FluentDropdownChip(
-                        selectedLabel = category,
-                        options = DIVISION_GROUPS.keys.toList(),
-                        onSelect = {
-                            category = it
-                            groupName = DIVISION_GROUPS[it]?.firstOrNull() ?: "Umum"
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FluentFieldLabel("Kelompok")
-                    FluentDropdownChip(
-                        selectedLabel = groupName,
-                        options = groupChoices,
-                        onSelect = { groupName = it },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    FluentFieldLabel("Satuan", required = true)
+                    if (unitChoices.isNotEmpty()) {
+                        FluentDropdownChip(
+                            selectedLabel = unit.ifBlank { unitChoices.first() },
+                            options = unitChoices,
+                            onSelect = { unit = it },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        FluentTextBox(
+                            value = unit,
+                            onValueChange = { unit = it.uppercase() },
+                            placeholder = "Satuan..."
+                        )
+                    }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.weight(0.75f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.weight(0.9f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Kode Rak")
-                    FluentTextBox(value = rack, onValueChange = { rack = it }, placeholder = "R-A1")
+                    if (rackPairs.isNotEmpty()) {
+                        FluentDropdownChip(
+                            selectedLabel = selectedRackLabel,
+                            options = rackDisplayOptions,
+                            onSelect = { chosen ->
+                                if (chosen == "-") {
+                                    rack = "-"
+                                } else {
+                                    val matched = rackPairs.firstOrNull {
+                                        lookups.formatCodeName(it.first, it.second) == chosen
+                                    }
+                                    rack = matched?.second ?: chosen.substringAfter(" - ", chosen)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        FluentTextBox(
+                            value = if (rack == "-") "" else rack,
+                            onValueChange = { rack = it.ifBlank { "-" } },
+                            placeholder = "Pilih / ketik rak..."
+                        )
+                    }
                 }
-                Column(modifier = Modifier.weight(1.25f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.weight(1.1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Pemasok Utama")
                     FluentDropdownChip(
                         selectedLabel = supplier,
@@ -326,15 +720,44 @@ fun ItemEditorSheetContent(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.weight(0.9f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FluentFieldLabel(if (itemType == "Jasa") "Stok Awal (Opsional)" else "Stok Awal")
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FluentFieldLabel(if (itemType == "Jasa") "Stok (Non-Stok)" else "Stok")
                     FluentTextBox(
                         value = stockText,
                         onValueChange = { if (it.all(Char::isDigit)) stockText = it },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                     )
                 }
-                Column(modifier = Modifier.weight(1.1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FluentFieldLabel("Stok Min")
+                    FluentTextBox(
+                        value = minStockText,
+                        onValueChange = { if (it.all(Char::isDigit)) minStockText = it },
+                        placeholder = "0",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FluentFieldLabel("Stok Maks")
+                    FluentTextBox(
+                        value = maxStockText,
+                        onValueChange = { if (it.all(Char::isDigit)) maxStockText = it },
+                        placeholder = "0",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FluentFieldLabel("Reorder")
+                    FluentTextBox(
+                        value = reorderText,
+                        onValueChange = { if (it.all(Char::isDigit)) reorderText = it },
+                        placeholder = "0",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Promo Qty")
                     FluentSecondaryButton(
                         text = if (showPromo) "Tutup Promo" else "Atur Promo Qty",
@@ -352,6 +775,15 @@ fun ItemEditorSheetContent(
                     leadingIcon = FluentIcons.Tag
                 )
             }
+        }
+
+        if (!isNew && onViewKartuStok != null && item != null) {
+            FluentSecondaryButton(
+                text = "Lihat Kartu Stok Barang Ini",
+                leadingIcon = FluentIcons.DocumentTable,
+                onClick = { onViewKartuStok(item.id) },
+                modifier = Modifier.fillMaxWidth().testTag("item_view_kartu_stok_button")
+            )
         }
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -378,10 +810,16 @@ fun ItemEditorSheetContent(
 fun CustomerEditorSheetContent(
     customer: CustomerEntity?,
     suggestedCode: String,
-    onGenerateCode: () -> String,
+    isBusy: Boolean = false,
+    onGenerateCode: suspend () -> String,
+    onLoadPhotoBytes: (suspend (String, String) -> ByteArray?)? = null,
+    onUploadPhoto: ((Context, String, String, Uri, (Boolean) -> Unit) -> Unit)? = null,
+    onDeletePhoto: ((String, String, (Boolean) -> Unit) -> Unit)? = null,
+    onOpenLoyalty: ((CustomerEntity) -> Unit)? = null,
     onCancel: () -> Unit,
     onSave: (CustomerEntity) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var code by remember(customer) { mutableStateOf(customer?.id ?: suggestedCode) }
     var barcode by remember(customer) { mutableStateOf(customer?.cardBarcode.orEmpty()) }
     var name by remember(customer) { mutableStateOf(customer?.name.orEmpty()) }
@@ -448,18 +886,27 @@ fun CustomerEditorSheetContent(
             }
         }
 
+        if (onLoadPhotoBytes != null && onUploadPhoto != null && onDeletePhoto != null) {
+            MasterEntityPhotoCard(
+                entityLabel = "Pelanggan",
+                entityApiKey = "customers",
+                code = customer?.id ?: code.trim(),
+                isNewRecord = customer == null,
+                isBusy = isBusy,
+                onLoadBytes = onLoadPhotoBytes,
+                onUploadUri = onUploadPhoto,
+                onDeletePhoto = onDeletePhoto
+            )
+        }
+
         FluentFormSection(title = "Identitas & Kontak") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
-                FluentPhotoPlaceholder(label = "Member", iconRes = FluentIcons.Person)
-                FluentCodeFieldWithAuto(
-                    label = "Kode Member [Auto]",
-                    value = code,
-                    onValueChange = { code = it },
-                    placeholder = "C0005",
-                    onGenerateAuto = { code = onGenerateCode() },
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            FluentCodeFieldWithAuto(
+                label = "Kode Member [Auto]",
+                value = code,
+                onValueChange = { code = it },
+                placeholder = "C0005",
+                onGenerateAuto = { scope.launch { code = onGenerateCode() } }
+            )
             FluentFieldLabel("Barcode Kartu")
             FluentTextBox(value = barcode, onValueChange = { barcode = it }, placeholder = "Opsional scan...", leadingIcon = FluentIcons.BarcodeScanner)
             FluentFieldLabel("Nama Pelanggan", required = true)
@@ -552,6 +999,15 @@ fun CustomerEditorSheetContent(
             }
         }
 
+        if (customer != null && onOpenLoyalty != null) {
+            FluentSecondaryButton(
+                text = "Loyalitas, Poin & Kartu Member",
+                leadingIcon = FluentIcons.PersonBadge,
+                onClick = { onOpenLoyalty(customer) },
+                modifier = Modifier.fillMaxWidth().testTag("customer_open_loyalty_button")
+            )
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             FluentSecondaryButton("Batal", onClick = onCancel, modifier = Modifier.weight(1f))
             FluentPrimaryButton(
@@ -610,10 +1066,11 @@ fun CustomerEditorSheetContent(
 fun SupplierEditorSheetContent(
     supplier: SupplierEntity?,
     suggestedCode: String,
-    onGenerateCode: () -> String,
+    onGenerateCode: suspend () -> String,
     onCancel: () -> Unit,
     onSave: (SupplierEntity) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var code by remember(supplier) { mutableStateOf(supplier?.id ?: suggestedCode) }
     var name by remember(supplier) { mutableStateOf(supplier?.name.orEmpty()) }
     var address by remember(supplier) { mutableStateOf(supplier?.address.orEmpty()) }
@@ -663,7 +1120,7 @@ fun SupplierEditorSheetContent(
                 value = code,
                 onValueChange = { code = it },
                 placeholder = "S0005",
-                onGenerateAuto = { code = onGenerateCode() }
+                onGenerateAuto = { scope.launch { code = onGenerateCode() } }
             )
             FluentFieldLabel("Nama Pemasok", required = true)
             FluentTextBox(value = name, onValueChange = { name = it }, placeholder = "Nama perusahaan / distributor...", leadingIcon = FluentIcons.BuildingShop)
@@ -757,10 +1214,16 @@ fun SupplierEditorSheetContent(
 fun EmployeeEditorSheetContent(
     employee: EmployeeEntity?,
     suggestedCode: String,
-    onGenerateCode: () -> String,
+    isBusy: Boolean = false,
+    onGenerateCode: suspend () -> String,
+    onLoadPhotoBytes: (suspend (String, String) -> ByteArray?)? = null,
+    onUploadPhoto: ((Context, String, String, Uri, (Boolean) -> Unit) -> Unit)? = null,
+    onDeletePhoto: ((String, String, (Boolean) -> Unit) -> Unit)? = null,
+    onAdjustPoints: ((EmployeeEntity) -> Unit)? = null,
     onCancel: () -> Unit,
     onSave: (EmployeeEntity) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var code by remember(employee) { mutableStateOf(employee?.id ?: suggestedCode) }
     var name by remember(employee) { mutableStateOf(employee?.name.orEmpty()) }
     var role by remember(employee) { mutableStateOf(employee?.role ?: "Kasir") }
@@ -798,18 +1261,27 @@ fun EmployeeEditorSheetContent(
             FluentInfoBar(errorMessage.orEmpty(), InfoBarSeverity.ERROR, onDismiss = { errorMessage = null })
         }
 
+        if (onLoadPhotoBytes != null && onUploadPhoto != null && onDeletePhoto != null) {
+            MasterEntityPhotoCard(
+                entityLabel = "Karyawan",
+                entityApiKey = "employees",
+                code = employee?.id ?: code.trim(),
+                isNewRecord = employee == null,
+                isBusy = isBusy,
+                onLoadBytes = onLoadPhotoBytes,
+                onUploadUri = onUploadPhoto,
+                onDeletePhoto = onDeletePhoto
+            )
+        }
+
         FluentFormSection(title = "Identitas & Jabatan") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
-                FluentPhotoPlaceholder(label = "Foto", iconRes = FluentIcons.PersonBadge)
-                FluentCodeFieldWithAuto(
-                    label = "Kode Karyawan [Auto]",
-                    value = code,
-                    onValueChange = { code = it },
-                    placeholder = "E0005",
-                    onGenerateAuto = { code = onGenerateCode() },
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            FluentCodeFieldWithAuto(
+                label = "Kode Karyawan [Auto]",
+                value = code,
+                onValueChange = { code = it },
+                placeholder = "E0005",
+                onGenerateAuto = { scope.launch { code = onGenerateCode() } }
+            )
             FluentFieldLabel("Nama Karyawan", required = true)
             FluentTextBox(value = name, onValueChange = { name = it }, placeholder = "Nama lengkap...", leadingIcon = FluentIcons.PersonBadge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -900,6 +1372,15 @@ fun EmployeeEditorSheetContent(
                     )
                 }
             }
+        }
+
+        if (employee != null && onAdjustPoints != null) {
+            FluentSecondaryButton(
+                text = "Sesuaikan Poin Jual Karyawan",
+                leadingIcon = FluentIcons.Calculator,
+                onClick = { onAdjustPoints(employee) },
+                modifier = Modifier.fillMaxWidth().testTag("employee_adjust_points_button")
+            )
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {

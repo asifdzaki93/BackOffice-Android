@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,12 +12,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,19 +61,20 @@ fun MasterScreen(
     employees: List<EmployeeEntity>,
     onSelectTab: (MasterTab) -> Unit,
     onOpenFilterDrawer: (FilterDrawerType) -> Unit,
+    onToggleSelection: (MasterTab, String) -> Unit,
+    onSelectAllVisible: (MasterTab, List<String>) -> Unit,
+    onClearSelection: () -> Unit,
     // Barang
     onItemSearch: (String) -> Unit,
     onResetItemFilters: () -> Unit,
     onQuickFilterItemStock: (String) -> Unit,
     onQuickFilterItemConsignment: () -> Unit,
-    onToggleItemSelection: (String) -> Unit,
-    onSelectAllItems: (List<String>) -> Unit,
+    onScanItemBarcode: (String) -> Unit = {},
     onEditItem: (MasterItemEntity) -> Unit,
     // Pelanggan
     onCustomerSearch: (String) -> Unit,
     onCustomerMemberFilter: (String) -> Unit,
     onResetCustomerFilters: () -> Unit,
-    onCustomerBulkOptions: () -> Unit,
     onEditCustomer: (CustomerEntity) -> Unit,
     // Pemasok
     onSupplierSearch: (String) -> Unit,
@@ -82,6 +90,23 @@ fun MasterScreen(
     isSyncing: Boolean = false
 ) {
     val colors = FluentTheme.colors
+    var showBarcodeScanner by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    if (showBarcodeScanner) {
+        com.example.ui.components.BarcodeScannerDialog(
+            title = "Pindai Barcode Barang",
+            subtitle = "Arahkan kamera ke barcode produk untuk melihat info produk",
+            onDismiss = { showBarcodeScanner = false },
+            onScanned = { scanned ->
+                showBarcodeScanner = false
+                onScanItemBarcode(scanned)
+            }
+        )
+    }
+
+    BackHandler(enabled = uiState.isMasterSelectionMode) {
+        onClearSelection()
+    }
 
     val filteredItems = remember(
         items,
@@ -104,18 +129,16 @@ fun MasterScreen(
                 item.sku.lowercase().contains(q) ||
                 item.id.lowercase().contains(q) ||
                 item.alias.lowercase().contains(q) ||
-                item.rack.lowercase().contains(q)
+                item.rack.lowercase().contains(q) ||
+                item.category.lowercase().contains(q) ||
+                item.groupName.lowercase().contains(q) ||
+                item.supplier.lowercase().contains(q)
             val matchCat = uiState.itemCategoryFilter == "Semua" || item.category == uiState.itemCategoryFilter
             val matchGroup = uiState.itemGroupFilter == "Semua" || item.groupName == uiState.itemGroupFilter
             val matchUnit = uiState.itemUnitFilter == "Semua" || item.unit == uiState.itemUnitFilter
             val matchRack = uiState.itemRackFilter == "Semua" || item.rack == uiState.itemRackFilter
             val matchSup = uiState.itemSupplierFilter == "Semua" || item.supplier == uiState.itemSupplierFilter
-            val matchSt = when (uiState.itemStockFilter) {
-                "Tersedia" -> item.stock > 6
-                "Menipis" -> item.stock in 1..6
-                "Habis" -> item.stock == 0
-                else -> true
-            }
+            val matchSt = com.example.data.StockPolicy.matchesStockFilter(item, uiState.itemStockFilter)
             val matchType = uiState.itemTypeFilter == "Semua" || item.itemType == uiState.itemTypeFilter
             val matchCons = when (uiState.itemConsignmentFilter) {
                 "Ya" -> item.isConsignment
@@ -256,16 +279,27 @@ fun MasterScreen(
         }
     }
 
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val onViewSelected: () -> Unit = {
+        coroutineScope.launch {
+            val target = 2.coerceAtMost((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+            listState.animateScrollToItem(index = target, scrollOffset = 0)
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 140.dp),
+        contentPadding = PaddingValues(top = 14.dp, bottom = 140.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Fluent 2 Pivot / Segmented Control
+        // Fluent 2 Pivot / Segmented Control (ikut scroll hilang bersama KPI)
         item(key = "master_pivot_tabs") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(
                         if (colors.isDark) colors.cardBackground.copy(alpha = 0.72f)
@@ -312,19 +346,26 @@ fun MasterScreen(
         }
 
         if (isSyncing) {
-            item(key = "master_shimmer") { FluentListShimmer(count = 5) }
+            item(key = "master_shimmer") {
+                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    FluentListShimmer(count = 5)
+                }
+            }
         } else when (uiState.masterTab) {
             MasterTab.ITEMS -> masterItemsSection(
                 uiState = uiState,
                 allItems = items,
                 filteredItems = filteredItems,
                 onItemSearch = onItemSearch,
+                onScanBarcode = { showBarcodeScanner = true },
                 onOpenFilterDrawer = { onOpenFilterDrawer(FilterDrawerType.ITEMS) },
                 onResetFilters = onResetItemFilters,
                 onQuickFilterStock = onQuickFilterItemStock,
                 onQuickFilterConsignment = onQuickFilterItemConsignment,
-                onToggleItemSelection = onToggleItemSelection,
-                onSelectAllItems = onSelectAllItems,
+                onToggleSelection = { onToggleSelection(MasterTab.ITEMS, it) },
+                onSelectAllVisible = { onSelectAllVisible(MasterTab.ITEMS, it) },
+                onClearSelection = onClearSelection,
+                onViewSelected = onViewSelected,
                 onEditItem = onEditItem
             )
 
@@ -336,7 +377,10 @@ fun MasterScreen(
                 onCustomerMemberFilter = onCustomerMemberFilter,
                 onOpenFilterDrawer = { onOpenFilterDrawer(FilterDrawerType.CUSTOMERS) },
                 onResetFilters = onResetCustomerFilters,
-                onCustomerBulkOptions = onCustomerBulkOptions,
+                onToggleSelection = { onToggleSelection(MasterTab.CUSTOMERS, it) },
+                onSelectAllVisible = { onSelectAllVisible(MasterTab.CUSTOMERS, it) },
+                onClearSelection = onClearSelection,
+                onViewSelected = onViewSelected,
                 onEditCustomer = onEditCustomer
             )
 
@@ -348,6 +392,10 @@ fun MasterScreen(
                 onSupplierDebt = onSupplierDebt,
                 onOpenFilterDrawer = { onOpenFilterDrawer(FilterDrawerType.SUPPLIERS) },
                 onResetFilters = onResetSupplierFilters,
+                onToggleSelection = { onToggleSelection(MasterTab.SUPPLIERS, it) },
+                onSelectAllVisible = { onSelectAllVisible(MasterTab.SUPPLIERS, it) },
+                onClearSelection = onClearSelection,
+                onViewSelected = onViewSelected,
                 onEditSupplier = onEditSupplier
             )
 
@@ -360,6 +408,10 @@ fun MasterScreen(
                 onEmployeeCommission = onEmployeeCommission,
                 onOpenFilterDrawer = { onOpenFilterDrawer(FilterDrawerType.EMPLOYEES) },
                 onResetFilters = onResetEmployeeFilters,
+                onToggleSelection = { onToggleSelection(MasterTab.EMPLOYEES, it) },
+                onSelectAllVisible = { onSelectAllVisible(MasterTab.EMPLOYEES, it) },
+                onClearSelection = onClearSelection,
+                onViewSelected = onViewSelected,
                 onEditEmployee = onEditEmployee
             )
         }

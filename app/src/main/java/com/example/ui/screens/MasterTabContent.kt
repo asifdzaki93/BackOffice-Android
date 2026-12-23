@@ -1,11 +1,8 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,20 +10,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,176 +29,191 @@ import com.example.data.SupplierEntity
 import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
 import com.example.ui.MainUiState
-import com.example.ui.components.FluentAdvancedFilterButton
 import com.example.ui.components.FluentCard
-import com.example.ui.components.FluentCheckBox
-import com.example.ui.components.FluentEmptyState
-import com.example.ui.components.FluentIcon
 import com.example.ui.components.FluentIcons
 import com.example.ui.components.FluentKpiQuickCard
-import com.example.ui.components.FluentListItem
-import com.example.ui.components.FluentSearchField
+import com.example.ui.components.FluentSelectableAvatar
+import com.example.ui.components.FluentStickySearchHeader
 import com.example.ui.components.StatusBadge
-import com.example.ui.theme.FluentBlue
+import com.example.ui.components.fluentSelectableCardBackground
+import com.example.ui.components.fluentSelectableCardBorder
+import com.example.ui.components.selectableGroupedItems
 import com.example.ui.theme.FluentTheme
 
+@OptIn(ExperimentalFoundationApi::class)
 fun LazyListScope.masterItemsSection(
     uiState: MainUiState,
     allItems: List<MasterItemEntity>,
     filteredItems: List<MasterItemEntity>,
     onItemSearch: (String) -> Unit,
+    onScanBarcode: (() -> Unit)? = null,
     onOpenFilterDrawer: () -> Unit,
     onResetFilters: () -> Unit,
     onQuickFilterStock: (String) -> Unit,
     onQuickFilterConsignment: () -> Unit,
-    onToggleItemSelection: (String) -> Unit,
-    onSelectAllItems: (List<String>) -> Unit,
+    onToggleSelection: (String) -> Unit,
+    onSelectAllVisible: (List<String>) -> Unit,
+    onClearSelection: () -> Unit,
+    onViewSelected: () -> Unit,
     onEditItem: (MasterItemEntity) -> Unit
 ) {
-    item(key = "items_header") {
+    val selectedIds = uiState.selectedItemIds
+    val isSelectionMode = selectedIds.isNotEmpty()
+    val allVisibleSelected = filteredItems.isNotEmpty() && filteredItems.all { it.id in selectedIds }
+
+    val totalSku = allItems.size
+
+    item(key = "items_kpi") {
         val colors = FluentTheme.colors
-        val totalSku = allItems.size
-        val lowStockCount = allItems.count { it.stock in 1..6 }
-        val outOfStockCount = allItems.count { it.stock == 0 }
+        val lowStockCount = allItems.count { com.example.data.StockPolicy.isLowStock(it) }
+        val outOfStockCount = allItems.count { com.example.data.StockPolicy.isOutOfStock(it) }
         val consignmentCount = allItems.count { it.isConsignment }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                FluentKpiQuickCard(
-                    title = "Total SKU",
-                    value = "$totalSku Item",
-                    subtitle = "Tampil ${filteredItems.size} data",
-                    iconRes = FluentIcons.BoxRegular,
-                    iconTint = colors.accentBlue,
-                    iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
-                    subtitleDotColor = colors.accentBlue,
-                    isActive = false,
-                    onClick = onResetFilters,
-                    modifier = Modifier.width(160.dp).testTag("kpi_items_total")
-                )
-                FluentKpiQuickCard(
-                    title = "Stok Kritis",
-                    value = "$lowStockCount Item",
-                    subtitle = "Sisa 1–6 unit",
-                    iconRes = FluentIcons.WarningFilled,
-                    iconTint = colors.amberText,
-                    iconBg = colors.amberBg,
-                    subtitleDotColor = colors.amberText,
-                    isActive = uiState.itemStockFilter == "Menipis",
-                    onClick = { onQuickFilterStock("Menipis") },
-                    modifier = Modifier.width(160.dp).testTag("kpi_items_low")
-                )
-                FluentKpiQuickCard(
-                    title = "Stok Habis",
-                    value = "$outOfStockCount Item",
-                    subtitle = "Perlu restok",
-                    iconRes = FluentIcons.ErrorCircleFilled,
-                    iconTint = colors.roseText,
-                    iconBg = colors.roseBg,
-                    subtitleDotColor = colors.roseText,
-                    isActive = uiState.itemStockFilter == "Habis",
-                    onClick = { onQuickFilterStock("Habis") },
-                    modifier = Modifier.width(160.dp).testTag("kpi_items_out")
-                )
-                FluentKpiQuickCard(
-                    title = "Konsinyasi",
-                    value = "$consignmentCount Item",
-                    subtitle = "Barang titipan",
-                    iconRes = FluentIcons.Tag,
-                    iconTint = colors.purpleText,
-                    iconBg = colors.purpleBg,
-                    subtitleDotColor = colors.purpleText,
-                    isActive = uiState.itemConsignmentFilter == "Ya",
-                    onClick = onQuickFilterConsignment,
-                    modifier = Modifier.width(160.dp).testTag("kpi_items_consignment")
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FluentSearchField(
-                    value = uiState.itemSearch,
-                    onValueChange = onItemSearch,
-                    placeholder = "Cari SKU, nama, alias, atau rak...",
-                    modifier = Modifier.weight(1f).testTag("master_search_input")
-                )
-                FluentAdvancedFilterButton(
-                    activeCount = uiState.activeItemFilterCount,
-                    onClick = onOpenFilterDrawer,
-                    modifier = Modifier.testTag("master_items_filter_drawer_button")
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Menampilkan ${filteredItems.size} dari $totalSku barang",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                TextButton(
-                    onClick = { onSelectAllItems(filteredItems.map { it.id }) },
-                    modifier = Modifier.testTag("master_select_all_button")
-                ) {
-                    Text(
-                        text = if (filteredItems.isNotEmpty() && filteredItems.all { it.id in uiState.selectedItemIds }) "Batal Pilih" else "Pilih Semua",
-                        color = colors.accentBlue,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
-            }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FluentKpiQuickCard(
+                title = "Total SKU",
+                value = "$totalSku Item",
+                subtitle = "Tampil ${filteredItems.size} data",
+                iconRes = FluentIcons.BoxRegular,
+                iconTint = colors.accentBlue,
+                iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
+                subtitleDotColor = colors.accentBlue,
+                isActive = false,
+                onClick = onResetFilters,
+                modifier = Modifier.width(136.dp).testTag("kpi_items_total")
+            )
+            FluentKpiQuickCard(
+                title = "Stok Menipis",
+                value = "$lowStockCount Item",
+                subtitle = "Di bawah stok min",
+                iconRes = FluentIcons.WarningFilled,
+                iconTint = colors.amberText,
+                iconBg = colors.amberBg,
+                subtitleDotColor = colors.amberText,
+                isActive = uiState.itemStockFilter == "Menipis",
+                onClick = { onQuickFilterStock("Menipis") },
+                modifier = Modifier.width(136.dp).testTag("kpi_items_low")
+            )
+            FluentKpiQuickCard(
+                title = "Stok Habis",
+                value = "$outOfStockCount Item",
+                subtitle = "Perlu restok",
+                iconRes = FluentIcons.ErrorCircleFilled,
+                iconTint = colors.roseText,
+                iconBg = colors.roseBg,
+                subtitleDotColor = colors.roseText,
+                isActive = uiState.itemStockFilter == "Habis",
+                onClick = { onQuickFilterStock("Habis") },
+                modifier = Modifier.width(136.dp).testTag("kpi_items_out")
+            )
+            FluentKpiQuickCard(
+                title = "Konsinyasi",
+                value = "$consignmentCount Item",
+                subtitle = "Barang titipan",
+                iconRes = FluentIcons.Tag,
+                iconTint = colors.purpleText,
+                iconBg = colors.purpleBg,
+                subtitleDotColor = colors.purpleText,
+                isActive = uiState.itemConsignmentFilter == "Ya",
+                onClick = onQuickFilterConsignment,
+                modifier = Modifier.width(136.dp).testTag("kpi_items_consignment")
+            )
         }
     }
 
-    if (filteredItems.isEmpty()) {
-        item(key = "items_empty") { FluentEmptyState("Tidak ada barang yang cocok dengan filter.") }
-    } else {
-        items(filteredItems, key = { it.id }) { item ->
-            MasterItemRowCard(
-                item = item,
-                checked = item.id in uiState.selectedItemIds,
-                onToggleSelection = { onToggleItemSelection(item.id) },
-                onClick = { onEditItem(item) }
-            )
-        }
+    stickyHeader(key = "items_sticky_search") {
+        FluentStickySearchHeader(
+            searchValue = uiState.itemSearch,
+            onSearchChange = onItemSearch,
+            searchPlaceholder = "Cari SKU, nama, divisi, kelompok, atau rak...",
+            activeFilterCount = uiState.activeItemFilterCount,
+            onOpenFilterDrawer = onOpenFilterDrawer,
+            isSelectionMode = isSelectionMode,
+            selectedCount = selectedIds.size,
+            allVisibleSelected = allVisibleSelected,
+            onToggleSelectAll = { onSelectAllVisible(filteredItems.map { it.id }) },
+            onClearSelection = onClearSelection,
+            onViewSelected = onViewSelected,
+            countSubtitle = "Menampilkan ${filteredItems.size} dari $totalSku barang • Ketuk produk untuk lihat detail",
+            onScanBarcode = onScanBarcode,
+            scanButtonTestTag = "master_items_scan_barcode_button",
+            searchTestTag = "master_search_input",
+            filterButtonTestTag = "master_items_filter_drawer_button",
+            selectionHeaderTestTag = "master_selection_header"
+        )
+    }
+
+    selectableGroupedItems(
+        allItems = allItems,
+        filteredItems = filteredItems,
+        selectedIds = selectedIds,
+        idSelector = { it.id },
+        keyPrefix = "item_",
+        emptyMessage = "Tidak ada barang yang cocok dengan filter."
+    ) { item, checked ->
+        MasterItemRowCard(
+            item = item,
+            isSelected = checked,
+            isSelectionMode = isSelectionMode,
+            onToggleSelection = { onToggleSelection(item.id) },
+            onClick = { if (isSelectionMode) onToggleSelection(item.id) else onEditItem(item) },
+            onLongClick = { onToggleSelection(item.id) },
+            modifier = Modifier
+                .padding(horizontal = 14.dp)
+                .animateItem()
+        )
     }
 }
 
 @Composable
 private fun MasterItemRowCard(
     item: MasterItemEntity,
-    checked: Boolean,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
     onToggleSelection: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = FluentTheme.colors
-    val (badgeLabel, badgeText, badgeBg) = when {
-        item.stock == 0 -> Triple("Habis", colors.roseText, colors.roseBg)
-        item.stock <= 6 -> Triple("Menipis (${item.stock})", colors.amberText, colors.amberBg)
-        else -> Triple("Tersedia (${item.stock})", colors.emeraldText, colors.emeraldBg)
+    val (badgeLabel, badgeText, badgeBg) = when (com.example.data.StockPolicy.classify(item)) {
+        com.example.data.StockStatus.SERVICE -> Triple("Jasa", colors.accentBlue, colors.navPillActiveBg)
+        com.example.data.StockStatus.OUT_OF_STOCK -> Triple(
+            if (item.stock < 0) "Minus (${item.stock})" else "Habis",
+            colors.roseText,
+            colors.roseBg
+        )
+        com.example.data.StockStatus.LOW_STOCK -> Triple("Menipis (${item.stock}/${item.minStock})", colors.amberText, colors.amberBg)
+        com.example.data.StockStatus.OVER_STOCK -> Triple("Over (${item.stock}/${item.maxStock})", colors.purpleText, colors.purpleBg)
+        com.example.data.StockStatus.AVAILABLE -> Triple("Stok ${item.stock}", colors.emeraldText, colors.emeraldBg)
     }
     FluentCard(
-        borderColor = if (checked) FluentBlue else colors.cardBorder,
-        contentPadding = PaddingValues(start = 2.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+        borderColor = fluentSelectableCardBorder(isSelected),
+        backgroundColor = fluentSelectableCardBackground(isSelected),
+        contentPadding = PaddingValues(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         onClick = onClick,
-        modifier = Modifier.testTag("master_item_${item.id}")
+        onLongClick = onLongClick,
+        modifier = modifier.testTag("master_item_${item.id}")
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            FluentCheckBox(
-                checked = checked,
-                onCheckedChange = { onToggleSelection() },
-                contentDesc = "Pilih ${item.name}"
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FluentSelectableAvatar(
+                iconRes = FluentIcons.BoxRegular,
+                iconTint = colors.accentBlue,
+                iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
+                isSelected = isSelected,
+                isSelectionMode = isSelectionMode,
+                contentDesc = "Pilih ${item.name}",
+                onToggleSelect = onToggleSelection
             )
             Column(modifier = Modifier.weight(1f)) {
                 Row(
@@ -225,7 +231,7 @@ private fun MasterItemRowCard(
                     )
                     StatusBadge(text = badgeLabel, textColor = badgeText, backgroundColor = badgeBg)
                 }
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -247,7 +253,7 @@ private fun MasterItemRowCard(
                     )
                 }
                 if (item.itemType != "Barang" || item.isConsignment || !item.isActive) {
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(5.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (item.itemType != "Barang") {
                             StatusBadge(text = item.itemType, textColor = colors.accentBlue, backgroundColor = colors.navPillActiveBg.copy(alpha = 0.7f))
@@ -265,6 +271,7 @@ private fun MasterItemRowCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 fun LazyListScope.masterCustomersSection(
     uiState: MainUiState,
     allCustomers: List<CustomerEntity>,
@@ -273,10 +280,17 @@ fun LazyListScope.masterCustomersSection(
     onCustomerMemberFilter: (String) -> Unit,
     onOpenFilterDrawer: () -> Unit,
     onResetFilters: () -> Unit,
-    onCustomerBulkOptions: () -> Unit,
+    onToggleSelection: (String) -> Unit,
+    onSelectAllVisible: (List<String>) -> Unit,
+    onClearSelection: () -> Unit,
+    onViewSelected: () -> Unit,
     onEditCustomer: (CustomerEntity) -> Unit
 ) {
-    item(key = "customers_header") {
+    val selectedIds = uiState.selectedCustomerIds
+    val isSelectionMode = selectedIds.isNotEmpty()
+    val allVisibleSelected = filteredCustomers.isNotEmpty() && filteredCustomers.all { it.id in selectedIds }
+
+    item(key = "customers_kpi") {
         val colors = FluentTheme.colors
         val debtCount = allCustomers.count { it.balance > 0L }
         val totalDebt = allCustomers.sumOf { it.balance }
@@ -285,140 +299,147 @@ fun LazyListScope.masterCustomersSection(
             d != null && d in 0L..30L
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FluentKpiQuickCard(
+                title = "Total Pelanggan",
+                value = "${allCustomers.size} Orang",
+                subtitle = "Aktif ${allCustomers.count { it.isActive }} member",
+                iconRes = FluentIcons.People,
+                iconTint = colors.accentBlue,
+                iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
+                subtitleDotColor = colors.accentBlue,
+                isActive = false,
+                onClick = onResetFilters,
+                modifier = Modifier.width(140.dp).testTag("kpi_customers_total")
+            )
+            FluentKpiQuickCard(
+                title = "Ada Piutang",
+                value = "$debtCount Orang",
+                subtitle = FormatUtils.formatRupiahCompact(totalDebt),
+                iconRes = FluentIcons.Wallet,
+                iconTint = colors.amberText,
+                iconBg = colors.amberBg,
+                subtitleDotColor = colors.amberText,
+                isActive = uiState.customerMemberFilter == "Ada Piutang",
+                onClick = {
+                    onCustomerMemberFilter(if (uiState.customerMemberFilter == "Ada Piutang") "Semua Member" else "Ada Piutang")
+                },
+                modifier = Modifier.width(140.dp).testTag("kpi_customers_debt")
+            )
+            FluentKpiQuickCard(
+                title = "Akan Expired",
+                value = "$expiringCount Member",
+                subtitle = "Dalam 30 hari",
+                iconRes = FluentIcons.Calendar,
+                iconTint = colors.roseText,
+                iconBg = colors.roseBg,
+                subtitleDotColor = colors.roseText,
+                isActive = uiState.customerMemberFilter == "Akan Expired (30hr)",
+                onClick = {
+                    onCustomerMemberFilter(if (uiState.customerMemberFilter == "Akan Expired (30hr)") "Semua Member" else "Akan Expired (30hr)")
+                },
+                modifier = Modifier.width(140.dp).testTag("kpi_customers_expiring")
+            )
+        }
+    }
+
+    stickyHeader(key = "customers_sticky_search") {
+        FluentStickySearchHeader(
+            searchValue = uiState.customerSearch,
+            onSearchChange = onCustomerSearch,
+            searchPlaceholder = "Cari kode, nama, kota, atau telepon...",
+            activeFilterCount = uiState.activeCustomerFilterCount,
+            onOpenFilterDrawer = onOpenFilterDrawer,
+            isSelectionMode = isSelectionMode,
+            selectedCount = selectedIds.size,
+            allVisibleSelected = allVisibleSelected,
+            onToggleSelectAll = { onSelectAllVisible(filteredCustomers.map { it.id }) },
+            onClearSelection = onClearSelection,
+            onViewSelected = onViewSelected,
+            countSubtitle = "Menampilkan ${filteredCustomers.size} dari ${allCustomers.size} pelanggan • Ketuk ikon / tahan untuk pilih",
+            filterButtonTestTag = "master_customers_filter_drawer_button",
+            selectionHeaderTestTag = "master_selection_header"
+        )
+    }
+
+    selectableGroupedItems(
+        allItems = allCustomers,
+        filteredItems = filteredCustomers,
+        selectedIds = selectedIds,
+        idSelector = { it.id },
+        keyPrefix = "cust_",
+        emptyMessage = "Tidak ada pelanggan ditemukan."
+    ) { c, isSelected ->
+        val colors = FluentTheme.colors
+        val daysLeft = FilterDateUtils.daysFromToday(c.expiryDate)
+        val expNote = when {
+            daysLeft == null -> ""
+            daysLeft < 0L -> " • Expired"
+            else -> " • Exp ${FilterDateUtils.formatShortDate(c.expiryDate)}"
+        }
+        FluentCard(
+            borderColor = fluentSelectableCardBorder(isSelected),
+            backgroundColor = fluentSelectableCardBackground(isSelected),
+            contentPadding = PaddingValues(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            onClick = { if (isSelectionMode) onToggleSelection(c.id) else onEditCustomer(c) },
+            onLongClick = { onToggleSelection(c.id) },
+            modifier = Modifier
+                .padding(horizontal = 14.dp)
+                .animateItem()
+                .testTag("master_customer_${c.id}")
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                FluentKpiQuickCard(
-                    title = "Total Pelanggan",
-                    value = "${allCustomers.size} Orang",
-                    subtitle = "Aktif ${allCustomers.count { it.isActive }} member",
-                    iconRes = FluentIcons.People,
+                FluentSelectableAvatar(
+                    iconRes = FluentIcons.Person,
                     iconTint = colors.accentBlue,
                     iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
-                    subtitleDotColor = colors.accentBlue,
-                    isActive = false,
-                    onClick = onResetFilters,
-                    modifier = Modifier.width(164.dp).testTag("kpi_customers_total")
+                    isSelected = isSelected,
+                    isSelectionMode = isSelectionMode,
+                    contentDesc = "Pilih ${c.name}",
+                    onToggleSelect = { onToggleSelection(c.id) }
                 )
-                FluentKpiQuickCard(
-                    title = "Ada Piutang",
-                    value = "$debtCount Orang",
-                    subtitle = FormatUtils.formatRupiahCompact(totalDebt),
-                    iconRes = FluentIcons.Wallet,
-                    iconTint = colors.amberText,
-                    iconBg = colors.amberBg,
-                    subtitleDotColor = colors.amberText,
-                    isActive = uiState.customerMemberFilter == "Ada Piutang",
-                    onClick = {
-                        onCustomerMemberFilter(if (uiState.customerMemberFilter == "Ada Piutang") "Semua Member" else "Ada Piutang")
-                    },
-                    modifier = Modifier.width(164.dp).testTag("kpi_customers_debt")
-                )
-                FluentKpiQuickCard(
-                    title = "Akan Expired",
-                    value = "$expiringCount Member",
-                    subtitle = "Dalam 30 hari",
-                    iconRes = FluentIcons.Calendar,
-                    iconTint = colors.roseText,
-                    iconBg = colors.roseBg,
-                    subtitleDotColor = colors.roseText,
-                    isActive = uiState.customerMemberFilter == "Akan Expired (30hr)",
-                    onClick = {
-                        onCustomerMemberFilter(if (uiState.customerMemberFilter == "Akan Expired (30hr)") "Semua Member" else "Akan Expired (30hr)")
-                    },
-                    modifier = Modifier.width(164.dp).testTag("kpi_customers_expiring")
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FluentSearchField(
-                    value = uiState.customerSearch,
-                    onValueChange = onCustomerSearch,
-                    placeholder = "Cari kode, nama, kota, atau telepon...",
-                    modifier = Modifier.weight(1f)
-                )
-                FluentAdvancedFilterButton(
-                    activeCount = uiState.activeCustomerFilterCount,
-                    onClick = onOpenFilterDrawer,
-                    modifier = Modifier.testTag("master_customers_filter_drawer_button")
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Menampilkan ${filteredCustomers.size} dari ${allCustomers.size} pelanggan",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Surface(
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onCustomerBulkOptions),
-                    shape = RoundedCornerShape(8.dp),
-                    color = colors.navPillActiveBg.copy(alpha = 0.75f),
-                    border = BorderStroke(0.75.dp, colors.accentBlue.copy(alpha = 0.25f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FluentIcon(resId = FluentIcons.People, tint = colors.accentBlue, modifier = Modifier.size(15.dp))
-                        Text("Opsi Massal", color = colors.accentBlue, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = c.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${c.city} • ${c.points} poin • Piutang ${FormatUtils.formatRupiah(c.balance)}$expNote",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    StatusBadge(text = c.tier, textColor = colors.accentBlue, backgroundColor = colors.navPillActiveBg.copy(alpha = 0.7f))
+                    if (!c.isActive) {
+                        StatusBadge(text = "Nonaktif", textColor = colors.roseText, backgroundColor = colors.roseBg)
+                    } else if (daysLeft != null && daysLeft < 0L) {
+                        StatusBadge(text = "Expired", textColor = colors.roseText, backgroundColor = colors.roseBg)
+                    } else if (daysLeft != null && daysLeft <= 30L) {
+                        StatusBadge(text = "Akan Exp", textColor = colors.amberText, backgroundColor = colors.amberBg)
                     }
                 }
             }
         }
     }
-
-    if (filteredCustomers.isEmpty()) {
-        item(key = "customers_empty") { FluentEmptyState("Tidak ada pelanggan ditemukan.") }
-    } else {
-        items(filteredCustomers, key = { it.id }) { c ->
-            val colors = FluentTheme.colors
-            val daysLeft = FilterDateUtils.daysFromToday(c.expiryDate)
-            val expNote = when {
-                daysLeft == null -> ""
-                daysLeft < 0L -> " • Expired"
-                else -> " • Exp ${FilterDateUtils.formatShortDate(c.expiryDate)}"
-            }
-            FluentListItem(
-                primaryText = c.name,
-                secondaryText = "${c.city} • ${c.points} poin • Piutang ${FormatUtils.formatRupiah(c.balance)}$expNote",
-                leadingContent = {
-                    Box(
-                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(colors.navPillActiveBg.copy(alpha = 0.7f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        FluentIcon(resId = FluentIcons.Person, tint = colors.accentBlue, modifier = Modifier.size(18.dp))
-                    }
-                },
-                trailingContent = {
-                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        StatusBadge(text = c.tier, textColor = colors.accentBlue, backgroundColor = colors.navPillActiveBg.copy(alpha = 0.7f))
-                        if (!c.isActive) {
-                            StatusBadge(text = "Nonaktif", textColor = colors.roseText, backgroundColor = colors.roseBg)
-                        } else if (daysLeft != null && daysLeft < 0L) {
-                            StatusBadge(text = "Expired", textColor = colors.roseText, backgroundColor = colors.roseBg)
-                        } else if (daysLeft != null && daysLeft <= 30L) {
-                            StatusBadge(text = "Akan Exp", textColor = colors.amberText, backgroundColor = colors.amberBg)
-                        }
-                    }
-                },
-                onClick = { onEditCustomer(c) }
-            )
-        }
-    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 fun LazyListScope.masterSuppliersSection(
     uiState: MainUiState,
     allSuppliers: List<SupplierEntity>,
@@ -427,119 +448,155 @@ fun LazyListScope.masterSuppliersSection(
     onSupplierDebt: (String) -> Unit,
     onOpenFilterDrawer: () -> Unit,
     onResetFilters: () -> Unit,
+    onToggleSelection: (String) -> Unit,
+    onSelectAllVisible: (List<String>) -> Unit,
+    onClearSelection: () -> Unit,
+    onViewSelected: () -> Unit,
     onEditSupplier: (SupplierEntity) -> Unit
 ) {
-    item(key = "suppliers_header") {
+    val selectedIds = uiState.selectedSupplierIds
+    val isSelectionMode = selectedIds.isNotEmpty()
+    val allVisibleSelected = filteredSuppliers.isNotEmpty() && filteredSuppliers.all { it.id in selectedIds }
+
+    item(key = "suppliers_kpi") {
         val colors = FluentTheme.colors
         val debtCount = allSuppliers.count { it.debt > 0L }
         val totalDebt = allSuppliers.sumOf { it.debt }
         val limitCount = allSuppliers.count { it.creditLimit > 0L }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                FluentKpiQuickCard(
-                    title = "Total Pemasok",
-                    value = "${allSuppliers.size} Mitra",
-                    subtitle = "Aktif ${allSuppliers.count { it.isActive }} pemasok",
-                    iconRes = FluentIcons.BuildingShop,
-                    iconTint = colors.emeraldText,
-                    iconBg = colors.emeraldBg,
-                    subtitleDotColor = colors.emeraldText,
-                    isActive = false,
-                    onClick = onResetFilters,
-                    modifier = Modifier.width(164.dp).testTag("kpi_suppliers_total")
-                )
-                FluentKpiQuickCard(
-                    title = "Ada Hutang",
-                    value = "$debtCount Mitra",
-                    subtitle = FormatUtils.formatRupiahCompact(totalDebt),
-                    iconRes = FluentIcons.Money,
-                    iconTint = colors.amberText,
-                    iconBg = colors.amberBg,
-                    subtitleDotColor = colors.amberText,
-                    isActive = uiState.supplierDebtFilter == "Ada Hutang",
-                    onClick = {
-                        onSupplierDebt(if (uiState.supplierDebtFilter == "Ada Hutang") "Semua Hutang" else "Ada Hutang")
-                    },
-                    modifier = Modifier.width(164.dp).testTag("kpi_suppliers_debt")
-                )
-                FluentKpiQuickCard(
-                    title = "Punya Limit",
-                    value = "$limitCount Mitra",
-                    subtitle = "Batas kredit aktif",
-                    iconRes = FluentIcons.Wallet,
-                    iconTint = colors.accentBlue,
-                    iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
-                    subtitleDotColor = colors.accentBlue,
-                    isActive = uiState.supplierDebtFilter == "Punya Limit",
-                    onClick = {
-                        onSupplierDebt(if (uiState.supplierDebtFilter == "Punya Limit") "Semua Hutang" else "Punya Limit")
-                    },
-                    modifier = Modifier.width(164.dp).testTag("kpi_suppliers_limit")
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FluentSearchField(
-                    value = uiState.supplierSearch,
-                    onValueChange = onSupplierSearch,
-                    placeholder = "Cari kode, nama, kota, atau telepon...",
-                    modifier = Modifier.weight(1f)
-                )
-                FluentAdvancedFilterButton(
-                    activeCount = uiState.activeSupplierFilterCount,
-                    onClick = onOpenFilterDrawer,
-                    modifier = Modifier.testTag("master_suppliers_filter_drawer_button")
-                )
-            }
-
-            Text(
-                text = "Menampilkan ${filteredSuppliers.size} dari ${allSuppliers.size} pemasok",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FluentKpiQuickCard(
+                title = "Total Pemasok",
+                value = "${allSuppliers.size} Mitra",
+                subtitle = "Aktif ${allSuppliers.count { it.isActive }} pemasok",
+                iconRes = FluentIcons.BuildingShop,
+                iconTint = colors.emeraldText,
+                iconBg = colors.emeraldBg,
+                subtitleDotColor = colors.emeraldText,
+                isActive = false,
+                onClick = onResetFilters,
+                modifier = Modifier.width(140.dp).testTag("kpi_suppliers_total")
+            )
+            FluentKpiQuickCard(
+                title = "Ada Hutang",
+                value = "$debtCount Mitra",
+                subtitle = FormatUtils.formatRupiahCompact(totalDebt),
+                iconRes = FluentIcons.Money,
+                iconTint = colors.amberText,
+                iconBg = colors.amberBg,
+                subtitleDotColor = colors.amberText,
+                isActive = uiState.supplierDebtFilter == "Ada Hutang",
+                onClick = {
+                    onSupplierDebt(if (uiState.supplierDebtFilter == "Ada Hutang") "Semua Hutang" else "Ada Hutang")
+                },
+                modifier = Modifier.width(140.dp).testTag("kpi_suppliers_debt")
+            )
+            FluentKpiQuickCard(
+                title = "Punya Limit",
+                value = "$limitCount Mitra",
+                subtitle = "Batas kredit aktif",
+                iconRes = FluentIcons.Wallet,
+                iconTint = colors.accentBlue,
+                iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
+                subtitleDotColor = colors.accentBlue,
+                isActive = uiState.supplierDebtFilter == "Punya Limit",
+                onClick = {
+                    onSupplierDebt(if (uiState.supplierDebtFilter == "Punya Limit") "Semua Hutang" else "Punya Limit")
+                },
+                modifier = Modifier.width(140.dp).testTag("kpi_suppliers_limit")
             )
         }
     }
 
-    if (filteredSuppliers.isEmpty()) {
-        item(key = "suppliers_empty") { FluentEmptyState("Tidak ada pemasok ditemukan.") }
-    } else {
-        items(filteredSuppliers, key = { it.id }) { s ->
-            val colors = FluentTheme.colors
-            val debtNote = if (s.debt > 0L) "Hutang ${FormatUtils.formatRupiah(s.debt)}" else "Lunas"
-            val limitNote = if (s.creditLimit > 0L) " • Limit ${FormatUtils.formatRupiah(s.creditLimit)}" else ""
-            FluentListItem(
-                primaryText = s.name,
-                secondaryText = "${s.city} • ${s.contact} • $debtNote$limitNote",
-                leadingContent = {
-                    Box(
-                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(colors.emeraldBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        FluentIcon(resId = FluentIcons.BuildingShop, tint = colors.emeraldText, modifier = Modifier.size(18.dp))
+    stickyHeader(key = "suppliers_sticky_search") {
+        FluentStickySearchHeader(
+            searchValue = uiState.supplierSearch,
+            onSearchChange = onSupplierSearch,
+            searchPlaceholder = "Cari kode, nama, kota, atau telepon...",
+            activeFilterCount = uiState.activeSupplierFilterCount,
+            onOpenFilterDrawer = onOpenFilterDrawer,
+            isSelectionMode = isSelectionMode,
+            selectedCount = selectedIds.size,
+            allVisibleSelected = allVisibleSelected,
+            onToggleSelectAll = { onSelectAllVisible(filteredSuppliers.map { it.id }) },
+            onClearSelection = onClearSelection,
+            onViewSelected = onViewSelected,
+            countSubtitle = "Menampilkan ${filteredSuppliers.size} dari ${allSuppliers.size} pemasok • Ketuk ikon / tahan untuk pilih",
+            filterButtonTestTag = "master_suppliers_filter_drawer_button",
+            selectionHeaderTestTag = "master_selection_header"
+        )
+    }
+
+    selectableGroupedItems(
+        allItems = allSuppliers,
+        filteredItems = filteredSuppliers,
+        selectedIds = selectedIds,
+        idSelector = { it.id },
+        keyPrefix = "sup_",
+        emptyMessage = "Tidak ada pemasok ditemukan."
+    ) { s, isSelected ->
+        val colors = FluentTheme.colors
+        val debtNote = if (s.debt > 0L) "Hutang ${FormatUtils.formatRupiah(s.debt)}" else "Lunas"
+        val limitNote = if (s.creditLimit > 0L) " • Limit ${FormatUtils.formatRupiah(s.creditLimit)}" else ""
+        FluentCard(
+            borderColor = fluentSelectableCardBorder(isSelected),
+            backgroundColor = fluentSelectableCardBackground(isSelected),
+            contentPadding = PaddingValues(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            onClick = { if (isSelectionMode) onToggleSelection(s.id) else onEditSupplier(s) },
+            onLongClick = { onToggleSelection(s.id) },
+            modifier = Modifier
+                .padding(horizontal = 14.dp)
+                .animateItem()
+                .testTag("master_supplier_${s.id}")
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FluentSelectableAvatar(
+                    iconRes = FluentIcons.BuildingShop,
+                    iconTint = colors.emeraldText,
+                    iconBg = colors.emeraldBg,
+                    isSelected = isSelected,
+                    isSelectionMode = isSelectionMode,
+                    contentDesc = "Pilih ${s.name}",
+                    onToggleSelect = { onToggleSelection(s.id) }
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = s.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${s.city} • ${s.contact} • $debtNote$limitNote",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    StatusBadge(text = s.terms, textColor = colors.emeraldText, backgroundColor = colors.emeraldBg)
+                    if (!s.isActive) {
+                        StatusBadge(text = "Nonaktif", textColor = colors.roseText, backgroundColor = colors.roseBg)
                     }
-                },
-                trailingContent = {
-                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        StatusBadge(text = s.terms, textColor = colors.emeraldText, backgroundColor = colors.emeraldBg)
-                        if (!s.isActive) {
-                            StatusBadge(text = "Nonaktif", textColor = colors.roseText, backgroundColor = colors.roseBg)
-                        }
-                    }
-                },
-                onClick = { onEditSupplier(s) }
-            )
+                }
+            }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 fun LazyListScope.masterEmployeesSection(
     uiState: MainUiState,
     allEmployees: List<EmployeeEntity>,
@@ -549,112 +606,147 @@ fun LazyListScope.masterEmployeesSection(
     onEmployeeCommission: (String) -> Unit,
     onOpenFilterDrawer: () -> Unit,
     onResetFilters: () -> Unit,
+    onToggleSelection: (String) -> Unit,
+    onSelectAllVisible: (List<String>) -> Unit,
+    onClearSelection: () -> Unit,
+    onViewSelected: () -> Unit,
     onEditEmployee: (EmployeeEntity) -> Unit
 ) {
-    item(key = "employees_header") {
+    val selectedIds = uiState.selectedEmployeeIds
+    val isSelectionMode = selectedIds.isNotEmpty()
+    val allVisibleSelected = filteredEmployees.isNotEmpty() && filteredEmployees.all { it.id in selectedIds }
+
+    item(key = "employees_kpi") {
         val colors = FluentTheme.colors
         val inactiveCount = allEmployees.count { !it.isActive }
         val commissionCount = allEmployees.count { it.commissionEnabled }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                FluentKpiQuickCard(
-                    title = "Total Staf",
-                    value = "${allEmployees.size} Orang",
-                    subtitle = "Tampil ${filteredEmployees.size} data",
-                    iconRes = FluentIcons.PersonBadge,
-                    iconTint = colors.purpleText,
-                    iconBg = colors.purpleBg,
-                    subtitleDotColor = colors.purpleText,
-                    isActive = false,
-                    onClick = onResetFilters,
-                    modifier = Modifier.width(160.dp).testTag("kpi_employees_total")
-                )
-                FluentKpiQuickCard(
-                    title = "Nonaktif",
-                    value = "$inactiveCount Orang",
-                    subtitle = "Tidak aktif bertugas",
-                    iconRes = FluentIcons.WarningFilled,
-                    iconTint = colors.roseText,
-                    iconBg = colors.roseBg,
-                    subtitleDotColor = colors.roseText,
-                    isActive = uiState.employeeStatusFilter == "Nonaktif",
-                    onClick = { onEmployeeStatus(if (uiState.employeeStatusFilter == "Nonaktif") "Semua" else "Nonaktif") },
-                    modifier = Modifier.width(160.dp).testTag("kpi_employees_inactive")
-                )
-                FluentKpiQuickCard(
-                    title = "Skema Komisi",
-                    value = "$commissionCount Orang",
-                    subtitle = "Komisi penjualan aktif",
-                    iconRes = FluentIcons.Money,
-                    iconTint = colors.emeraldText,
-                    iconBg = colors.emeraldBg,
-                    subtitleDotColor = colors.emeraldText,
-                    isActive = uiState.employeeCommissionFilter == "Ya",
-                    onClick = { onEmployeeCommission(if (uiState.employeeCommissionFilter == "Ya") "Semua" else "Ya") },
-                    modifier = Modifier.width(160.dp).testTag("kpi_employees_commission")
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FluentSearchField(
-                    value = uiState.employeeSearch,
-                    onValueChange = onEmployeeSearch,
-                    placeholder = "Cari kode, nama, jabatan, atau shift...",
-                    modifier = Modifier.weight(1f)
-                )
-                FluentAdvancedFilterButton(
-                    activeCount = uiState.activeEmployeeFilterCount,
-                    onClick = onOpenFilterDrawer,
-                    modifier = Modifier.testTag("master_employees_filter_drawer_button")
-                )
-            }
-
-            Text(
-                text = "Menampilkan ${filteredEmployees.size} dari ${allEmployees.size} karyawan",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FluentKpiQuickCard(
+                title = "Total Staf",
+                value = "${allEmployees.size} Orang",
+                subtitle = "Tampil ${filteredEmployees.size} data",
+                iconRes = FluentIcons.PersonBadge,
+                iconTint = colors.purpleText,
+                iconBg = colors.purpleBg,
+                subtitleDotColor = colors.purpleText,
+                isActive = false,
+                onClick = onResetFilters,
+                modifier = Modifier.width(136.dp).testTag("kpi_employees_total")
+            )
+            FluentKpiQuickCard(
+                title = "Nonaktif",
+                value = "$inactiveCount Orang",
+                subtitle = "Tidak aktif bertugas",
+                iconRes = FluentIcons.WarningFilled,
+                iconTint = colors.roseText,
+                iconBg = colors.roseBg,
+                subtitleDotColor = colors.roseText,
+                isActive = uiState.employeeStatusFilter == "Nonaktif",
+                onClick = { onEmployeeStatus(if (uiState.employeeStatusFilter == "Nonaktif") "Semua" else "Nonaktif") },
+                modifier = Modifier.width(136.dp).testTag("kpi_employees_inactive")
+            )
+            FluentKpiQuickCard(
+                title = "Skema Komisi",
+                value = "$commissionCount Orang",
+                subtitle = "Komisi penjualan aktif",
+                iconRes = FluentIcons.Money,
+                iconTint = colors.emeraldText,
+                iconBg = colors.emeraldBg,
+                subtitleDotColor = colors.emeraldText,
+                isActive = uiState.employeeCommissionFilter == "Ya",
+                onClick = { onEmployeeCommission(if (uiState.employeeCommissionFilter == "Ya") "Semua" else "Ya") },
+                modifier = Modifier.width(136.dp).testTag("kpi_employees_commission")
             )
         }
     }
 
-    if (filteredEmployees.isEmpty()) {
-        item(key = "employees_empty") { FluentEmptyState("Tidak ada karyawan ditemukan.") }
-    } else {
-        items(filteredEmployees, key = { it.id }) { e ->
-            val colors = FluentTheme.colors
-            val commText = if (e.commissionEnabled) " • Komisi ${e.commissionPct}%" else ""
-            FluentListItem(
-                primaryText = e.name,
-                secondaryText = "${e.role} • ${e.city}$commText",
-                leadingContent = {
-                    Box(
-                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(colors.purpleBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        FluentIcon(resId = FluentIcons.PersonBadge, tint = colors.purpleText, modifier = Modifier.size(18.dp))
+    stickyHeader(key = "employees_sticky_search") {
+        FluentStickySearchHeader(
+            searchValue = uiState.employeeSearch,
+            onSearchChange = onEmployeeSearch,
+            searchPlaceholder = "Cari kode, nama, jabatan, atau shift...",
+            activeFilterCount = uiState.activeEmployeeFilterCount,
+            onOpenFilterDrawer = onOpenFilterDrawer,
+            isSelectionMode = isSelectionMode,
+            selectedCount = selectedIds.size,
+            allVisibleSelected = allVisibleSelected,
+            onToggleSelectAll = { onSelectAllVisible(filteredEmployees.map { it.id }) },
+            onClearSelection = onClearSelection,
+            onViewSelected = onViewSelected,
+            countSubtitle = "Menampilkan ${filteredEmployees.size} dari ${allEmployees.size} karyawan • Ketuk ikon / tahan untuk pilih",
+            filterButtonTestTag = "master_employees_filter_drawer_button",
+            selectionHeaderTestTag = "master_selection_header"
+        )
+    }
+
+    selectableGroupedItems(
+        allItems = allEmployees,
+        filteredItems = filteredEmployees,
+        selectedIds = selectedIds,
+        idSelector = { it.id },
+        keyPrefix = "emp_",
+        emptyMessage = "Tidak ada karyawan ditemukan."
+    ) { e, isSelected ->
+        val colors = FluentTheme.colors
+        val commText = if (e.commissionEnabled) " • Komisi ${e.commissionPct}%" else ""
+        FluentCard(
+            borderColor = fluentSelectableCardBorder(isSelected),
+            backgroundColor = fluentSelectableCardBackground(isSelected),
+            contentPadding = PaddingValues(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            onClick = { if (isSelectionMode) onToggleSelection(e.id) else onEditEmployee(e) },
+            onLongClick = { onToggleSelection(e.id) },
+            modifier = Modifier
+                .padding(horizontal = 14.dp)
+                .animateItem()
+                .testTag("master_employee_${e.id}")
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FluentSelectableAvatar(
+                    iconRes = FluentIcons.PersonBadge,
+                    iconTint = colors.purpleText,
+                    iconBg = colors.purpleBg,
+                    isSelected = isSelected,
+                    isSelectionMode = isSelectionMode,
+                    contentDesc = "Pilih ${e.name}",
+                    onToggleSelect = { onToggleSelection(e.id) }
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = e.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${e.role} • ${e.city}$commText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    StatusBadge(text = e.shift, textColor = colors.purpleText, backgroundColor = colors.purpleBg)
+                    if (e.commissionEnabled) {
+                        StatusBadge(text = "Komisi ${e.commissionPct}%", textColor = colors.emeraldText, backgroundColor = colors.emeraldBg)
                     }
-                },
-                trailingContent = {
-                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        StatusBadge(text = e.shift, textColor = colors.purpleText, backgroundColor = colors.purpleBg)
-                        if (e.commissionEnabled) {
-                            StatusBadge(text = "Komisi ${e.commissionPct}%", textColor = colors.emeraldText, backgroundColor = colors.emeraldBg)
-                        }
-                        if (!e.isActive) {
-                            StatusBadge(text = "Nonaktif", textColor = colors.roseText, backgroundColor = colors.roseBg)
-                        }
+                    if (!e.isActive) {
+                        StatusBadge(text = "Nonaktif", textColor = colors.roseText, backgroundColor = colors.roseBg)
                     }
-                },
-                onClick = { onEditEmployee(e) }
-            )
+                }
+            }
         }
     }
 }

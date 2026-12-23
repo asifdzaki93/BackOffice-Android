@@ -47,6 +47,7 @@ data class FluentControlTokens(
     @Immutable
     data class PillTokens(
         val cornerRadius: Dp,
+        val chipHeight: Dp,
         val selectedBg: Color,
         val selectedFg: Color,
         val selectedBorder: Color,
@@ -68,6 +69,7 @@ data class FluentControlTokens(
     @Immutable
     data class TextBoxTokens(
         val cornerRadius: Dp,
+        val height: Dp,
         val background: Color,
         val focusedBackground: Color,
         val border: Color,
@@ -125,6 +127,7 @@ data class FluentControlTokens(
                 ),
                 pill = PillTokens(
                     cornerRadius = GlobalTokens.CornerRadius.Circle,
+                    chipHeight = 36.dp,
                     selectedBg = alias.brandBackground1,
                     selectedFg = alias.brandForegroundOnBrand,
                     selectedBorder = alias.brandStroke1,
@@ -142,6 +145,7 @@ data class FluentControlTokens(
                 ),
                 textBox = TextBoxTokens(
                     cornerRadius = GlobalTokens.CornerRadius.Large,
+                    height = GlobalTokens.Spacing.MinTouchTarget,
                     background = alias.neutralBackground3,
                     focusedBackground = alias.neutralBackground1,
                     border = alias.neutralStroke1,

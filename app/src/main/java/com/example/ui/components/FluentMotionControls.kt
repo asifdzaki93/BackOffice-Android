@@ -286,6 +286,7 @@ fun FluentPillButton(
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
+            .height(tokens.chipHeight)
             .semantics {
                 this.role = Role.Tab
                 this.selected = selected
@@ -295,7 +296,7 @@ fun FluentPillButton(
             .background(bg)
             .border(tokens.borderWidth, border, shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = GlobalTokens.Spacing.Large + 2.dp, vertical = GlobalTokens.Spacing.Medium),
+            .padding(horizontal = GlobalTokens.Spacing.Large + 2.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(

@@ -19,6 +19,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,21 +30,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.CustomerSortOption
 import com.example.ui.EmployeeSortOption
+import com.example.ui.FilterDateUtils
 import com.example.ui.FilterDrawerType
 import com.example.ui.ItemSortOption
 import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
+import com.example.ui.PurchasingTab
+import com.example.ui.SalesTab
 import com.example.ui.SupplierSortOption
 import com.example.ui.TxSortOption
 import com.example.ui.theme.FluentTheme
 
 /**
- * Bottom Sheet Filter Drawer tunggal & kompak untuk seluruh tabel data BackOffice.
- * Menggunakan kombinasi dropdown berpasangan (2 kolom) dan segmented pill kompak
- * agar semua filter tetap mudah dijangkau satu tangan.
+ * Bottom Sheet Filter Drawer tunggal, rapi, dan profesional untuk seluruh tabel data BackOffice.
+ * Menggunakan grup tipis berlabel, grid dropdown 2 kolom seragam, chip filter ringkas,
+ * serta indikator jumlah hasil langsung di tombol Terapkan.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,6 +65,8 @@ fun FilterDrawerHost(
     val employees by viewModel.employees.collectAsStateWithLifecycle()
     val sales by viewModel.sales.collectAsStateWithLifecycle()
     val purchaseOrders by viewModel.purchaseOrders.collectAsStateWithLifecycle()
+    val transactionReturns by viewModel.transactionReturns.collectAsStateWithLifecycle()
+    val bilyetGiros by viewModel.bilyetGiros.collectAsStateWithLifecycle()
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val alias = FluentTheme.alias
@@ -79,6 +86,160 @@ fun FilterDrawerHost(
         FilterDrawerType.EMPLOYEES -> uiState.hasActiveEmployeeFilters
         FilterDrawerType.SALES -> uiState.hasActiveSalesFilters
         FilterDrawerType.PO -> uiState.hasActivePoFilters
+    }
+
+    val matchedCount = remember(
+        drawerType, uiState, items, customers, suppliers, employees, sales, purchaseOrders, transactionReturns, bilyetGiros
+    ) {
+        when (drawerType) {
+            FilterDrawerType.ITEMS -> {
+                val q = uiState.itemSearch.trim().lowercase()
+                items.count { item ->
+                    val matchQ = q.isEmpty() || item.name.lowercase().contains(q) || item.sku.lowercase().contains(q) ||
+                        item.id.lowercase().contains(q) || item.alias.lowercase().contains(q) || item.rack.lowercase().contains(q)
+                    val matchCat = uiState.itemCategoryFilter == "Semua" || item.category == uiState.itemCategoryFilter
+                    val matchGroup = uiState.itemGroupFilter == "Semua" || item.groupName == uiState.itemGroupFilter
+                    val matchUnit = uiState.itemUnitFilter == "Semua" || item.unit == uiState.itemUnitFilter
+                    val matchRack = uiState.itemRackFilter == "Semua" || item.rack == uiState.itemRackFilter
+                    val matchSup = uiState.itemSupplierFilter == "Semua" || item.supplier == uiState.itemSupplierFilter
+                    val matchSt = com.example.data.StockPolicy.matchesStockFilter(item, uiState.itemStockFilter)
+                    val matchType = uiState.itemTypeFilter == "Semua" || item.itemType == uiState.itemTypeFilter
+                    val matchCons = when (uiState.itemConsignmentFilter) {
+                        "Ya" -> item.isConsignment
+                        "Tidak" -> !item.isConsignment
+                        else -> true
+                    }
+                    val matchStatus = when (uiState.itemStatusFilter) {
+                        "Aktif" -> item.isActive
+                        "Nonaktif" -> !item.isActive
+                        else -> true
+                    }
+                    matchQ && matchCat && matchGroup && matchUnit && matchRack && matchSup && matchSt && matchType && matchCons && matchStatus
+                }
+            }
+            FilterDrawerType.CUSTOMERS -> {
+                val q = uiState.customerSearch.trim().lowercase()
+                customers.count { c ->
+                    val matchQ = q.isEmpty() || c.name.lowercase().contains(q) || c.id.lowercase().contains(q) ||
+                        c.phone.lowercase().contains(q) || c.city.lowercase().contains(q)
+                    val matchCity = uiState.customerCityFilter == "Semua" || c.city == uiState.customerCityFilter
+                    val matchTier = uiState.customerTierFilter == "Semua" || c.tier == uiState.customerTierFilter
+                    val matchStatus = when (uiState.customerStatusFilter) {
+                        "Aktif" -> c.isActive
+                        "Nonaktif" -> !c.isActive
+                        else -> true
+                    }
+                    val daysLeft = FilterDateUtils.daysFromToday(c.expiryDate)
+                    val matchMember = when (uiState.customerMemberFilter) {
+                        "Masa Aktif" -> daysLeft != null && daysLeft >= 0L
+                        "Akan Expired (30hr)" -> daysLeft != null && daysLeft in 0L..30L
+                        "Sudah Expired" -> daysLeft != null && daysLeft < 0L
+                        "Punya Poin" -> c.points > 0
+                        "Ada Piutang" -> c.balance > 0L
+                        else -> true
+                    }
+                    matchQ && matchCity && matchTier && matchStatus && matchMember
+                }
+            }
+            FilterDrawerType.SUPPLIERS -> {
+                val q = uiState.supplierSearch.trim().lowercase()
+                suppliers.count { s ->
+                    val matchQ = q.isEmpty() || s.name.lowercase().contains(q) || s.id.lowercase().contains(q) ||
+                        s.contact.lowercase().contains(q) || s.city.lowercase().contains(q)
+                    val matchCity = uiState.supplierCityFilter == "Semua" || s.city == uiState.supplierCityFilter
+                    val matchStatus = when (uiState.supplierStatusFilter) {
+                        "Aktif" -> s.isActive
+                        "Nonaktif" -> !s.isActive
+                        else -> true
+                    }
+                    val matchDebt = when (uiState.supplierDebtFilter) {
+                        "Ada Hutang" -> s.debt > 0L
+                        "Lunas" -> s.debt == 0L
+                        "Punya Limit" -> s.creditLimit > 0L
+                        else -> true
+                    }
+                    matchQ && matchCity && matchStatus && matchDebt
+                }
+            }
+            FilterDrawerType.EMPLOYEES -> {
+                val q = uiState.employeeSearch.trim().lowercase()
+                employees.count { e ->
+                    val matchQ = q.isEmpty() || e.name.lowercase().contains(q) || e.id.lowercase().contains(q) ||
+                        e.role.lowercase().contains(q) || e.shift.lowercase().contains(q)
+                    val matchRole = uiState.employeeRoleFilter == "Semua" || e.role == uiState.employeeRoleFilter
+                    val matchComm = when (uiState.employeeCommissionFilter) {
+                        "Ya" -> e.commissionEnabled
+                        "Tidak" -> !e.commissionEnabled
+                        else -> true
+                    }
+                    val matchStatus = when (uiState.employeeStatusFilter) {
+                        "Aktif" -> e.isActive
+                        "Nonaktif" -> !e.isActive
+                        else -> true
+                    }
+                    matchQ && matchRole && matchComm && matchStatus
+                }
+            }
+            FilterDrawerType.SALES -> {
+                val q = uiState.salesSearch.trim().lowercase()
+                when (uiState.salesTab) {
+                    SalesTab.HISTORY -> sales.count { s ->
+                        FilterDateUtils.matchesPeriod(s.dateIso, uiState.salesPeriodFilter) &&
+                            (uiState.salesCustomerFilter == "Semua" || s.customer == uiState.salesCustomerFilter) &&
+                            (uiState.salesCashierFilter == "Semua" || s.cashier == uiState.salesCashierFilter) &&
+                            (uiState.salesStatusFilter == "Semua" || s.status == uiState.salesStatusFilter) &&
+                            (uiState.salesMethodFilter == "Semua" || s.method.contains(uiState.salesMethodFilter, ignoreCase = true)) &&
+                            (q.isEmpty() || s.id.lowercase().contains(q) || s.customer.lowercase().contains(q) || s.cashier.lowercase().contains(q) || s.notes.lowercase().contains(q))
+                    }
+                    SalesTab.RETURNS -> transactionReturns.count { r ->
+                        r.returnType == "SALE" &&
+                            FilterDateUtils.matchesPeriod(r.dateIso, uiState.salesPeriodFilter) &&
+                            (uiState.salesCustomerFilter == "Semua" || r.partyName == uiState.salesCustomerFilter) &&
+                            (q.isEmpty() || r.id.lowercase().contains(q) || r.refNumber.lowercase().contains(q) || r.partyName.lowercase().contains(q) || r.reason.lowercase().contains(q))
+                    }
+                    SalesTab.RECEIVABLES -> sales.count { s ->
+                        s.isReceivable &&
+                            (uiState.salesCustomerFilter == "Semua" || s.customer == uiState.salesCustomerFilter) &&
+                            when (uiState.salesReceivableFilter) {
+                                "Belum Lunas" -> s.remainingBalance > 0L
+                                "Jatuh Tempo" -> s.remainingBalance > 0L && s.dueDateIso.isNotBlank() && s.dueDateIso < FilterDateUtils.REFERENCE_TODAY_ISO
+                                "Lunas" -> s.remainingBalance == 0L
+                                else -> true
+                            } &&
+                            (q.isEmpty() || s.id.lowercase().contains(q) || s.customer.lowercase().contains(q))
+                    }
+                }
+            }
+            FilterDrawerType.PO -> {
+                val q = uiState.poSearch.trim().lowercase()
+                when (uiState.purchasingTab) {
+                    PurchasingTab.RECEIPTS_PO -> purchaseOrders.count { p ->
+                        FilterDateUtils.matchesPeriod(p.dateIso, uiState.poPeriodFilter) &&
+                            (uiState.poSupplierFilter == "Semua" || p.supplier == uiState.poSupplierFilter) &&
+                            (uiState.poStatusFilter == "Semua" || p.status == uiState.poStatusFilter) &&
+                            (uiState.poPaymentMethodFilter == "Semua" || p.paymentMethod.contains(uiState.poPaymentMethodFilter, ignoreCase = true)) &&
+                            (q.isEmpty() || p.poNumber.lowercase().contains(q) || p.supplier.lowercase().contains(q) || p.warehouse.lowercase().contains(q) || p.paymentMethod.lowercase().contains(q))
+                    }
+                    PurchasingTab.PAYABLES -> purchaseOrders.count { p ->
+                        p.status == "Diterima" &&
+                            (uiState.poSupplierFilter == "Semua" || p.supplier == uiState.poSupplierFilter) &&
+                            when (uiState.poPayableStatusFilter) {
+                                "Belum Lunas" -> p.remainingDebt > 0L
+                                "Sebagian" -> p.paidAmount > 0L && p.remainingDebt > 0L
+                                "Lunas" -> p.remainingDebt == 0L
+                                else -> true
+                            } &&
+                            (q.isEmpty() || p.poNumber.lowercase().contains(q) || p.supplier.lowercase().contains(q))
+                    }
+                    PurchasingTab.RETURNS -> transactionReturns.count { r ->
+                        r.returnType == "PURCHASE" &&
+                            FilterDateUtils.matchesPeriod(r.dateIso, uiState.poPeriodFilter) &&
+                            (uiState.poSupplierFilter == "Semua" || r.partyName == uiState.poSupplierFilter) &&
+                            (q.isEmpty() || r.id.lowercase().contains(q) || r.refNumber.lowercase().contains(q) || r.partyName.lowercase().contains(q))
+                    }
+                }
+            }
+        }
     }
 
     val divisionOptions = remember(items) {
@@ -109,8 +270,23 @@ fun FilterDrawerHost(
     val salesCustomerOptions = remember(sales) {
         listOf("Semua") + sales.map { it.customer }.filter { it.isNotBlank() }.distinct().sorted()
     }
+    val salesCashierOptions = remember(sales) {
+        listOf("Semua") + sales.map { it.cashier }.filter { it.isNotBlank() }.distinct().sorted()
+    }
     val poSupplierOptions = remember(purchaseOrders) {
-        listOf("Semua") + purchaseOrders.map { it.supplier }.filter { it.isNotBlank() }.distinct().sorted()
+        listOf("Semua") + purchaseOrders.map { it.supplier }
+            .filter { it.isNotBlank() }.distinct().sorted()
+    }
+
+    fun resetActive() {
+        when (drawerType) {
+            FilterDrawerType.ITEMS -> viewModel.resetItemFilters()
+            FilterDrawerType.CUSTOMERS -> viewModel.resetCustomerFilters()
+            FilterDrawerType.SUPPLIERS -> viewModel.resetSupplierFilters()
+            FilterDrawerType.EMPLOYEES -> viewModel.resetEmployeeFilters()
+            FilterDrawerType.SALES -> viewModel.resetSalesFilters()
+            FilterDrawerType.PO -> viewModel.resetPoFilters()
+        }
     }
 
     ModalBottomSheet(
@@ -127,7 +303,7 @@ fun FilterDrawerHost(
                 .fillMaxWidth()
                 .testTag("filter_drawer_panel")
         ) {
-            // Header kompak
+            // Header bersih & kompak
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -143,7 +319,7 @@ fun FilterDrawerHost(
                     FluentIcon(
                         resId = FluentIcons.Filter,
                         tint = alias.brandForeground1,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                     Column {
                         Text(
@@ -153,34 +329,46 @@ fun FilterDrawerHost(
                             color = alias.neutralForeground1
                         )
                         Text(
-                            text = if (activeCount > 0) "$activeCount filter aktif" else "Semua data ditampilkan",
+                            text = if (activeCount > 0) "$activeCount filter aktif • $matchedCount cocok" else "Menampilkan semua ($matchedCount data)",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (activeCount > 0) alias.brandForeground1 else alias.neutralForeground2
                         )
                     }
                 }
-                IconButton(
-                    onClick = { viewModel.closeFilterDrawer() },
-                    modifier = Modifier.testTag("filter_drawer_close")
-                ) {
-                    FluentIcon(
-                        resId = FluentIcons.Dismiss,
-                        contentDescription = "Tutup filter",
-                        tint = alias.neutralForeground1,
-                        modifier = Modifier.size(18.dp)
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (hasAnyResettable) {
+                        TextButton(onClick = { resetActive() }) {
+                            Text(
+                                text = "Reset",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = alias.brandForeground1
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { viewModel.closeFilterDrawer() },
+                        modifier = Modifier.testTag("filter_drawer_close")
+                    ) {
+                        FluentIcon(
+                            resId = FluentIcons.Dismiss,
+                            contentDescription = "Tutup filter",
+                            tint = alias.neutralForeground1,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
             HorizontalDivider(color = alias.neutralStroke2)
 
-            // Isi filter kompak tanpa kotak section bertumpuk
+            // Isi filter: grup tipis + grid 2 kolom seragam + chip ringkas
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 when (drawerType) {
                     FilterDrawerType.ITEMS -> ItemsFilterContent(
@@ -214,6 +402,7 @@ fun FilterDrawerHost(
                     FilterDrawerType.SALES -> SalesFilterContent(
                         uiState = uiState,
                         customerOptions = salesCustomerOptions,
+                        cashierOptions = salesCashierOptions,
                         viewModel = viewModel
                     )
 
@@ -240,25 +429,16 @@ fun FilterDrawerHost(
                     text = "Reset Filter",
                     leadingIcon = FluentIcons.FilterDismiss,
                     enabled = hasAnyResettable,
-                    onClick = {
-                        when (drawerType) {
-                            FilterDrawerType.ITEMS -> viewModel.resetItemFilters()
-                            FilterDrawerType.CUSTOMERS -> viewModel.resetCustomerFilters()
-                            FilterDrawerType.SUPPLIERS -> viewModel.resetSupplierFilters()
-                            FilterDrawerType.EMPLOYEES -> viewModel.resetEmployeeFilters()
-                            FilterDrawerType.SALES -> viewModel.resetSalesFilters()
-                            FilterDrawerType.PO -> viewModel.resetPoFilters()
-                        }
-                    },
+                    onClick = { resetActive() },
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(0.95f)
                         .testTag("filter_drawer_reset")
                 )
                 FluentPrimaryButton(
-                    text = "Terapkan",
+                    text = "Terapkan ($matchedCount)",
                     onClick = { viewModel.closeFilterDrawer() },
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.25f)
                         .testTag("filter_drawer_apply")
                 )
             }
@@ -267,8 +447,21 @@ fun FilterDrawerHost(
 }
 
 @Composable
-private fun CompactDivider() {
-    HorizontalDivider(color = FluentTheme.alias.neutralStroke2.copy(alpha = 0.7f))
+private fun FilterGroupHeader(title: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(
+            text = title.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.6.sp,
+            color = FluentTheme.alias.neutralForeground2
+        )
+        HorizontalDivider(
+            thickness = 0.75.dp,
+            color = FluentTheme.alias.neutralStroke2.copy(alpha = 0.8f)
+        )
+    }
 }
 
 @Composable
@@ -277,6 +470,7 @@ private fun LabeledDropdown(
     selectedLabel: String,
     options: List<String>,
     onSelect: (String) -> Unit,
+    defaultValue: String = "Semua",
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -285,21 +479,23 @@ private fun LabeledDropdown(
             selectedLabel = selectedLabel,
             options = options,
             onSelect = onSelect,
+            isHighlighted = selectedLabel != defaultValue,
             modifier = Modifier.fillMaxWidth()
         )
     }
 }
 
 @Composable
-private fun LabeledSegmentedRow(
+private fun LabeledChipGroup(
     label: String,
     options: List<String>,
     selectedOption: String,
-    onSelect: (String) -> Unit
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         FluentFieldLabel(label)
-        FluentCompactSegmentedRow(
+        FluentFilterChipGroup(
             options = options,
             selectedOption = selectedOption,
             onSelect = onSelect
@@ -317,87 +513,57 @@ private fun ItemsFilterContent(
     supplierOptions: List<String>,
     viewModel: MainViewModel
 ) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        LabeledDropdown(
-            label = "Divisi",
-            selectedLabel = uiState.itemCategoryFilter,
-            options = divisionOptions,
-            onSelect = { viewModel.updateItemCategoryFilter(it) },
-            modifier = Modifier.weight(1f)
-        )
-        LabeledDropdown(
-            label = "Kelompok",
-            selectedLabel = uiState.itemGroupFilter,
-            options = groupOptions,
-            onSelect = { viewModel.updateItemGroupFilter(it) },
-            modifier = Modifier.weight(1f)
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterGroupHeader("Kategori & Lokasi")
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LabeledDropdown("Divisi", uiState.itemCategoryFilter, divisionOptions, { viewModel.updateItemCategoryFilter(it) }, modifier = Modifier.weight(1f))
+            LabeledDropdown("Kelompok", uiState.itemGroupFilter, groupOptions, { viewModel.updateItemGroupFilter(it) }, modifier = Modifier.weight(1f))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LabeledDropdown("Satuan", uiState.itemUnitFilter, unitOptions, { viewModel.updateItemUnitFilter(it) }, modifier = Modifier.weight(1f))
+            LabeledDropdown("Rak / Lokasi", uiState.itemRackFilter, rackOptions, { viewModel.updateItemRackFilter(it) }, modifier = Modifier.weight(1f))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LabeledDropdown("Pemasok", uiState.itemSupplierFilter, supplierOptions, { viewModel.updateItemSupplierFilter(it) }, modifier = Modifier.weight(1f))
+            LabeledDropdown("Jenis Barang", uiState.itemTypeFilter, listOf("Semua", "Barang", "BHP", "Barang Gabungan", "Jasa"), { viewModel.updateItemTypeFilter(it) }, modifier = Modifier.weight(1f))
+        }
     }
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        LabeledDropdown(
-            label = "Satuan",
-            selectedLabel = uiState.itemUnitFilter,
-            options = unitOptions,
-            onSelect = { viewModel.updateItemUnitFilter(it) },
-            modifier = Modifier.weight(1f)
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterGroupHeader("Stok & Status")
+        LabeledChipGroup(
+            label = "Status Stok",
+            options = listOf("Semua", "Tersedia", "Menipis", "Habis", "Over Stok"),
+            selectedOption = uiState.itemStockFilter,
+            onSelect = { viewModel.updateItemStockFilter(it) }
         )
-        LabeledDropdown(
-            label = "Rak / Lokasi",
-            selectedLabel = uiState.itemRackFilter,
-            options = rackOptions,
-            onSelect = { viewModel.updateItemRackFilter(it) },
-            modifier = Modifier.weight(1f)
+        LabeledChipGroup(
+            label = "Konsinyasi",
+            options = listOf("Semua", "Ya", "Tidak"),
+            selectedOption = uiState.itemConsignmentFilter,
+            onSelect = { viewModel.updateItemConsignmentFilter(it) }
         )
-    }
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        LabeledDropdown(
-            label = "Pemasok",
-            selectedLabel = uiState.itemSupplierFilter,
-            options = supplierOptions,
-            onSelect = { viewModel.updateItemSupplierFilter(it) },
-            modifier = Modifier.weight(1f)
-        )
-        LabeledDropdown(
-            label = "Jenis Barang",
-            selectedLabel = uiState.itemTypeFilter,
-            options = listOf("Semua", "Barang", "BHP", "Barang Gabungan", "Jasa"),
-            onSelect = { viewModel.updateItemTypeFilter(it) },
-            modifier = Modifier.weight(1f)
+        LabeledChipGroup(
+            label = "Status Barang",
+            options = listOf("Semua", "Aktif", "Nonaktif"),
+            selectedOption = uiState.itemStatusFilter,
+            onSelect = { viewModel.updateItemStatusFilter(it) }
         )
     }
 
-    CompactDivider()
-
-    LabeledSegmentedRow(
-        label = "Status Stok",
-        options = listOf("Semua", "Tersedia", "Menipis", "Habis"),
-        selectedOption = uiState.itemStockFilter,
-        onSelect = { viewModel.updateItemStockFilter(it) }
-    )
-    LabeledSegmentedRow(
-        label = "Konsinyasi",
-        options = listOf("Semua", "Ya", "Tidak"),
-        selectedOption = uiState.itemConsignmentFilter,
-        onSelect = { viewModel.updateItemConsignmentFilter(it) }
-    )
-    LabeledSegmentedRow(
-        label = "Status Barang",
-        options = listOf("Semua", "Aktif", "Nonaktif"),
-        selectedOption = uiState.itemStatusFilter,
-        onSelect = { viewModel.updateItemStatusFilter(it) }
-    )
-
-    CompactDivider()
-
-    LabeledDropdown(
-        label = "Urutkan",
-        selectedLabel = uiState.itemSortOption.label,
-        options = ItemSortOption.entries.map { it.label },
-        onSelect = { label ->
-            ItemSortOption.entries.firstOrNull { it.label == label }?.let(viewModel::updateItemSort)
-        },
-        modifier = Modifier.fillMaxWidth()
-    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterGroupHeader("Urutan Tampilan")
+        LabeledDropdown(
+            label = "Urutkan Berdasarkan",
+            selectedLabel = uiState.itemSortOption.label,
+            options = ItemSortOption.entries.map { it.label },
+            onSelect = { label ->
+                ItemSortOption.entries.firstOrNull { it.label == label }?.let(viewModel::updateItemSort)
+            },
+            defaultValue = ItemSortOption.NAME_ASC.label,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
 }
 
 @Composable
@@ -406,49 +572,43 @@ private fun CustomersFilterContent(
     cityOptions: List<String>,
     viewModel: MainViewModel
 ) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        LabeledDropdown(
-            label = "Kota",
-            selectedLabel = uiState.customerCityFilter,
-            options = cityOptions,
-            onSelect = { viewModel.updateCustomerCityFilter(it) },
-            modifier = Modifier.weight(1f)
-        )
-        LabeledDropdown(
-            label = "Level Member",
-            selectedLabel = uiState.customerTierFilter,
-            options = listOf("Semua", "Level 1", "Level 2", "Level 3", "Level 4", "Level 5"),
-            onSelect = { viewModel.updateCustomerTierFilter(it) },
-            modifier = Modifier.weight(1f)
-        )
-    }
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        LabeledDropdown(
-            label = "Status Member",
-            selectedLabel = uiState.customerMemberFilter,
-            options = listOf("Semua Member", "Masa Aktif", "Akan Expired (30hr)", "Sudah Expired", "Punya Poin", "Ada Piutang"),
-            onSelect = { viewModel.updateCustomerMemberFilter(it) },
-            modifier = Modifier.weight(1f)
-        )
-        LabeledDropdown(
-            label = "Urutkan",
-            selectedLabel = uiState.customerSortOption.label,
-            options = CustomerSortOption.entries.map { it.label },
-            onSelect = { label ->
-                CustomerSortOption.entries.firstOrNull { it.label == label }?.let(viewModel::updateCustomerSort)
-            },
-            modifier = Modifier.weight(1f)
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterGroupHeader("Wilayah & Membership")
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LabeledDropdown("Kota", uiState.customerCityFilter, cityOptions, { viewModel.updateCustomerCityFilter(it) }, modifier = Modifier.weight(1f))
+            LabeledDropdown("Level Member", uiState.customerTierFilter, listOf("Semua", "Level 1", "Level 2", "Level 3", "Level 4", "Level 5"), { viewModel.updateCustomerTierFilter(it) }, modifier = Modifier.weight(1f))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LabeledDropdown(
+                label = "Status Member",
+                selectedLabel = uiState.customerMemberFilter,
+                options = listOf("Semua Member", "Masa Aktif", "Akan Expired (30hr)", "Sudah Expired", "Punya Poin", "Ada Piutang"),
+                onSelect = { viewModel.updateCustomerMemberFilter(it) },
+                defaultValue = "Semua Member",
+                modifier = Modifier.weight(1f)
+            )
+            LabeledDropdown(
+                label = "Urutkan",
+                selectedLabel = uiState.customerSortOption.label,
+                options = CustomerSortOption.entries.map { it.label },
+                onSelect = { label ->
+                    CustomerSortOption.entries.firstOrNull { it.label == label }?.let(viewModel::updateCustomerSort)
+                },
+                defaultValue = CustomerSortOption.NAME_ASC.label,
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 
-    CompactDivider()
-
-    LabeledSegmentedRow(
-        label = "Status Pelanggan",
-        options = listOf("Semua", "Aktif", "Nonaktif"),
-        selectedOption = uiState.customerStatusFilter,
-        onSelect = { viewModel.updateCustomerStatusFilter(it) }
-    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterGroupHeader("Status Aktif")
+        LabeledChipGroup(
+            label = "Status Pelanggan",
+            options = listOf("Semua", "Aktif", "Nonaktif"),
+            selectedOption = uiState.customerStatusFilter,
+            onSelect = { viewModel.updateCustomerStatusFilter(it) }
+        )
+    }
 }
 
 @Composable
@@ -457,40 +617,40 @@ private fun SuppliersFilterContent(
     cityOptions: List<String>,
     viewModel: MainViewModel
 ) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        LabeledDropdown(
-            label = "Kota",
-            selectedLabel = uiState.supplierCityFilter,
-            options = cityOptions,
-            onSelect = { viewModel.updateSupplierCityFilter(it) },
-            modifier = Modifier.weight(1f)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterGroupHeader("Wilayah & Keuangan")
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LabeledDropdown("Kota", uiState.supplierCityFilter, cityOptions, { viewModel.updateSupplierCityFilter(it) }, modifier = Modifier.weight(1f))
+            LabeledDropdown(
+                label = "Status Hutang",
+                selectedLabel = uiState.supplierDebtFilter,
+                options = listOf("Semua Hutang", "Ada Hutang", "Lunas", "Punya Limit"),
+                onSelect = { viewModel.updateSupplierDebtFilter(it) },
+                defaultValue = "Semua Hutang",
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterGroupHeader("Status & Urutan")
+        LabeledChipGroup(
+            label = "Status Pemasok",
+            options = listOf("Semua", "Aktif", "Nonaktif"),
+            selectedOption = uiState.supplierStatusFilter,
+            onSelect = { viewModel.updateSupplierStatusFilter(it) }
         )
         LabeledDropdown(
-            label = "Status Hutang",
-            selectedLabel = uiState.supplierDebtFilter,
-            options = listOf("Semua Hutang", "Ada Hutang", "Lunas", "Punya Limit"),
-            onSelect = { viewModel.updateSupplierDebtFilter(it) },
-            modifier = Modifier.weight(1f)
+            label = "Urutkan Berdasarkan",
+            selectedLabel = uiState.supplierSortOption.label,
+            options = SupplierSortOption.entries.map { it.label },
+            onSelect = { label ->
+                SupplierSortOption.entries.firstOrNull { it.label == label }?.let(viewModel::updateSupplierSort)
+            },
+            defaultValue = SupplierSortOption.NAME_ASC.label,
+            modifier = Modifier.fillMaxWidth()
         )
     }
-    LabeledDropdown(
-        label = "Urutkan",
-        selectedLabel = uiState.supplierSortOption.label,
-        options = SupplierSortOption.entries.map { it.label },
-        onSelect = { label ->
-            SupplierSortOption.entries.firstOrNull { it.label == label }?.let(viewModel::updateSupplierSort)
-        },
-        modifier = Modifier.fillMaxWidth()
-    )
-
-    CompactDivider()
-
-    LabeledSegmentedRow(
-        label = "Status Pemasok",
-        options = listOf("Semua", "Aktif", "Nonaktif"),
-        selectedOption = uiState.supplierStatusFilter,
-        onSelect = { viewModel.updateSupplierStatusFilter(it) }
-    )
 }
 
 @Composable
@@ -499,87 +659,103 @@ private fun EmployeesFilterContent(
     roleOptions: List<String>,
     viewModel: MainViewModel
 ) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        LabeledDropdown(
-            label = "Jabatan",
-            selectedLabel = uiState.employeeRoleFilter,
-            options = roleOptions,
-            onSelect = { viewModel.updateEmployeeRoleFilter(it) },
-            modifier = Modifier.weight(1f)
-        )
-        LabeledDropdown(
-            label = "Urutkan",
-            selectedLabel = uiState.employeeSortOption.label,
-            options = EmployeeSortOption.entries.map { it.label },
-            onSelect = { label ->
-                EmployeeSortOption.entries.firstOrNull { it.label == label }?.let(viewModel::updateEmployeeSort)
-            },
-            modifier = Modifier.weight(1f)
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterGroupHeader("Jabatan & Urutan")
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LabeledDropdown("Jabatan", uiState.employeeRoleFilter, roleOptions, { viewModel.updateEmployeeRoleFilter(it) }, modifier = Modifier.weight(1f))
+            LabeledDropdown(
+                label = "Urutkan",
+                selectedLabel = uiState.employeeSortOption.label,
+                options = EmployeeSortOption.entries.map { it.label },
+                onSelect = { label ->
+                    EmployeeSortOption.entries.firstOrNull { it.label == label }?.let(viewModel::updateEmployeeSort)
+                },
+                defaultValue = EmployeeSortOption.NAME_ASC.label,
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 
-    CompactDivider()
-
-    LabeledSegmentedRow(
-        label = "Skema Komisi",
-        options = listOf("Semua", "Ya", "Tidak"),
-        selectedOption = uiState.employeeCommissionFilter,
-        onSelect = { viewModel.updateEmployeeCommissionFilter(it) }
-    )
-    LabeledSegmentedRow(
-        label = "Status Karyawan",
-        options = listOf("Semua", "Aktif", "Nonaktif"),
-        selectedOption = uiState.employeeStatusFilter,
-        onSelect = { viewModel.updateEmployeeStatusFilter(it) }
-    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterGroupHeader("Komisi & Status")
+        LabeledChipGroup(
+            label = "Skema Komisi",
+            options = listOf("Semua", "Ya", "Tidak"),
+            selectedOption = uiState.employeeCommissionFilter,
+            onSelect = { viewModel.updateEmployeeCommissionFilter(it) }
+        )
+        LabeledChipGroup(
+            label = "Status Karyawan",
+            options = listOf("Semua", "Aktif", "Nonaktif"),
+            selectedOption = uiState.employeeStatusFilter,
+            onSelect = { viewModel.updateEmployeeStatusFilter(it) }
+        )
+    }
 }
 
 @Composable
 private fun SalesFilterContent(
     uiState: MainUiState,
     customerOptions: List<String>,
+    cashierOptions: List<String>,
     viewModel: MainViewModel
 ) {
-    LabeledSegmentedRow(
-        label = "Periode Transaksi",
-        options = listOf("Semua", "Hari Ini", "7 Hari", "Bulan Ini"),
-        selectedOption = uiState.salesPeriodFilter,
-        onSelect = { viewModel.updateSalesPeriodFilter(it) }
-    )
-    LabeledSegmentedRow(
-        label = "Status Transaksi",
-        options = listOf("Semua", "Lunas", "Pending", "Batal"),
-        selectedOption = uiState.salesStatusFilter,
-        onSelect = { viewModel.updateSalesStatusFilter(it) }
-    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterGroupHeader("Periode & Status (${uiState.salesTab.label})")
+        if (uiState.salesTab != SalesTab.RECEIVABLES) {
+            LabeledChipGroup(
+                label = "Periode Transaksi",
+                options = listOf("Semua", "Hari Ini", "7 Hari", "Bulan Ini"),
+                selectedOption = uiState.salesPeriodFilter,
+                onSelect = { viewModel.updateSalesPeriodFilter(it) }
+            )
+        }
+        if (uiState.salesTab == SalesTab.HISTORY) {
+            LabeledChipGroup(
+                label = "Status Transaksi",
+                options = listOf("Semua", "Lunas", "Belum Lunas", "Pending", "Batal"),
+                selectedOption = uiState.salesStatusFilter,
+                onSelect = { viewModel.updateSalesStatusFilter(it) }
+            )
+        }
+        if (uiState.salesTab == SalesTab.RECEIVABLES) {
+            LabeledChipGroup(
+                label = "Status Piutang",
+                options = listOf("Semua", "Belum Lunas", "Jatuh Tempo", "Lunas"),
+                selectedOption = uiState.salesReceivableFilter,
+                onSelect = { viewModel.updateSalesReceivableFilter(it) }
+            )
+        }
+    }
 
-    CompactDivider()
-
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterGroupHeader("Relasi, Kasir & Urutan")
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LabeledDropdown("Pelanggan", uiState.salesCustomerFilter, customerOptions, { viewModel.updateSalesCustomerFilter(it) }, modifier = Modifier.weight(1f))
+            if (uiState.salesTab == SalesTab.HISTORY) {
+                LabeledDropdown("Kasir", uiState.salesCashierFilter, cashierOptions, { viewModel.updateSalesCashierFilter(it) }, modifier = Modifier.weight(1f))
+            }
+        }
+        if (uiState.salesTab == SalesTab.HISTORY) {
+            LabeledDropdown(
+                label = "Metode Pembayaran",
+                selectedLabel = uiState.salesMethodFilter,
+                options = listOf("Semua", "Tunai", "QRIS", "Transfer", "Debit", "Kredit"),
+                onSelect = { viewModel.updateSalesMethodFilter(it) },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         LabeledDropdown(
-            label = "Pelanggan",
-            selectedLabel = uiState.salesCustomerFilter,
-            options = customerOptions,
-            onSelect = { viewModel.updateSalesCustomerFilter(it) },
-            modifier = Modifier.weight(1f)
-        )
-        LabeledDropdown(
-            label = "Metode Bayar",
-            selectedLabel = uiState.salesMethodFilter,
-            options = listOf("Semua", "QRIS", "Tunai", "Transfer", "Debit"),
-            onSelect = { viewModel.updateSalesMethodFilter(it) },
-            modifier = Modifier.weight(1f)
+            label = "Urutkan Berdasarkan",
+            selectedLabel = uiState.salesSortOption.label,
+            options = TxSortOption.entries.map { it.label },
+            onSelect = { label ->
+                TxSortOption.entries.firstOrNull { it.label == label }?.let(viewModel::updateSalesSort)
+            },
+            defaultValue = TxSortOption.NEWEST.label,
+            modifier = Modifier.fillMaxWidth()
         )
     }
-    LabeledDropdown(
-        label = "Urutkan",
-        selectedLabel = uiState.salesSortOption.label,
-        options = TxSortOption.entries.map { it.label },
-        onSelect = { label ->
-            TxSortOption.entries.firstOrNull { it.label == label }?.let(viewModel::updateSalesSort)
-        },
-        modifier = Modifier.fillMaxWidth()
-    )
 }
 
 @Composable
@@ -588,37 +764,57 @@ private fun PoFilterContent(
     supplierOptions: List<String>,
     viewModel: MainViewModel
 ) {
-    LabeledSegmentedRow(
-        label = "Periode PO",
-        options = listOf("Semua", "Hari Ini", "7 Hari", "Bulan Ini"),
-        selectedOption = uiState.poPeriodFilter,
-        onSelect = { viewModel.updatePoPeriodFilter(it) }
-    )
-    LabeledSegmentedRow(
-        label = "Status PO",
-        options = listOf("Semua", "Menunggu", "Dikirim", "Diterima"),
-        selectedOption = uiState.poStatusFilter,
-        onSelect = { viewModel.updatePoStatusFilter(it) }
-    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterGroupHeader("Periode & Status (${uiState.purchasingTab.label})")
+        if (uiState.purchasingTab == PurchasingTab.RECEIPTS_PO || uiState.purchasingTab == PurchasingTab.RETURNS) {
+            LabeledChipGroup(
+                label = "Periode Dokumen",
+                options = listOf("Semua", "Hari Ini", "7 Hari", "Bulan Ini"),
+                selectedOption = uiState.poPeriodFilter,
+                onSelect = { viewModel.updatePoPeriodFilter(it) }
+            )
+        }
+        if (uiState.purchasingTab == PurchasingTab.RECEIPTS_PO) {
+            LabeledChipGroup(
+                label = "Status PO / GRN",
+                options = listOf("Semua", "Menunggu", "Dikirim", "Diterima"),
+                selectedOption = uiState.poStatusFilter,
+                onSelect = { viewModel.updatePoStatusFilter(it) }
+            )
+        }
+        if (uiState.purchasingTab == PurchasingTab.PAYABLES) {
+            LabeledChipGroup(
+                label = "Status Pembayaran Hutang",
+                options = listOf("Semua", "Belum Lunas", "Sebagian", "Lunas"),
+                selectedOption = uiState.poPayableStatusFilter,
+                onSelect = { viewModel.updatePoPayableStatusFilter(it) }
+            )
+        }
+    }
 
-    CompactDivider()
-
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterGroupHeader("Pemasok, Pembayaran & Urutan")
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LabeledDropdown("Pemasok", uiState.poSupplierFilter, supplierOptions, { viewModel.updatePoSupplierFilter(it) }, modifier = Modifier.weight(1f))
+            if (uiState.purchasingTab == PurchasingTab.RECEIPTS_PO) {
+                LabeledDropdown(
+                    label = "Cara Bayar",
+                    selectedLabel = uiState.poPaymentMethodFilter,
+                    options = listOf("Semua", "Cash", "Tempo 7", "Tempo 14", "Tempo 30", "Transfer"),
+                    onSelect = { viewModel.updatePoPaymentMethodFilter(it) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
         LabeledDropdown(
-            label = "Pemasok",
-            selectedLabel = uiState.poSupplierFilter,
-            options = supplierOptions,
-            onSelect = { viewModel.updatePoSupplierFilter(it) },
-            modifier = Modifier.weight(1f)
-        )
-        LabeledDropdown(
-            label = "Urutkan",
+            label = "Urutkan Berdasarkan",
             selectedLabel = uiState.poSortOption.label,
             options = TxSortOption.entries.map { it.label },
             onSelect = { label ->
                 TxSortOption.entries.firstOrNull { it.label == label }?.let(viewModel::updatePoSort)
             },
-            modifier = Modifier.weight(1f)
+            defaultValue = TxSortOption.NEWEST.label,
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }

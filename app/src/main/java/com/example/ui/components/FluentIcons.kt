@@ -86,6 +86,8 @@ object FluentIcons {
     val Mail = R.drawable.ic_fluent_mail_20_regular
     val Call = R.drawable.ic_fluent_call_20_regular
     val ArrowReset = R.drawable.ic_fluent_arrow_reset_20_regular
+    val DocumentTable = R.drawable.ic_fluent_table_20_regular
+    val Share = R.drawable.ic_fluent_share_20_regular
 }
 
 @Composable

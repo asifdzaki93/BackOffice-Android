@@ -48,11 +48,12 @@ import com.example.ui.components.FluentTextBox
 @Composable
 fun LoginScreen(
     initialServerUrl: String,
+    isLoading: Boolean = false,
     onLogin: (serverUrl: String, username: String, password: String) -> Unit
 ) {
     var serverUrl by rememberSaveable(initialServerUrl) { mutableStateOf(initialServerUrl) }
-    var username by rememberSaveable { mutableStateOf("admin") }
-    var password by rememberSaveable { mutableStateOf("••••••••") }
+    var username by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
 
     FluentBackdrop {
@@ -103,9 +104,9 @@ fun LoginScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 FluentTextBox(
                     value = serverUrl,
-                    onValueChange = { serverUrl = it },
+                    onValueChange = { if (!isLoading) serverUrl = it },
                     leadingIcon = FluentIcons.Server,
-                    placeholder = "https://api.kasir-toko.local/v2",
+                    placeholder = "https://kasir.sarungtambalan.my.id",
                     modifier = Modifier.testTag("login_server_input")
                 )
 
@@ -118,9 +119,9 @@ fun LoginScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 FluentTextBox(
                     value = username,
-                    onValueChange = { username = it },
+                    onValueChange = { if (!isLoading) username = it },
                     leadingIcon = FluentIcons.Person,
-                    placeholder = "Username",
+                    placeholder = "User ID",
                     modifier = Modifier.testTag("login_username_input")
                 )
 
@@ -133,7 +134,7 @@ fun LoginScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 FluentTextBox(
                     value = password,
-                    onValueChange = { password = it },
+                    onValueChange = { if (!isLoading) password = it },
                     leadingIcon = FluentIcons.LockClosed,
                     placeholder = "Password",
                     visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -153,7 +154,8 @@ fun LoginScreen(
 
                 Spacer(modifier = Modifier.height(20.dp))
                 FluentPrimaryButton(
-                    text = stringResource(R.string.login_button),
+                    text = if (isLoading) "Menghubungkan..." else stringResource(R.string.login_button),
+                    enabled = !isLoading,
                     onClick = { onLogin(serverUrl, username, password) },
                     modifier = Modifier
                         .fillMaxWidth()

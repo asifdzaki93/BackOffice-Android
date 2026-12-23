@@ -12,9 +12,12 @@ import androidx.room.RoomDatabase
         SupplierEntity::class,
         EmployeeEntity::class,
         SaleEntity::class,
-        PurchaseOrderEntity::class
+        PurchaseOrderEntity::class,
+        TransactionReturnEntity::class,
+        InstallmentPaymentEntity::class,
+        BilyetGiroEntity::class
     ],
-    version = 2,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

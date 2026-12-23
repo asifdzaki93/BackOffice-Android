@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.api.RbacPermissions
 import com.example.ui.AppDestination
 import com.example.ui.components.FluentCard
 import com.example.ui.components.FluentIcon
@@ -39,64 +40,99 @@ private data class ModuleTile(
     @DrawableRes val iconRes: Int,
     val iconTint: Color,
     val iconBg: Color,
-    val destination: AppDestination
+    val destination: AppDestination,
+    val allowed: Boolean = true
 )
 
 @Composable
 fun MoreScreen(
+    rbac: RbacPermissions = RbacPermissions(),
     onOpenModule: (AppDestination) -> Unit
 ) {
     val colors = FluentTheme.colors
     val tiles = listOf(
         ModuleTile(
-            title = "Inventori",
-            subtitle = "Opname & penyesuaian",
-            iconRes = FluentIcons.BoxRegular,
+            title = "Stok Opname",
+            subtitle = "Scan barcode & hitung fisik",
+            iconRes = FluentIcons.BarcodeScanner,
             iconTint = colors.accentBlue,
-            iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
-            destination = AppDestination.INVENTORY
+            iconBg = colors.navPillActiveBg.copy(alpha = 0.78f),
+            destination = AppDestination.STOCK_OPNAME,
+            allowed = rbac.canOpname
+        ),
+        ModuleTile(
+            title = "Inventori & Mutasi",
+            subtitle = "Stok gudang, kartu & mutasi",
+            iconRes = FluentIcons.BoxRegular,
+            iconTint = colors.indigoText,
+            iconBg = colors.indigoBg,
+            destination = AppDestination.INVENTORY,
+            allowed = rbac.canViewInventory
+        ),
+        ModuleTile(
+            title = "Promo & Voucher",
+            subtitle = "Diskon qty & kode voucher",
+            iconRes = FluentIcons.Tag,
+            iconTint = colors.purpleText,
+            iconBg = colors.purpleBg,
+            destination = AppDestination.PROMO_VOUCHER,
+            allowed = rbac.canViewPromoVoucher
+        ),
+        ModuleTile(
+            title = "Referensi Master",
+            subtitle = "Divisi, rak, satuan & lainnya",
+            iconRes = FluentIcons.Layer,
+            iconTint = colors.amberText,
+            iconBg = colors.amberBg,
+            destination = AppDestination.REFERENCES,
+            allowed = rbac.canViewMaster
         ),
         ModuleTile(
             title = "Keuangan",
-            subtitle = "Arus kas & saldo",
+            subtitle = "Petty cash, shift & setoran",
             iconRes = FluentIcons.Wallet,
             iconTint = colors.emeraldText,
             iconBg = colors.emeraldBg,
-            destination = AppDestination.FINANCE
+            destination = AppDestination.FINANCE,
+            allowed = rbac.canViewFinance
         ),
         ModuleTile(
             title = "Laporan Analitik",
-            subtitle = "Ringkasan & grafik",
+            subtitle = "14 ringkasan & grafik",
             iconRes = FluentIcons.DataTrending,
-            iconTint = colors.indigoText,
-            iconBg = colors.indigoBg,
-            destination = AppDestination.REPORTS
+            iconTint = colors.accentBlue,
+            iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
+            destination = AppDestination.REPORTS,
+            allowed = rbac.canViewReports
         ),
         ModuleTile(
             title = "Laporan PDF",
-            subtitle = "Ekspor dokumen PDF",
+            subtitle = "15 dokumen A4 siap cetak",
             iconRes = FluentIcons.DocumentPdf,
             iconTint = colors.amberText,
             iconBg = colors.amberBg,
-            destination = AppDestination.PDF_REPORTS
+            destination = AppDestination.PDF_REPORTS,
+            allowed = rbac.canViewPdfReports
         ),
         ModuleTile(
             title = "Admin",
-            subtitle = "Peran & akses pengguna",
+            subtitle = "User, hak akses & backup",
             iconRes = FluentIcons.ShieldKeyhole,
             iconTint = colors.roseText,
             iconBg = colors.roseBg,
-            destination = AppDestination.ADMIN
+            destination = AppDestination.ADMIN,
+            allowed = rbac.canViewAdmin
         ),
         ModuleTile(
             title = "Pengaturan",
-            subtitle = "Tema & Printer Barcode",
+            subtitle = "Tema, printer & loyalitas",
             iconRes = FluentIcons.Settings,
             iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
             iconBg = colors.inputBackground,
-            destination = AppDestination.SETTINGS
+            destination = AppDestination.SETTINGS,
+            allowed = true
         )
-    )
+    ).filter { it.allowed }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -160,6 +196,9 @@ fun MoreScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+                if (rowItems.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
         }

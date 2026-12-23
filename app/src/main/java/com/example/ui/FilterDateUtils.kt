@@ -2,6 +2,7 @@ package com.example.ui
 
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 
 /**
@@ -9,7 +10,8 @@ import java.util.Locale
  * tanpa ketergantungan java.time.
  */
 object FilterDateUtils {
-    const val REFERENCE_TODAY_ISO = "2026-12-20"
+    val REFERENCE_TODAY_ISO: String
+        get() = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
     private fun parseDayEpoch(iso: String): Long? {
         if (iso.isBlank()) return null
@@ -45,6 +47,38 @@ object FilterDateUtils {
             "7 Hari" -> diff in -6L..0L
             "Bulan Ini" -> dateIso.startsWith(REFERENCE_TODAY_ISO.take(7))
             else -> true
+        }
+    }
+
+    /**
+     * Menghasilkan rentang tanggal inklusif (fromIso, toIso) untuk endpoint server
+     * seperti GET /api/purchasing/receipts?status=all&from=...&to=...
+     * Untuk "Semua", memakai from=2020-01-01 agar seluruh PO pending historis ikut terhitung.
+     */
+    fun dateRangeForPeriod(periodFilter: String): Pair<String, String> {
+        val isoFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val today = Calendar.getInstance()
+        val todayIso = isoFmt.format(today.time)
+        return when (periodFilter) {
+            "Hari Ini" -> todayIso to todayIso
+            "7 Hari" -> {
+                val start = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -6) }
+                isoFmt.format(start.time) to todayIso
+            }
+            "Bulan Ini" -> {
+                val start = (today.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
+                val end = (today.clone() as Calendar).apply {
+                    set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+                }
+                isoFmt.format(start.time) to isoFmt.format(end.time)
+            }
+            else -> {
+                val yearEnd = (today.clone() as Calendar).apply {
+                    set(Calendar.MONTH, Calendar.DECEMBER)
+                    set(Calendar.DAY_OF_MONTH, 31)
+                }
+                "2020-01-01" to isoFmt.format(yearEnd.time)
+            }
         }
     }
 

@@ -27,7 +27,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,9 +47,11 @@ import com.example.data.BackOfficeRepository
 import com.example.data.BulkAttributePatch
 import com.example.data.BulkPricingPreviewRow
 import com.example.data.CustomerBulkPatch
+import com.example.data.EmployeeBulkPatch
 import com.example.data.MasterItemEntity
 import com.example.data.PurchaseOrderEntity
 import com.example.data.SaleEntity
+import com.example.data.SupplierBulkPatch
 import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
 import com.example.ui.theme.FluentEmerald
@@ -72,14 +76,20 @@ private val ROUNDING_OPTIONS = listOf(
 @Composable
 fun BulkPricingSheetContent(
     selectedItems: List<MasterItemEntity>,
+    isBusy: Boolean = false,
+    onPreviewServer: (suspend (codes: List<String>, mode: String, value: Double, roundingStep: Int) -> List<BulkPricingPreviewRow>?)? = null,
+    onApplyServer: ((codes: List<String>, mode: String, value: Double, roundingStep: Int, fallbackUpdates: Map<String, Long>) -> Unit)? = null,
     onCancel: () -> Unit,
     onApply: (Map<String, Long>) -> Unit
 ) {
     val alias = FluentTheme.alias
+    val scope = rememberCoroutineScope()
     var modeLabel by remember { mutableStateOf(PRICING_MODES.first().first) }
     var valueText by remember { mutableStateOf("5") }
     var roundingLabel by remember { mutableStateOf(ROUNDING_OPTIONS.first().first) }
     var previewRows by remember { mutableStateOf<List<BulkPricingPreviewRow>>(emptyList()) }
+    var previewFromServer by remember { mutableStateOf(false) }
+    var isPreviewLoading by remember { mutableStateOf(false) }
     var confirmCountInput by remember { mutableStateOf("") }
 
     val modeTag = PRICING_MODES.firstOrNull { it.first == modeLabel }?.second ?: "pct_jual"
@@ -145,19 +155,32 @@ fun BulkPricingSheetContent(
                 color = alias.brandForeground1
             )
             FluentPrimaryButton(
-                text = "Hitung Pratinjau",
+                text = if (isPreviewLoading) "Menghitung Pratinjau..." else "Hitung Pratinjau",
                 leadingIcon = FluentIcons.Calculator,
+                enabled = !isPreviewLoading && !isBusy,
                 onClick = {
                     confirmCountInput = ""
-                    previewRows = selectedItems.map { item ->
-                        BulkPricingPreviewRow(
-                            id = item.id,
-                            code = item.id,
-                            name = item.name,
-                            cost = item.cost,
-                            oldPrice = item.price,
-                            newPrice = BackOfficeRepository.computeNewPrice(item.cost, item.price, modeTag, numericValue, roundingStep)
-                        )
+                    scope.launch {
+                        isPreviewLoading = true
+                        val codes = selectedItems.map { it.id }
+                        val serverRows = onPreviewServer?.invoke(codes, modeTag, numericValue, roundingStep.toInt())
+                        if (!serverRows.isNullOrEmpty()) {
+                            previewRows = serverRows
+                            previewFromServer = true
+                        } else {
+                            previewRows = selectedItems.map { item ->
+                                BulkPricingPreviewRow(
+                                    id = item.id,
+                                    code = item.id,
+                                    name = item.name,
+                                    cost = item.cost,
+                                    oldPrice = item.price,
+                                    newPrice = BackOfficeRepository.computeNewPrice(item.cost, item.price, modeTag, numericValue, roundingStep)
+                                )
+                            }
+                            previewFromServer = false
+                        }
+                        isPreviewLoading = false
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -173,7 +196,8 @@ fun BulkPricingSheetContent(
         }
 
         if (previewRows.isNotEmpty()) {
-            FluentFormSection(title = "Pratinjau Perubahan (${previewRows.size} item)") {
+            val sourceLabel = if (previewFromServer) "Server" else "Lokal"
+            FluentFormSection(title = "Pratinjau Perubahan (${previewRows.size} item • $sourceLabel)") {
                 previewRows.forEachIndexed { idx, row ->
                     if (idx > 0) HorizontalDivider(color = alias.neutralStroke2)
                     val pctText = String.format(Locale.US, "%.1f%%", row.marginPct)
@@ -233,9 +257,16 @@ fun BulkPricingSheetContent(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             FluentSecondaryButton("Tutup", onClick = onCancel, modifier = Modifier.weight(0.9f))
             FluentPrimaryButton(
-                text = "Terapkan Perubahan",
-                enabled = countMatches,
-                onClick = { onApply(previewRows.associate { it.id to it.newPrice }) },
+                text = if (isBusy) "Menerapkan..." else "Terapkan Perubahan",
+                enabled = countMatches && !isBusy,
+                onClick = {
+                    val map = previewRows.associate { it.id to it.newPrice }
+                    if (onApplyServer != null) {
+                        onApplyServer(selectedItems.map { it.id }, modeTag, numericValue, roundingStep.toInt(), map)
+                    } else {
+                        onApply(map)
+                    }
+                },
                 modifier = Modifier.weight(1.3f)
             )
         }
@@ -249,14 +280,40 @@ fun BulkAttributesSheetContent(
     onCancel: () -> Unit,
     onApply: (BulkAttributePatch) -> Unit
 ) {
+    val lookups = remember { com.example.data.api.MasterLookupStore.current }
+    val divisionOptions = remember(lookups) {
+        lookups.divisions.allNames().ifEmpty { listOf("Sembako", "Minuman", "Snack", "Operasional") }
+    }
+    val groupOptions = remember(lookups) {
+        lookups.groups.allNames().ifEmpty {
+            listOf("Beras & Biji", "Minyak & Bumbu", "Kopi & Susu", "Teh & Herbal", "Keripik & Biskuit", "Kemasan", "Umum")
+        }
+    }
+    val unitOptions = remember(lookups) {
+        lookups.units.allNames().ifEmpty { listOf("PCS", "BOX", "PACK", "KG", "LTR", "BTL", "SCT", "LSN") }
+    }
+    val rackOptions = remember(lookups) { lookups.racks.allNames() }
+
     var chkCategory by remember { mutableStateOf(false) }
-    var category by remember { mutableStateOf("Sembako") }
+    var category by remember(divisionOptions) { mutableStateOf(divisionOptions.first()) }
     var chkGroup by remember { mutableStateOf(false) }
-    var groupName by remember { mutableStateOf("Umum") }
+    var groupName by remember(groupOptions) { mutableStateOf(groupOptions.first()) }
     var chkRack by remember { mutableStateOf(false) }
-    var rack by remember { mutableStateOf("R-A1") }
+    var rack by remember(rackOptions) { mutableStateOf(rackOptions.firstOrNull() ?: "R-A1") }
     var chkSupplier by remember { mutableStateOf(false) }
     var supplier by remember { mutableStateOf(supplierOptions.firstOrNull().orEmpty().ifBlank { "PT Sumber Pangan Jaya" }) }
+    var chkUnit by remember { mutableStateOf(false) }
+    var unit by remember(unitOptions) { mutableStateOf(unitOptions.first()) }
+    var chkType by remember { mutableStateOf(false) }
+    var itemType by remember { mutableStateOf("Barang") }
+    var chkConsignment by remember { mutableStateOf(false) }
+    var consignmentLabel by remember { mutableStateOf("Ya") }
+    var chkCekFisik by remember { mutableStateOf(false) }
+    var cekFisikLabel by remember { mutableStateOf("Ya") }
+    var chkStPoin by remember { mutableStateOf(false) }
+    var stPoinLabel by remember { mutableStateOf("Ya") }
+    var chkDptVoucher by remember { mutableStateOf(false) }
+    var dptVoucherLabel by remember { mutableStateOf("Ya") }
     var chkStatus by remember { mutableStateOf(false) }
     var statusLabel by remember { mutableStateOf("Aktif") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -275,20 +332,45 @@ fun BulkAttributesSheetContent(
             FluentInfoBar(errorMessage.orEmpty(), InfoBarSeverity.ERROR, onDismiss = { errorMessage = null })
         }
 
-        FluentFormSection {
+        FluentFormSection(title = "Kategori, Lokasi & Satuan") {
             FluentCheckboxGatedRow("Divisi", chkCategory, { chkCategory = it }) { enabled ->
-                FluentDropdownChip(category, listOf("Sembako", "Minuman", "Snack", "Operasional"), { category = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                FluentDropdownChip(category, divisionOptions, { category = it }, Modifier.fillMaxWidth(), enabled = enabled)
             }
             FluentCheckboxGatedRow("Kelompok", chkGroup, { chkGroup = it }) { enabled ->
-                FluentDropdownChip(groupName, listOf("Beras & Biji", "Minyak & Bumbu", "Kopi & Susu", "Teh & Herbal", "Keripik & Biskuit", "Kemasan", "Umum"), { groupName = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                FluentDropdownChip(groupName, groupOptions, { groupName = it }, Modifier.fillMaxWidth(), enabled = enabled)
             }
-            FluentCheckboxGatedRow("Rak", chkRack, { chkRack = it }) { _ ->
-                FluentTextBox(value = rack, onValueChange = { if (chkRack) rack = it }, placeholder = "R-A1")
+            FluentCheckboxGatedRow("Rak", chkRack, { chkRack = it }) { enabled ->
+                if (rackOptions.isNotEmpty()) {
+                    FluentDropdownChip(rack, rackOptions, { rack = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                } else {
+                    FluentTextBox(value = rack, onValueChange = { if (chkRack) rack = it }, placeholder = "R-A1")
+                }
             }
             FluentCheckboxGatedRow("Pemasok", chkSupplier, { chkSupplier = it }) { enabled ->
                 FluentDropdownChip(supplier, supplierOptions.ifEmpty { listOf("PT Sumber Pangan Jaya") }, { supplier = it }, Modifier.fillMaxWidth(), enabled = enabled)
             }
-            FluentCheckboxGatedRow("Status", chkStatus, { chkStatus = it }) { enabled ->
+            FluentCheckboxGatedRow("Satuan", chkUnit, { chkUnit = it }) { enabled ->
+                FluentDropdownChip(unit, unitOptions, { unit = it }, Modifier.fillMaxWidth(), enabled = enabled)
+            }
+            FluentCheckboxGatedRow("Jenis Barang", chkType, { chkType = it }) { enabled ->
+                FluentDropdownChip(itemType, listOf("Barang", "BHP", "Barang Gabungan", "Jasa"), { itemType = it }, Modifier.fillMaxWidth(), enabled = enabled)
+            }
+        }
+
+        FluentFormSection(title = "Flag Operasional & Status") {
+            FluentCheckboxGatedRow("Konsinyasi", chkConsignment, { chkConsignment = it }) { enabled ->
+                FluentDropdownChip(consignmentLabel, listOf("Ya", "Tidak"), { consignmentLabel = it }, Modifier.fillMaxWidth(), enabled = enabled)
+            }
+            FluentCheckboxGatedRow("Cek Fisik (SO)", chkCekFisik, { chkCekFisik = it }) { enabled ->
+                FluentDropdownChip(cekFisikLabel, listOf("Ya", "Tidak"), { cekFisikLabel = it }, Modifier.fillMaxWidth(), enabled = enabled)
+            }
+            FluentCheckboxGatedRow("Dapat Poin", chkStPoin, { chkStPoin = it }) { enabled ->
+                FluentDropdownChip(stPoinLabel, listOf("Ya", "Tidak"), { stPoinLabel = it }, Modifier.fillMaxWidth(), enabled = enabled)
+            }
+            FluentCheckboxGatedRow("Dapat Voucher", chkDptVoucher, { chkDptVoucher = it }) { enabled ->
+                FluentDropdownChip(dptVoucherLabel, listOf("Ya", "Tidak"), { dptVoucherLabel = it }, Modifier.fillMaxWidth(), enabled = enabled)
+            }
+            FluentCheckboxGatedRow("Status Aktif", chkStatus, { chkStatus = it }) { enabled ->
                 FluentDropdownChip(statusLabel, listOf("Aktif", "Nonaktif"), { statusLabel = it }, Modifier.fillMaxWidth(), enabled = enabled)
             }
         }
@@ -299,7 +381,9 @@ fun BulkAttributesSheetContent(
                 text = "Terapkan",
                 leadingIcon = FluentIcons.Save,
                 onClick = {
-                    if (!chkCategory && !chkGroup && !chkRack && !chkSupplier && !chkStatus) {
+                    val anySelected = chkCategory || chkGroup || chkRack || chkSupplier ||
+                        chkUnit || chkType || chkConsignment || chkCekFisik || chkStPoin || chkDptVoucher || chkStatus
+                    if (!anySelected) {
                         errorMessage = "Pilih minimal satu atribut yang ingin diperbarui."
                     } else {
                         onApply(
@@ -308,6 +392,12 @@ fun BulkAttributesSheetContent(
                                 groupName = if (chkGroup) groupName else null,
                                 rack = if (chkRack) rack.trim().ifBlank { "-" } else null,
                                 supplier = if (chkSupplier) supplier else null,
+                                unit = if (chkUnit) unit else null,
+                                itemType = if (chkType) itemType else null,
+                                isConsignment = if (chkConsignment) consignmentLabel == "Ya" else null,
+                                cekFisik = if (chkCekFisik) cekFisikLabel == "Ya" else null,
+                                stPoin = if (chkStPoin) stPoinLabel == "Ya" else null,
+                                dptVoucher = if (chkDptVoucher) dptVoucherLabel == "Ya" else null,
                                 isActive = if (chkStatus) statusLabel == "Aktif" else null
                             )
                         )
@@ -332,13 +422,15 @@ fun CustomerBulkOptionsSheetContent(
     var poinStatus by remember { mutableStateOf("Aktif") }
     var chkDiskon by remember { mutableStateOf(false) }
     var diskonStatus by remember { mutableStateOf("Aktif") }
+    var chkStatus by remember { mutableStateOf(false) }
+    var activeStatus by remember { mutableStateOf("Aktif") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Column {
             Text("Ubah Opsi Member Massal", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Berlaku untuk $customerCount pelanggan terdaftar. Centang hanya opsi yang ingin diubah.",
+                "Berlaku untuk $customerCount pelanggan terpilih. Centang hanya opsi yang ingin diubah.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -357,6 +449,9 @@ fun CustomerBulkOptionsSheetContent(
             FluentCheckboxGatedRow("Aktif Diskon", chkDiskon, { chkDiskon = it }) { enabled ->
                 FluentDropdownChip(diskonStatus, listOf("Aktif", "Nonaktif"), { diskonStatus = it }, Modifier.fillMaxWidth(), enabled = enabled)
             }
+            FluentCheckboxGatedRow("Status", chkStatus, { chkStatus = it }) { enabled ->
+                FluentDropdownChip(activeStatus, listOf("Aktif", "Nonaktif"), { activeStatus = it }, Modifier.fillMaxWidth(), enabled = enabled)
+            }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -365,14 +460,170 @@ fun CustomerBulkOptionsSheetContent(
                 text = "Terapkan",
                 leadingIcon = FluentIcons.Save,
                 onClick = {
-                    if (!chkLevel && !chkPoin && !chkDiskon) {
+                    if (!chkLevel && !chkPoin && !chkDiskon && !chkStatus) {
                         errorMessage = "Pilih minimal satu opsi member untuk diubah."
                     } else {
                         onApply(
                             CustomerBulkPatch(
                                 tier = if (chkLevel) level else null,
                                 pointsEnabled = if (chkPoin) poinStatus == "Aktif" else null,
-                                discountEnabled = if (chkDiskon) diskonStatus == "Aktif" else null
+                                discountEnabled = if (chkDiskon) diskonStatus == "Aktif" else null,
+                                isActive = if (chkStatus) activeStatus == "Aktif" else null
+                            )
+                        )
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        FluentSecondaryButton("Batal", onClick = onCancel, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+fun SupplierBulkOptionsSheetContent(
+    supplierCount: Int,
+    onCancel: () -> Unit,
+    onApply: (SupplierBulkPatch) -> Unit
+) {
+    var chkTerms by remember { mutableStateOf(false) }
+    var terms by remember { mutableStateOf("Tempo 14 Hari") }
+    var chkCity by remember { mutableStateOf(false) }
+    var city by remember { mutableStateOf("Semarang") }
+    var chkStatus by remember { mutableStateOf(false) }
+    var statusLabel by remember { mutableStateOf("Aktif") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column {
+            Text("Ubah Atribut Pemasok Massal", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Berlaku untuk $supplierCount pemasok terpilih. Centang hanya atribut yang ingin diubah.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (errorMessage != null) {
+            FluentInfoBar(errorMessage.orEmpty(), InfoBarSeverity.ERROR, onDismiss = { errorMessage = null })
+        }
+
+        FluentFormSection {
+            FluentCheckboxGatedRow("Termin Bayar", chkTerms, { chkTerms = it }) { enabled ->
+                FluentDropdownChip(terms, listOf("Cash", "Tempo 7 Hari", "Tempo 14 Hari", "Tempo 30 Hari"), { terms = it }, Modifier.fillMaxWidth(), enabled = enabled)
+            }
+            FluentCheckboxGatedRow("Kota", chkCity, { chkCity = it }) { _ ->
+                FluentTextBox(value = city, onValueChange = { if (chkCity) city = it }, placeholder = "Semarang")
+            }
+            FluentCheckboxGatedRow("Status", chkStatus, { chkStatus = it }) { enabled ->
+                FluentDropdownChip(statusLabel, listOf("Aktif", "Nonaktif"), { statusLabel = it }, Modifier.fillMaxWidth(), enabled = enabled)
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            FluentSecondaryButton("Batal", onClick = onCancel, modifier = Modifier.weight(1f))
+            FluentPrimaryButton(
+                text = "Terapkan",
+                leadingIcon = FluentIcons.Save,
+                onClick = {
+                    if (!chkTerms && !chkCity && !chkStatus) {
+                        errorMessage = "Pilih minimal satu atribut pemasok untuk diubah."
+                    } else {
+                        onApply(
+                            SupplierBulkPatch(
+                                terms = if (chkTerms) terms else null,
+                                city = if (chkCity) city.trim().ifBlank { "Semarang" } else null,
+                                isActive = if (chkStatus) statusLabel == "Aktif" else null
+                            )
+                        )
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+fun EmployeeBulkOptionsSheetContent(
+    employeeCount: Int,
+    onCancel: () -> Unit,
+    onApply: (EmployeeBulkPatch) -> Unit
+) {
+    var chkRole by remember { mutableStateOf(false) }
+    var role by remember { mutableStateOf("Kasir") }
+    var chkShift by remember { mutableStateOf(false) }
+    var shift by remember { mutableStateOf("Shift Pagi") }
+    var chkCommission by remember { mutableStateOf(false) }
+    var commissionStatus by remember { mutableStateOf("Aktif") }
+    var commissionBasis by remember { mutableStateOf("Per Faktur Jual") }
+    var commissionPctText by remember { mutableStateOf("2.0") }
+    var chkStatus by remember { mutableStateOf(false) }
+    var statusLabel by remember { mutableStateOf("Aktif") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column {
+            Text("Ubah Atribut Karyawan Massal", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Berlaku untuk $employeeCount karyawan terpilih. Centang hanya atribut yang ingin diubah.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (errorMessage != null) {
+            FluentInfoBar(errorMessage.orEmpty(), InfoBarSeverity.ERROR, onDismiss = { errorMessage = null })
+        }
+
+        FluentFormSection {
+            FluentCheckboxGatedRow("Jabatan", chkRole, { chkRole = it }) { enabled ->
+                FluentDropdownChip(role, listOf("Kasir", "Gudang", "Manager Toko", "Super Admin"), { role = it }, Modifier.fillMaxWidth(), enabled = enabled)
+            }
+            FluentCheckboxGatedRow("Shift", chkShift, { chkShift = it }) { enabled ->
+                FluentDropdownChip(shift, listOf("Shift Pagi", "Shift Sore", "Full Time"), { shift = it }, Modifier.fillMaxWidth(), enabled = enabled)
+            }
+            FluentCheckboxGatedRow("Skema Komisi", chkCommission, { chkCommission = it }) { enabled ->
+                FluentDropdownChip(commissionStatus, listOf("Aktif", "Nonaktif"), { commissionStatus = it }, Modifier.fillMaxWidth(), enabled = enabled)
+            }
+            if (chkCommission && commissionStatus == "Aktif") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.weight(1.3f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FluentFieldLabel("Dasar Komisi")
+                        FluentDropdownChip(commissionBasis, listOf("Per Faktur Jual", "Per Item Barang"), { commissionBasis = it }, Modifier.fillMaxWidth())
+                    }
+                    Column(modifier = Modifier.weight(0.8f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FluentFieldLabel("Komisi (%)")
+                        FluentTextBox(
+                            value = commissionPctText,
+                            onValueChange = { raw -> if (raw.all { it.isDigit() || it == '.' }) commissionPctText = raw },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                        )
+                    }
+                }
+            }
+            FluentCheckboxGatedRow("Status", chkStatus, { chkStatus = it }) { enabled ->
+                FluentDropdownChip(statusLabel, listOf("Aktif", "Nonaktif"), { statusLabel = it }, Modifier.fillMaxWidth(), enabled = enabled)
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            FluentSecondaryButton("Batal", onClick = onCancel, modifier = Modifier.weight(1f))
+            FluentPrimaryButton(
+                text = "Terapkan",
+                leadingIcon = FluentIcons.Save,
+                onClick = {
+                    if (!chkRole && !chkShift && !chkCommission && !chkStatus) {
+                        errorMessage = "Pilih minimal satu atribut karyawan untuk diubah."
+                    } else {
+                        val commEnabled = commissionStatus == "Aktif"
+                        val pct = (commissionPctText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, 100.0)
+                        onApply(
+                            EmployeeBulkPatch(
+                                role = if (chkRole) role else null,
+                                shift = if (chkShift) shift else null,
+                                commissionEnabled = if (chkCommission) commEnabled else null,
+                                commissionBasis = if (chkCommission && commEnabled) commissionBasis else null,
+                                commissionPct = if (chkCommission && commEnabled) pct else null,
+                                isActive = if (chkStatus) statusLabel == "Aktif" else null
                             )
                         )
                     }
@@ -388,13 +639,17 @@ fun BulkBarcodeSheetContent(
     selectedItems: List<MasterItemEntity>,
     labelSize: String,
     printerDpi: String,
-    onPreviewPdf: (Int) -> Unit,
-    onPrintDirect: (Int) -> Unit,
+    template: String = "barcode_label",
+    storeName: String = "",
+    isBusy: Boolean = false,
+    onPreviewPdf: (com.example.data.api.BarcodePdfRequest, Int) -> Unit,
+    onPrintDirect: (com.example.data.api.BarcodePdfRequest, Int) -> Unit,
     onClose: () -> Unit
 ) {
+    val isPriceTag = template.equals("pricetag", ignoreCase = true)
     val barColor = MaterialTheme.colorScheme.onSurface
     var showPlu by remember { mutableStateOf(true) }
-    var showRack by remember { mutableStateOf(false) }
+    var showRack by remember { mutableStateOf(isPriceTag) }
     var showWholesale by remember { mutableStateOf(false) }
     var perItemMode by remember { mutableStateOf(false) }
     var uniformCopies by remember { mutableIntStateOf(1) }
@@ -410,9 +665,36 @@ fun BulkBarcodeSheetContent(
     }
     val previewItem = selectedItems.firstOrNull()
 
+    fun buildRequest(): com.example.data.api.BarcodePdfRequest {
+        val pdfItems = selectedItems.map { item ->
+            com.example.data.api.BarcodePdfItem(
+                kodeBarang = item.id,
+                copies = if (perItemMode) (itemCopies[item.id] ?: 1) else uniformCopies
+            )
+        }
+        return com.example.data.api.BarcodePdfRequest(
+            items = pdfItems,
+            template = if (isPriceTag) "pricetag" else "barcode_label",
+            labelWidthMm = if (isPriceTag) 60f else 50f,
+            labelHeightMm = if (isPriceTag) 38f else 30f,
+            columns = if (isPriceTag) 3 else 2,
+            storeName = storeName.ifBlank { null },
+            showStoreName = isPriceTag,
+            showName = true,
+            showPrice = true,
+            showUnit = true,
+            showPlu = showPlu,
+            showRackCode = showRack,
+            showWholesalePrice = showWholesale
+        )
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Column {
-            Text("Cetak Barcode Massal", style = MaterialTheme.typography.titleMedium)
+            Text(
+                if (isPriceTag) "Cetak Price Tag Rak Massal" else "Cetak Barcode Label Massal",
+                style = MaterialTheme.typography.titleMedium
+            )
             Text(
                 "${selectedItems.size} barang • ${labelSize.substringBefore(" (")} • $printerDpi",
                 style = MaterialTheme.typography.labelSmall,
@@ -420,7 +702,7 @@ fun BulkBarcodeSheetContent(
             )
         }
 
-        // Visual Barcode Preview Card
+        // Visual Preview Card
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(10.dp),
@@ -432,10 +714,26 @@ fun BulkBarcodeSheetContent(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                if (isPriceTag && storeName.isNotBlank()) {
+                    Text(
+                        storeName.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = FluentTheme.alias.brandForeground1
+                    )
+                }
                 if (previewItem != null) {
                     Text(previewItem.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (isPriceTag) {
+                        Text(
+                            FormatUtils.formatRupiah(previewItem.price),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = FluentTheme.alias.neutralForeground1
+                        )
+                    }
                 }
-                Canvas(modifier = Modifier.width(190.dp).height(42.dp)) {
+                Canvas(modifier = Modifier.width(190.dp).height(if (isPriceTag) 28.dp else 42.dp)) {
                     val pattern = listOf(3, 2, 1, 2, 4, 1, 2, 1, 3, 2, 1, 3, 1, 2, 4, 2, 1, 2, 3, 1, 2, 2, 3, 1)
                     val totalUnits = pattern.sum().toFloat()
                     var x = 0f
@@ -448,6 +746,7 @@ fun BulkBarcodeSheetContent(
                 val metaParts = buildList {
                     if (showPlu) add(previewItem?.sku ?: "899276113")
                     if (showRack) add("Rak ${previewItem?.rack ?: "R-A1"}")
+                    if (!isPriceTag && previewItem != null) add(FormatUtils.formatRupiah(previewItem.price))
                     if (showWholesale) add("Grosir ${FormatUtils.formatRupiah((previewItem?.price ?: 0L) * 95 / 100)}")
                 }
                 if (metaParts.isNotEmpty()) {
@@ -503,14 +802,26 @@ fun BulkBarcodeSheetContent(
         }
 
         Text(
-            text = "Total: $totalLabels label siap cetak",
+            text = if (isBusy) "Membuat PDF dari server..." else "Total: $totalLabels label siap cetak",
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
             color = FluentTheme.alias.brandForeground1
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            FluentSecondaryButton("Pratinjau PDF", leadingIcon = FluentIcons.DocumentPdf, onClick = { onPreviewPdf(totalLabels) }, modifier = Modifier.weight(1f))
-            FluentPrimaryButton("Cetak Langsung", leadingIcon = FluentIcons.Print, onClick = { onPrintDirect(totalLabels) }, modifier = Modifier.weight(1f))
+            FluentSecondaryButton(
+                "Pratinjau / Bagikan",
+                leadingIcon = FluentIcons.DocumentPdf,
+                enabled = !isBusy,
+                onClick = { onPreviewPdf(buildRequest(), totalLabels) },
+                modifier = Modifier.weight(1f)
+            )
+            FluentPrimaryButton(
+                "Cetak PDF",
+                leadingIcon = FluentIcons.Print,
+                enabled = !isBusy,
+                onClick = { onPrintDirect(buildRequest(), totalLabels) },
+                modifier = Modifier.weight(1f)
+            )
         }
         FluentSecondaryButton("Tutup", onClick = onClose, modifier = Modifier.fillMaxWidth())
     }
@@ -532,156 +843,6 @@ private fun CompactCheckToggle(
     ) {
         FluentCheckBox(checked = checked, onCheckedChange = onChange, contentDesc = label)
         Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-    }
-}
-
-@Composable
-fun SaleDetailSheetContent(
-    sale: SaleEntity,
-    onPrint: () -> Unit,
-    onClose: () -> Unit
-) {
-    val colors = FluentTheme.colors
-    val (badgeText, badgeBg) = when (sale.status) {
-        "Lunas" -> colors.emeraldText to colors.emeraldBg
-        "Pending" -> colors.amberText to colors.amberBg
-        else -> colors.roseText to colors.roseBg
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Rincian Struk — ${sale.id}", style = MaterialTheme.typography.titleMedium)
-                Text("${sale.customer} • Tgl: ${FilterDateUtils.formatShortDate(sale.dateIso)} • ${sale.method}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            StatusBadge(text = sale.status, textColor = badgeText, backgroundColor = badgeBg)
-        }
-        if (sale.notes.isNotBlank()) {
-            FluentInfoBar("Ket: ${sale.notes}", InfoBarSeverity.INFO)
-        }
-        FluentFormSection(title = "Daftar Barang") {
-            sale.itemsList.forEachIndexed { idx, line ->
-                if (idx > 0) HorizontalDivider(color = colors.dividerColor)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(line, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    Text("OK", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = colors.emeraldText)
-                }
-            }
-        }
-        SummaryLine("Diskon", "- ${FormatUtils.formatRupiah(sale.discount)}", MaterialTheme.colorScheme.onSurfaceVariant)
-        SummaryLine("Pajak (PPN)", "+ ${FormatUtils.formatRupiah(sale.tax)}", MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Total Rincian", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text(FormatUtils.formatRupiah(sale.total), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.accentBlue)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            FluentSecondaryButton("Cetak Struk", leadingIcon = FluentIcons.Print, onClick = onPrint, modifier = Modifier.weight(1f))
-            FluentPrimaryButton("Tutup", onClick = onClose, modifier = Modifier.weight(1f))
-        }
-    }
-}
-
-@Composable
-private fun SummaryLine(label: String, value: String, color: Color) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = color)
-        Text(value, style = MaterialTheme.typography.bodySmall, color = color)
-    }
-}
-
-@Composable
-fun NewPoSheetContent(
-    supplierOptions: List<String>,
-    onCancel: () -> Unit,
-    onCreate: (String, String, String, String, Long) -> Unit
-) {
-    var supplier by remember { mutableStateOf(supplierOptions.firstOrNull().orEmpty().ifBlank { "PT Sumber Pangan Jaya" }) }
-    var paymentMethod by remember { mutableStateOf("Tempo 14 Hari") }
-    var eta by remember { mutableStateOf("25 Des 2026") }
-    var notes by remember { mutableStateOf("") }
-    var totalText by remember { mutableStateOf("") }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Buat Pesanan Pembelian (PO)", style = MaterialTheme.typography.titleMedium)
-        if (errorMessage != null) {
-            FluentInfoBar(errorMessage.orEmpty(), InfoBarSeverity.ERROR, onDismiss = { errorMessage = null })
-        }
-        FluentFormSection {
-            FluentFieldLabel("Pemasok", required = true)
-            FluentDropdownChip(supplier, supplierOptions.ifEmpty { listOf("PT Sumber Pangan Jaya") }, { supplier = it }, Modifier.fillMaxWidth())
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FluentFieldLabel("Cara Bayar")
-                    FluentDropdownChip(paymentMethod, listOf("Cash", "Tempo 7 Hari", "Tempo 14 Hari", "Tempo 30 Hari"), { paymentMethod = it }, Modifier.fillMaxWidth())
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FluentFieldLabel("Estimasi ETA")
-                    FluentTextBox(value = eta, onValueChange = { eta = it }, placeholder = "25 Des 2026", leadingIcon = FluentIcons.Calendar)
-                }
-            }
-            FluentFieldLabel("Estimasi Total (Rp)", required = true)
-            FluentTextBox(
-                value = totalText,
-                onValueChange = { if (it.all(Char::isDigit)) totalText = it },
-                placeholder = "Contoh: 5000000",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-            )
-            FluentFieldLabel("Keterangan")
-            FluentTextBox(value = notes, onValueChange = { notes = it }, placeholder = "Catatan pengiriman / promo...")
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            FluentSecondaryButton("Batal", onClick = onCancel, modifier = Modifier.weight(1f))
-            FluentPrimaryButton(
-                text = "Simpan PO",
-                leadingIcon = FluentIcons.Save,
-                onClick = {
-                    val total = totalText.toLongOrNull() ?: 0L
-                    if (total <= 0L) errorMessage = "Estimasi total PO harus lebih dari Rp 0."
-                    else onCreate(supplier, paymentMethod, eta, notes, total)
-                },
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-}
-
-@Composable
-fun PoDetailSheetContent(
-    po: PurchaseOrderEntity,
-    onReceive: () -> Unit,
-    onClose: () -> Unit
-) {
-    val colors = FluentTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Column {
-            Text("Rincian PO — ${po.poNumber}", style = MaterialTheme.typography.titleMedium)
-            Text("Pemasok: ${po.supplier} • Tgl: ${FilterDateUtils.formatShortDate(po.dateIso)} • ${po.paymentMethod}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("ETA: ${po.eta}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (po.notes.isNotBlank()) {
-            FluentInfoBar("Ket: ${po.notes}", InfoBarSeverity.INFO)
-        }
-        FluentFormSection {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Total Nilai PO", style = MaterialTheme.typography.titleSmall)
-                Text(FormatUtils.formatRupiah(po.total), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.accentBlue)
-            }
-        }
-        if (po.status != "Diterima") {
-            FluentPrimaryButton(
-                text = "Terima Barang Sekarang",
-                leadingIcon = FluentIcons.CheckmarkCircleFilled,
-                containerColor = FluentEmerald,
-                onClick = onReceive,
-                modifier = Modifier.fillMaxWidth()
-            )
-        } else {
-            FluentPrimaryButton(text = "Sudah Diterima", onClick = onClose, modifier = Modifier.fillMaxWidth())
-        }
     }
 }
 

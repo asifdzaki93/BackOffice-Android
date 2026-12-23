@@ -1,6 +1,12 @@
 package com.example.ui.components
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,26 +15,39 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -37,6 +56,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.FluentTheme
@@ -206,7 +226,7 @@ fun FluentCodeFieldWithAuto(
             Surface(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .size(48.dp)
+                    .size(FluentTheme.controls.button.height)
                     .clip(RoundedCornerShape(GlobalTokens.CornerRadius.Large))
                     .clickable(role = Role.Button, onClick = onGenerateAuto)
                     .semantics { contentDescription = "Buat kode otomatis" },
@@ -309,9 +329,9 @@ fun FluentCheckboxGatedRow(
 }
 
 /**
- * Kartu KPI bergaya dashboard Beranda (permukaan kartu netral, ikon berwarna lembut,
+ * Kartu KPI ringkas bergaya dashboard Beranda (permukaan kartu netral, ikon berwarna lembut,
  * nilai utama tegas) untuk strip horizontal di Katalog & Master.
- * Saat dipakai sebagai filter cepat aktif, hanya menampilkan garis aksen tipis
+ * Saat dipakai sebagai filter cepat aktif, hanya menampilkan garis aksen tipis 2.5.dp
  * dan indikator kecil — tidak berubah menjadi tombol biru penuh.
  */
 @Composable
@@ -329,7 +349,7 @@ fun FluentKpiQuickCard(
 ) {
     val alias = FluentTheme.alias
     val borderColor = if (isActive && alias.isHighContrast) alias.brandForeground1 else FluentTheme.controls.card.border
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
 
     Surface(
         modifier = modifier
@@ -358,7 +378,7 @@ fun FluentKpiQuickCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 13.dp, vertical = 12.dp)
+                    .padding(horizontal = 10.dp, vertical = 9.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -367,51 +387,52 @@ fun FluentKpiQuickCard(
                 ) {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = alias.neutralForeground2,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 6.dp)
+                        modifier = Modifier.weight(1f).padding(end = 4.dp)
                     )
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(7.dp))
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(6.dp))
                             .background(iconBg),
                         contentAlignment = Alignment.Center
                     ) {
                         FluentIcon(
                             resId = iconRes,
                             tint = iconTint,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(5.dp))
                 Text(
                     text = value,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = alias.neutralForeground1,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (isActive) {
                         Box(
                             modifier = Modifier
-                                .size(6.dp)
+                                .size(5.dp)
                                 .clip(CircleShape)
                                 .background(alias.brandBackground1)
                         )
                         Text(
                             text = "Filter aktif",
                             style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = alias.brandForeground1,
                             maxLines = 1,
@@ -421,7 +442,7 @@ fun FluentKpiQuickCard(
                         if (subtitleDotColor != null) {
                             Box(
                                 modifier = Modifier
-                                    .size(6.dp)
+                                    .size(5.dp)
                                     .clip(CircleShape)
                                     .background(subtitleDotColor)
                             )
@@ -429,6 +450,7 @@ fun FluentKpiQuickCard(
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.5.sp,
                             color = alias.neutralForeground2,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -441,7 +463,7 @@ fun FluentKpiQuickCard(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(3.dp)
+                        .height(2.5.dp)
                         .background(alias.brandBackground1)
                 )
             }
@@ -450,69 +472,527 @@ fun FluentKpiQuickCard(
 }
 
 /**
- * Kontrol segmented pill kompak untuk drawer filter bawah.
- * Tetap mempertahankan target sentuh aman 48.dp secara eksternal dengan visual ramping.
+ * Avatar/ikon pemicu multi-pilih kontekstual di sisi kiri kartu Master.
+ * Menjaga ikon asli tetap utuh; saat terpilih, menampilkan bulatan centang kecil (18.dp)
+ * di sebelah kiri ikon dengan animasi halus dan area sentuh minimal 48.dp.
  */
 @Composable
-fun FluentCompactSegmentedRow(
+fun FluentSelectableAvatar(
+    @DrawableRes iconRes: Int,
+    iconTint: Color,
+    iconBg: Color,
+    isSelected: Boolean,
+    isSelectionMode: Boolean = false,
+    contentDesc: String,
+    onToggleSelect: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val alias = FluentTheme.alias
+    Row(
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onToggleSelect)
+            .semantics {
+                role = Role.Checkbox
+                selected = isSelected
+                contentDescription = contentDesc
+                stateDescription = if (isSelected) "Dipilih" else "Tidak dipilih"
+            }
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        AnimatedVisibility(
+            visible = isSelected,
+            enter = fadeIn(animationSpec = tween(160)) + expandHorizontally(animationSpec = tween(180)),
+            exit = fadeOut(animationSpec = tween(140)) + shrinkHorizontally(animationSpec = tween(160))
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(alias.brandBackground1),
+                    contentAlignment = Alignment.Center
+                ) {
+                    FluentIcon(
+                        resId = FluentIcons.Checkmark,
+                        tint = alias.brandForegroundOnBrand,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(iconBg),
+            contentAlignment = Alignment.Center
+        ) {
+            FluentIcon(
+                resId = iconRes,
+                tint = iconTint,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Bilah header kontekstual saat mode multi-pilih aktif di tab Master.
+ */
+@Composable
+fun FluentSelectionHeaderBar(
+    selectedCount: Int,
+    allVisibleSelected: Boolean,
+    onToggleSelectAll: () -> Unit,
+    onClearSelection: () -> Unit,
+    onViewSelected: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val alias = FluentTheme.alias
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = if (alias.isHighContrast) alias.neutralBackground1 else alias.brandBackground2.copy(alpha = 0.72f),
+        border = BorderStroke(
+            width = if (alias.isHighContrast) GlobalTokens.StrokeWidth.Thick else GlobalTokens.StrokeWidth.Thin,
+            color = alias.brandForeground1.copy(alpha = if (alias.isHighContrast) 1f else 0.35f)
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 22.dp, minHeight = 22.dp)
+                        .clip(CircleShape)
+                        .background(alias.brandBackground1)
+                        .padding(horizontal = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = selectedCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = alias.brandForegroundOnBrand,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    text = "dipilih",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = alias.neutralForeground1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onViewSelected != null) {
+                    TextButton(
+                        onClick = onViewSelected,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.testTag("selection_view_selected_button")
+                    ) {
+                        FluentIcon(
+                            resId = FluentIcons.Eye,
+                            tint = alias.brandForeground1,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Lihat",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = alias.brandForeground1,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onToggleSelectAll,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = if (allVisibleSelected) "Batal Semua" else "Pilih Semua",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = alias.brandForeground1,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                IconButton(onClick = onClearSelection) {
+                    FluentIcon(
+                        resId = FluentIcons.Dismiss,
+                        contentDescription = "Keluar mode pilih",
+                        tint = alias.neutralForeground1,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Hasil partisi daftar multi-pilih agar kartu terpilih berkumpul di atas
+ * tanpa mengubah urutan sortir asli di dalam masing-masing kelompok.
+ */
+data class SelectedPartition<T>(
+    val selected: List<T>,
+    val unselected: List<T>
+)
+
+fun <T> List<T>.partitionSelectedFirst(
+    selectedIds: Set<String>,
+    idSelector: (T) -> String
+): SelectedPartition<T> {
+    if (selectedIds.isEmpty()) return SelectedPartition(emptyList(), this)
+    val (sel, unsel) = partition { idSelector(it) in selectedIds }
+    return SelectedPartition(sel, unsel)
+}
+
+@Composable
+fun fluentSelectableCardBorder(isSelected: Boolean): Color {
+    val alias = FluentTheme.alias
+    return if (isSelected) {
+        if (alias.isHighContrast) alias.brandForeground1 else alias.brandBackground1.copy(alpha = 0.85f)
+    } else {
+        FluentTheme.controls.card.border
+    }
+}
+
+@Composable
+fun fluentSelectableCardBackground(isSelected: Boolean): Color {
+    return FluentTheme.controls.card.background
+}
+
+/**
+ * Pembatas bagian ringkas bergaya Fluent 2 untuk memisahkan kelompok kartu "Terpilih"
+ * di bagian atas daftar dari kartu "Lainnya" di bawahnya.
+ */
+@Composable
+fun FluentSelectionGroupHeader(
+    title: String,
+    count: Int,
+    isSelectedGroup: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val alias = FluentTheme.alias
+    val colors = FluentTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = if (isSelectedGroup) 2.dp else 4.dp, bottom = 0.dp)
+            .testTag(if (isSelectedGroup) "selection_group_selected" else "selection_group_others"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (isSelectedGroup) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(alias.brandBackground1)
+            )
+        }
+        Text(
+            text = "$title ($count)",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (isSelectedGroup) alias.brandForeground1 else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            thickness = 0.75.dp,
+            color = if (isSelectedGroup) alias.brandForeground1.copy(alpha = 0.25f) else colors.dividerColor
+        )
+    }
+}
+
+/**
+ * Header pencarian, tombol filter, dan bilah mode pilih kontekstual yang didesain khusus
+ * untuk `stickyHeader` di dalam `LazyColumn` full-bleed (Master, Penjualan, Pembelian).
+ * Menggunakan latar permukaan padat Fluent 2 + garis pemisah tipis di bawah agar kartu
+ * yang di-scroll di belakangnya tidak tembus pandang.
+ */
+@Composable
+fun FluentStickySearchHeader(
+    searchValue: String,
+    onSearchChange: (String) -> Unit,
+    searchPlaceholder: String,
+    activeFilterCount: Int,
+    onOpenFilterDrawer: () -> Unit,
+    isSelectionMode: Boolean,
+    selectedCount: Int,
+    allVisibleSelected: Boolean,
+    onToggleSelectAll: () -> Unit,
+    onClearSelection: () -> Unit,
+    onViewSelected: (() -> Unit)? = null,
+    countSubtitle: String? = null,
+    onScanBarcode: (() -> Unit)? = null,
+    scanButtonTestTag: String? = null,
+    searchTestTag: String? = null,
+    filterButtonTestTag: String? = null,
+    selectionHeaderTestTag: String? = null,
+    horizontalPadding: Dp = 14.dp,
+    modifier: Modifier = Modifier
+) {
+    val colors = FluentTheme.colors
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FluentSearchField(
+                    value = searchValue,
+                    onValueChange = onSearchChange,
+                    placeholder = searchPlaceholder,
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(if (searchTestTag != null) Modifier.testTag(searchTestTag) else Modifier)
+                )
+                if (onScanBarcode != null) {
+                    FluentCompactIconButton(
+                        iconRes = FluentIcons.BarcodeScanner,
+                        contentDesc = "Pindai barcode",
+                        onClick = onScanBarcode,
+                        modifier = if (scanButtonTestTag != null) Modifier.testTag(scanButtonTestTag) else Modifier
+                    )
+                }
+                FluentAdvancedFilterButton(
+                    activeCount = activeFilterCount,
+                    onClick = onOpenFilterDrawer,
+                    modifier = if (filterButtonTestTag != null) Modifier.testTag(filterButtonTestTag) else Modifier
+                )
+            }
+
+            AnimatedVisibility(visible = isSelectionMode) {
+                FluentSelectionHeaderBar(
+                    selectedCount = selectedCount,
+                    allVisibleSelected = allVisibleSelected,
+                    onToggleSelectAll = onToggleSelectAll,
+                    onClearSelection = onClearSelection,
+                    onViewSelected = onViewSelected,
+                    modifier = if (selectionHeaderTestTag != null) Modifier.testTag(selectionHeaderTestTag) else Modifier
+                )
+            }
+
+            if (!isSelectionMode && !countSubtitle.isNullOrBlank()) {
+                Text(
+                    text = countSubtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        HorizontalDivider(
+            thickness = 0.75.dp,
+            color = colors.dividerColor.copy(alpha = 0.75f)
+        )
+    }
+}
+
+/**
+ * Helper LazyListScope standar untuk seluruh daftar kartu multi-pilih.
+ * Kartu yang terpilih diambil dari [allItems] sehingga SELALU tetap berkumpul di blok
+ * "Terpilih" paling atas meskipun pengguna mengetik pencarian atau mengganti filter,
+ * sementara hasil pencarian/filter yang belum dipilih tampil di bawah blok "Lainnya"
+ * tanpa duplikasi.
+ */
+fun <T> LazyListScope.selectableGroupedItems(
+    allItems: List<T>,
+    filteredItems: List<T>,
+    selectedIds: Set<String>,
+    idSelector: (T) -> String,
+    keyPrefix: String = "",
+    emptyMessage: String = "Tidak ada data ditemukan.",
+    emptyFilteredHint: String = "Tidak ada data lain yang cocok dengan pencarian/filter.",
+    horizontalPadding: Dp = 14.dp,
+    itemContent: @Composable LazyItemScope.(item: T, isSelected: Boolean) -> Unit
+) {
+    val selectedList: List<T> = if (selectedIds.isEmpty()) {
+        emptyList()
+    } else {
+        val seen = HashSet<String>(selectedIds.size)
+        buildList {
+            for (item in filteredItems) {
+                val id = idSelector(item)
+                if (id in selectedIds && seen.add(id)) add(item)
+            }
+            for (item in allItems) {
+                val id = idSelector(item)
+                if (id in selectedIds && seen.add(id)) add(item)
+            }
+        }
+    }
+
+    val selectedIdSet = if (selectedList.isEmpty()) {
+        emptySet()
+    } else {
+        selectedList.mapTo(HashSet(selectedList.size)) { idSelector(it) }
+    }
+    val unselectedList: List<T> = if (selectedIdSet.isEmpty()) {
+        filteredItems
+    } else {
+        filteredItems.filter { idSelector(it) !in selectedIdSet }
+    }
+
+    if (selectedList.isEmpty() && unselectedList.isEmpty()) {
+        item(key = "${keyPrefix}_empty") {
+            Box(modifier = Modifier.padding(horizontal = horizontalPadding)) {
+                FluentEmptyState(emptyMessage)
+            }
+        }
+        return
+    }
+
+    if (selectedList.isNotEmpty()) {
+        item(key = "${keyPrefix}_selected_group_header") {
+            FluentSelectionGroupHeader(
+                title = "Terpilih",
+                count = selectedList.size,
+                isSelectedGroup = true,
+                modifier = Modifier
+                    .padding(horizontal = horizontalPadding)
+                    .animateItem()
+            )
+        }
+        items(
+            items = selectedList,
+            key = { "$keyPrefix${idSelector(it)}" }
+        ) { item ->
+            itemContent(item, true)
+        }
+    }
+
+    if (selectedList.isNotEmpty()) {
+        item(key = "${keyPrefix}_unselected_group_header") {
+            FluentSelectionGroupHeader(
+                title = "Lainnya",
+                count = unselectedList.size,
+                isSelectedGroup = false,
+                modifier = Modifier
+                    .padding(horizontal = horizontalPadding)
+                    .animateItem()
+            )
+        }
+        if (unselectedList.isEmpty()) {
+            item(key = "${keyPrefix}_unselected_empty_hint") {
+                Text(
+                    text = emptyFilteredHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPadding, vertical = 10.dp)
+                        .animateItem()
+                )
+            }
+        }
+    }
+
+    items(
+        items = unselectedList,
+        key = { "$keyPrefix${idSelector(it)}" }
+    ) { item ->
+        itemContent(item, false)
+    }
+}
+
+/**
+ * Chip filter ringkas & profesional untuk drawer filter bawah.
+ * Tetap memenuhi target sentuh 48.dp lewat padding interaktif dengan visual pill 34.dp rapi.
+ */
+@Composable
+fun FluentFilterChipGroup(
     options: List<String>,
     selectedOption: String,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val alias = FluentTheme.alias
-    Surface(
+    Row(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(9.dp),
-        color = if (alias.isDark) alias.neutralBackground3.copy(alpha = 0.85f) else alias.neutralForeground1.copy(alpha = 0.055f),
-        border = BorderStroke(
-            width = if (alias.isHighContrast) GlobalTokens.StrokeWidth.Thick else GlobalTokens.StrokeWidth.Thin,
-            color = alias.neutralStroke2
-        )
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            options.forEach { opt ->
-                val isSelected = opt == selectedOption
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(
-                            if (isSelected) {
-                                if (alias.isHighContrast) alias.brandBackground1 else alias.neutralBackground1
-                            } else Color.Transparent
-                        )
-                        .border(
-                            width = if (isSelected && !alias.isHighContrast) 0.75.dp else 0.dp,
-                            color = if (isSelected && !alias.isHighContrast) alias.neutralStroke1 else Color.Transparent,
-                            shape = RoundedCornerShape(7.dp)
-                        )
-                        .clickable { onSelect(opt) }
-                        .semantics {
-                            role = Role.Tab
-                            selected = isSelected
-                            stateDescription = if (isSelected) "Dipilih" else "Tidak dipilih"
-                        }
-                        .padding(horizontal = 4.dp, vertical = 7.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = opt,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isSelected) {
-                            if (alias.isHighContrast) alias.brandForegroundOnBrand else alias.brandForeground1
-                        } else alias.neutralForeground2,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+        options.forEach { opt ->
+            val isSelected = opt == selectedOption
+            val bg = when {
+                isSelected && alias.isHighContrast -> alias.brandBackground1
+                isSelected -> alias.brandBackground2.copy(alpha = 0.78f)
+                else -> alias.neutralBackground1
+            }
+            val fg = when {
+                isSelected && alias.isHighContrast -> alias.brandForegroundOnBrand
+                isSelected -> alias.brandForeground1
+                else -> alias.neutralForeground2
+            }
+            val border = when {
+                isSelected -> alias.brandForeground1.copy(alpha = if (alias.isHighContrast) 1f else 0.7f)
+                else -> alias.neutralStroke1
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .height(FluentTheme.controls.pill.chipHeight)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(bg)
+                    .border(
+                        width = if (isSelected || alias.isHighContrast) 1.dp else 0.75.dp,
+                        color = border,
+                        shape = RoundedCornerShape(8.dp)
                     )
-                }
+                    .clickable { onSelect(opt) }
+                    .semantics {
+                        role = Role.Tab
+                        selected = isSelected
+                        stateDescription = if (isSelected) "Dipilih" else "Tidak dipilih"
+                    }
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = opt,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = fg,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -531,7 +1011,7 @@ fun FluentFilterResetButton(
     Surface(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .size(48.dp)
+            .size(FluentTheme.controls.button.height)
             .clip(RoundedCornerShape(GlobalTokens.CornerRadius.Large))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = "Reset semua filter" },
@@ -567,7 +1047,7 @@ fun FluentAdvancedFilterButton(
     Surface(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .height(48.dp)
+            .height(FluentTheme.controls.button.height)
             .clip(RoundedCornerShape(GlobalTokens.CornerRadius.Large))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics {
@@ -619,6 +1099,138 @@ fun FluentAdvancedFilterButton(
 }
 
 /**
+ * Tombol ikon kompak seragam dengan [FluentAdvancedFilterButton] (tinggi, radius, border,
+ * permukaan, serta target sentuh minimal 48.dp) untuk pemicu Scan Barcode & aksi ringkas.
+ */
+@Composable
+fun FluentCompactIconButton(
+    @DrawableRes iconRes: Int,
+    contentDesc: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isHighlighted: Boolean = false,
+    enabled: Boolean = true
+) {
+    val alias = FluentTheme.alias
+    Surface(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .size(FluentTheme.controls.button.height)
+            .clip(RoundedCornerShape(GlobalTokens.CornerRadius.Large))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = contentDesc },
+        shape = RoundedCornerShape(GlobalTokens.CornerRadius.Large),
+        color = if (isHighlighted) alias.brandBackground2.copy(alpha = if (alias.isHighContrast) 1f else 0.78f) else alias.neutralBackground1,
+        border = BorderStroke(
+            width = if (isHighlighted || alias.isHighContrast) GlobalTokens.StrokeWidth.Thick else GlobalTokens.StrokeWidth.Thin,
+            color = if (isHighlighted) alias.brandForeground1 else alias.neutralStroke1
+        )
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            FluentIcon(
+                resId = iconRes,
+                tint = when {
+                    !enabled -> alias.neutralForeground2.copy(alpha = 0.45f)
+                    isHighlighted -> alias.brandForeground1
+                    else -> alias.neutralForeground1
+                },
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Bagian formulir opsional yang dapat dilipat agar form transaksi tetap ringkas & profesional.
+ */
+@Composable
+fun FluentCollapsibleSection(
+    title: String,
+    summaryBadge: String? = null,
+    subtitle: String? = null,
+    badgeText: String? = null,
+    toggleTestTag: String? = null,
+    initiallyExpanded: Boolean = false,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val alias = FluentTheme.alias
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    val resolvedBadge = badgeText?.takeIf { it.isNotBlank() } ?: summaryBadge?.takeIf { it.isNotBlank() }
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(GlobalTokens.CornerRadius.Large),
+        color = alias.neutralBackground2,
+        border = BorderStroke(GlobalTokens.StrokeWidth.Thin, alias.neutralStroke2)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .then(if (!toggleTestTag.isNullOrBlank()) Modifier.testTag(toggleTestTag) else Modifier)
+                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = alias.neutralForeground1,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (!resolvedBadge.isNullOrBlank()) {
+                            StatusBadge(
+                                text = resolvedBadge,
+                                textColor = alias.brandForeground1,
+                                backgroundColor = alias.brandBackground2.copy(alpha = 0.7f)
+                            )
+                        }
+                    }
+                    if (!subtitle.isNullOrBlank() && !expanded) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = alias.neutralForeground2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                FluentIcon(
+                    resId = FluentIcons.ChevronDown,
+                    tint = alias.neutralForeground2,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .rotate(if (expanded) 180f else 0f)
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    content = content
+                )
+            }
+        }
+    }
+}
+
+/**
  * Stepper jumlah copy barcode dengan target sentuh aman 48.dp.
  */
 @Composable
@@ -631,7 +1243,7 @@ fun FluentStepper(
 ) {
     val alias = FluentTheme.alias
     Surface(
-        modifier = modifier,
+        modifier = modifier.height(FluentTheme.controls.button.height),
         shape = RoundedCornerShape(GlobalTokens.CornerRadius.Large),
         color = alias.neutralBackground1,
         border = BorderStroke(alias.strokeWidthDefault, alias.neutralStroke1)

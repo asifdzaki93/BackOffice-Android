@@ -16,6 +16,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +36,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FloatingActionButton
@@ -45,7 +48,9 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -67,12 +73,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.ThemePreference
+import com.example.data.TransactionExporter
 import com.example.ui.ActiveSheet
 import com.example.ui.AppDestination
 import com.example.ui.BulkActionType
 import com.example.ui.FilterDrawerType
 import com.example.ui.MainViewModel
 import com.example.ui.MasterTab
+import com.example.ui.PurchasingTab
+import com.example.ui.SalesTab
 import com.example.ui.components.BackOfficeSheetHost
 import com.example.ui.components.FilterDrawerHost
 import com.example.ui.components.FluentBackdrop
@@ -82,19 +92,25 @@ import com.example.ui.components.FluentLogoBadge
 import com.example.ui.components.FluentPersonaAvatar
 import com.example.ui.components.FluentSnackbarHost
 import com.example.ui.screens.AdminScreen
+import com.example.ui.screens.DocumentPdfPreviewScreen
 import com.example.ui.screens.FinanceScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.MasterScreen
 import com.example.ui.screens.MoreScreen
-import com.example.ui.screens.PdfReportsScreen
+import com.example.ui.screens.PdfReportsCenterScreen
+import com.example.ui.screens.PromoVoucherScreen
 import com.example.ui.screens.PurchasingScreen
-import com.example.ui.screens.ReportsScreen
+import com.example.ui.screens.ReferenceMasterScreen
+import com.example.ui.screens.ReportsAnalyticsScreen
 import com.example.ui.screens.SalesScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StockOpnameScreen
 import com.example.ui.theme.BackOfficeTheme
 import com.example.ui.theme.FluentBlue
+import com.example.ui.theme.FluentEmerald
+import com.example.ui.theme.FluentRose
 import com.example.ui.theme.FluentTheme
 
 class MainActivity : ComponentActivity() {
@@ -104,9 +120,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: MainViewModel = viewModel()
             val prefs by vm.preferences.collectAsStateWithLifecycle()
+            val useDarkTheme = when (prefs.themePreference) {
+                ThemePreference.SYSTEM -> isSystemInDarkTheme()
+                ThemePreference.LIGHT -> false
+                ThemePreference.DARK -> true
+            }
 
             BackOfficeTheme(
-                darkTheme = prefs.isDarkMode,
+                darkTheme = useDarkTheme,
                 highContrast = prefs.isHighContrast,
                 surfaceMode = prefs.surfaceMode
             ) {
@@ -125,7 +146,9 @@ private data class BottomNavSpec(
 
 @Composable
 private fun BackOfficeRoot(vm: MainViewModel) {
+    val context = LocalContext.current
     val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val opState by vm.operational.state.collectAsStateWithLifecycle()
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val items by vm.items.collectAsStateWithLifecycle()
     val customers by vm.customers.collectAsStateWithLifecycle()
@@ -133,34 +156,54 @@ private fun BackOfficeRoot(vm: MainViewModel) {
     val employees by vm.employees.collectAsStateWithLifecycle()
     val sales by vm.sales.collectAsStateWithLifecycle()
     val purchaseOrders by vm.purchaseOrders.collectAsStateWithLifecycle()
+    val transactionReturns by vm.transactionReturns.collectAsStateWithLifecycle()
+    val bilyetGiros by vm.bilyetGiros.collectAsStateWithLifecycle()
 
-    val navItems = listOf(
-        BottomNavSpec(AppDestination.HOME, "Beranda", FluentIcons.HomeFilled, FluentIcons.HomeRegular),
-        BottomNavSpec(AppDestination.MASTER, "Master", FluentIcons.BoxFilled, FluentIcons.BoxRegular),
-        BottomNavSpec(AppDestination.SALES, "Penjualan", FluentIcons.ReceiptFilled, FluentIcons.ReceiptRegular),
-        BottomNavSpec(AppDestination.PURCHASING, "Pembelian", FluentIcons.CartFilled, FluentIcons.CartRegular),
-        BottomNavSpec(AppDestination.MORE, "Lainnya", FluentIcons.GridFilled, FluentIcons.GridRegular)
-    )
+    val saleReturns = remember(transactionReturns) { transactionReturns.filter { it.returnType == "SALE" } }
+    val purchaseReturns = remember(transactionReturns) { transactionReturns.filter { it.returnType == "PURCHASE" } }
+
+    val rbac = uiState.rbac
+    val navItems = remember(rbac) {
+        buildList {
+            add(BottomNavSpec(AppDestination.HOME, "Beranda", FluentIcons.HomeFilled, FluentIcons.HomeRegular))
+            if (rbac.canViewMaster) {
+                add(BottomNavSpec(AppDestination.MASTER, "Master", FluentIcons.BoxFilled, FluentIcons.BoxRegular))
+            }
+            if (rbac.canViewSales) {
+                add(BottomNavSpec(AppDestination.SALES, "Penjualan", FluentIcons.ReceiptFilled, FluentIcons.ReceiptRegular))
+            }
+            if (rbac.canViewPurchasing) {
+                add(BottomNavSpec(AppDestination.PURCHASING, "Pembelian", FluentIcons.CartFilled, FluentIcons.CartRegular))
+            }
+            add(BottomNavSpec(AppDestination.MORE, "Lainnya", FluentIcons.GridFilled, FluentIcons.GridRegular))
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (!uiState.isAuthenticated) {
             LoginScreen(
                 initialServerUrl = prefs.serverUrl,
+                isLoading = uiState.isLoggingIn,
                 onLogin = { url, user, pass -> vm.login(url, user, pass) }
             )
         } else {
             val activeNav = if (uiState.destination.isSubView) AppDestination.MORE else uiState.destination
-            val showBulkBar = uiState.destination == AppDestination.MASTER &&
-                uiState.masterTab == MasterTab.ITEMS &&
-                uiState.selectedItemIds.isNotEmpty()
+            val isImmersivePdf = uiState.destination == AppDestination.PDF_REPORTS ||
+                uiState.destination == AppDestination.DOCUMENT_PDF_PREVIEW
+            val showBulkBar = uiState.destination == AppDestination.MASTER && uiState.isMasterSelectionMode
+            val showSalesBulkBar = uiState.destination == AppDestination.SALES && uiState.isSalesSelectionMode
+            val showPoBulkBar = uiState.destination == AppDestination.PURCHASING && uiState.isPoSelectionMode
             val showMasterFab = uiState.destination == AppDestination.MASTER && !showBulkBar
+            val showPurchasingFab = uiState.destination == AppDestination.PURCHASING &&
+                !showPoBulkBar &&
+                uiState.purchasingTab != PurchasingTab.RETURNS
 
             FluentBackdrop {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val useRail = maxWidth >= 600.dp
 
                     Row(modifier = Modifier.fillMaxSize()) {
-                        if (useRail) {
+                        if (useRail && !isImmersivePdf) {
                             NavigationRail(
                                 containerColor = FluentTheme.colors.acrylicBarBackground,
                                 modifier = Modifier
@@ -197,18 +240,29 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                         }
 
                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            FluentTopAppBar(
-                                destination = uiState.destination,
-                                onBack = { vm.navigateBackToMore() },
-                                onSync = { vm.triggerSync() },
-                                onProfile = { vm.openSheet(ActiveSheet.Profile) }
-                            )
+                            if (!isImmersivePdf) {
+                                val userInitials = remember(uiState.authUserName) {
+                                    uiState.authUserName.trim()
+                                        .split(Regex("\\s+"))
+                                        .filter { it.isNotBlank() }
+                                        .take(2)
+                                        .joinToString("") { it.first().uppercase() }
+                                        .ifBlank { "AD" }
+                                }
+                                FluentTopAppBar(
+                                    destination = uiState.destination,
+                                    userInitials = userInitials,
+                                    onBack = { vm.navigateBackToMore() },
+                                    onSync = { vm.triggerSync() },
+                                    onProfile = { vm.openSheet(ActiveSheet.Profile) }
+                                )
+                            }
 
                             Box(
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                                 contentAlignment = Alignment.TopCenter
                             ) {
-                                Box(modifier = Modifier.fillMaxSize().widthIn(max = 760.dp)) {
+                                Box(modifier = Modifier.fillMaxSize().widthIn(max = if (isImmersivePdf) 980.dp else 760.dp)) {
                                     AnimatedContent(
                                         targetState = uiState.destination,
                                         transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -217,11 +271,30 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                         when (dest) {
                                             AppDestination.HOME -> HomeScreen(
                                                 showConnectionBanner = uiState.showConnectionBanner,
+                                                isServerOnline = uiState.isServerOnline,
                                                 lastSyncLabel = uiState.lastSyncLabel,
+                                                selectedPeriod = uiState.homePeriod,
+                                                customFromIso = uiState.homeCustomFromIso,
+                                                customToIso = uiState.homeCustomToIso,
+                                                dashboard = uiState.homeDashboard,
+                                                reminders = uiState.homeReminders,
+                                                recentSales = uiState.homeRecentSales,
                                                 items = items,
                                                 purchaseOrders = purchaseOrders,
-                                                isSyncing = uiState.isSyncing,
+                                                isSyncing = uiState.isSyncing || uiState.isHomeLoading,
+                                                onSelectPeriod = { vm.selectHomePeriod(it) },
+                                                onApplyCustomRange = { fromIso, toIso -> vm.applyHomeCustomRange(fromIso, toIso) },
                                                 onDismissBanner = { vm.dismissConnectionBanner() },
+                                                onOpenKartuStok = { vm.openKartuStokForItem(it) },
+                                                onOpenSaleRef = { vm.openReferencedSale(it) },
+                                                onOpenSalesReceivables = {
+                                                    vm.selectSalesTab(SalesTab.RECEIVABLES)
+                                                    vm.navigateTo(AppDestination.SALES)
+                                                },
+                                                onOpenPurchasingPayables = {
+                                                    vm.selectPurchasingTab(PurchasingTab.PAYABLES)
+                                                    vm.navigateTo(AppDestination.PURCHASING)
+                                                },
                                                 onNavigate = { vm.navigateTo(it) }
                                             )
 
@@ -233,88 +306,214 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 employees = employees,
                                                 onSelectTab = { vm.selectMasterTab(it) },
                                                 onOpenFilterDrawer = { vm.openFilterDrawer(it) },
+                                                onToggleSelection = { tab, id -> vm.toggleMasterSelection(tab, id) },
+                                                onSelectAllVisible = { tab, ids -> vm.toggleSelectAllMaster(tab, ids) },
+                                                onClearSelection = { vm.clearAllMasterSelections() },
                                                 onItemSearch = { vm.updateItemSearch(it) },
                                                 onResetItemFilters = { vm.resetItemFilters() },
                                                 onQuickFilterItemStock = { vm.quickFilterItemStock(it) },
                                                 onQuickFilterItemConsignment = { vm.quickFilterItemConsignment() },
-                                                onToggleItemSelection = { vm.toggleItemSelection(it) },
-                                                onSelectAllItems = { vm.toggleSelectAllItems(it) },
-                                                onEditItem = { vm.openSheet(ActiveSheet.ItemEditor(it)) },
+                                                onEditItem = { vm.openSheet(ActiveSheet.ItemDetail(it)) },
+                                                onScanItemBarcode = { vm.scanMasterItemBarcode(it) },
                                                 onCustomerSearch = { vm.updateCustomerSearch(it) },
                                                 onCustomerMemberFilter = { vm.updateCustomerMemberFilter(it) },
                                                 onResetCustomerFilters = { vm.resetCustomerFilters() },
-                                                onCustomerBulkOptions = { vm.openSheet(ActiveSheet.CustomerBulkOptions) },
-                                                onEditCustomer = { vm.openSheet(ActiveSheet.CustomerEditor(it)) },
+                                                onEditCustomer = { vm.openSheet(ActiveSheet.CustomerDetail(it)) },
                                                 onSupplierSearch = { vm.updateSupplierSearch(it) },
                                                 onSupplierDebt = { vm.updateSupplierDebtFilter(it) },
                                                 onResetSupplierFilters = { vm.resetSupplierFilters() },
-                                                onEditSupplier = { vm.openSheet(ActiveSheet.SupplierEditor(it)) },
+                                                onEditSupplier = { vm.openSheet(ActiveSheet.SupplierDetail(it)) },
                                                 onEmployeeSearch = { vm.updateEmployeeSearch(it) },
                                                 onEmployeeStatus = { vm.updateEmployeeStatusFilter(it) },
                                                 onEmployeeCommission = { vm.updateEmployeeCommissionFilter(it) },
                                                 onResetEmployeeFilters = { vm.resetEmployeeFilters() },
-                                                onEditEmployee = { vm.openSheet(ActiveSheet.EmployeeEditor(it)) },
+                                                onEditEmployee = { vm.openSheet(ActiveSheet.EmployeeDetail(it)) },
                                                 isSyncing = uiState.isSyncing
                                             )
 
                                             AppDestination.SALES -> SalesScreen(
                                                 uiState = uiState,
                                                 sales = sales,
+                                                saleReturns = saleReturns,
+                                                onSelectTab = { vm.selectSalesTab(it) },
                                                 onSearchChange = { vm.updateSalesSearch(it) },
                                                 onOpenFilterDrawer = { vm.openFilterDrawer(FilterDrawerType.SALES) },
+                                                onQuickFilterMethod = { vm.quickFilterSalesMethod(it) },
+                                                onResetFilters = { vm.resetSalesFilters() },
                                                 onSaleClick = { vm.openSheet(ActiveSheet.SaleDetail(it)) },
-                                                isSyncing = uiState.isSyncing
+                                                onReturnClick = { vm.openSheet(ActiveSheet.ReturnDetail(it)) },
+                                                onToggleSelection = { vm.toggleSalesSelection(it) },
+                                                onSelectAllVisible = { vm.toggleSelectAllSales(it) },
+                                                onClearSelection = { vm.clearSalesSelection() },
+                                                onLoadMoreSales = { vm.loadMoreSales() },
+                                                isSyncing = uiState.isSyncing || uiState.isSalesLoading
                                             )
 
                                             AppDestination.PURCHASING -> PurchasingScreen(
                                                 uiState = uiState,
                                                 purchaseOrders = purchaseOrders,
+                                                purchaseReturns = purchaseReturns,
+                                                onSelectTab = { vm.selectPurchasingTab(it) },
                                                 onSearchChange = { vm.updatePoSearch(it) },
                                                 onOpenFilterDrawer = { vm.openFilterDrawer(FilterDrawerType.PO) },
-                                                onNewPoClick = { vm.openSheet(ActiveSheet.NewPo) },
+                                                onQuickFilterPoStatus = { vm.quickFilterPoStatus(it) },
+                                                onResetFilters = { vm.resetPoFilters() },
                                                 onPoClick = { vm.openSheet(ActiveSheet.PoDetail(it)) },
-                                                isSyncing = uiState.isSyncing
+                                                onReturnClick = { vm.openSheet(ActiveSheet.ReturnDetail(it)) },
+                                                onToggleSelection = { vm.togglePoSelection(it) },
+                                                onSelectAllVisible = { vm.toggleSelectAllPo(it) },
+                                                onClearSelection = { vm.clearPoSelection() },
+                                                isSyncing = uiState.isSyncing || uiState.isPurchasingLoading
                                             )
 
                                             AppDestination.MORE -> MoreScreen(
+                                                rbac = rbac,
                                                 onOpenModule = { vm.navigateTo(it) }
                                             )
 
-                                            AppDestination.INVENTORY -> InventoryScreen(
+                                            AppDestination.STOCK_OPNAME -> StockOpnameScreen(
                                                 items = items,
-                                                onSaveOpname = { vm.saveStockOpname(it) },
+                                                savedDraftJson = prefs.stockOpnameDraftJson,
+                                                isSubmitting = opState.isSubmitting,
+                                                onSaveDraftJson = { vm.operational.saveOpnameDraftJson(it) },
+                                                onScanLookup = { code -> vm.operational.scanProductForOpname(code) },
+                                                onSubmitBatch = { wh, note, counts, done ->
+                                                    vm.operational.submitOpnameBatch(wh, note, counts, done)
+                                                },
+                                                onNotify = { msg, warn -> vm.showToast(msg, isWarning = warn) },
+                                                onBack = { vm.navigateBackToMore() }
+                                            )
+
+                                            AppDestination.INVENTORY -> InventoryScreen(
+                                                state = opState,
+                                                rbac = rbac,
+                                                catalogItems = items,
+                                                initialKartuStokCode = uiState.pendingKartuStokCode,
+                                                onClearInitialKartuStok = { vm.clearPendingKartuStokCode() },
+                                                onLoadGudangStock = { g, q, p -> vm.operational.loadGudangStock(g, q, p) },
+                                                onLoadKartuStok = { c, p -> vm.operational.loadKartuStok(c, p) },
+                                                onLoadBranchMutations = { vm.operational.loadBranchMutations() },
+                                                onSubmitWarehouseMutation = { req, done ->
+                                                    vm.operational.submitWarehouseMutation(req, done)
+                                                },
+                                                onSubmitBranchMutation = { req, done ->
+                                                    vm.operational.submitBranchMutation(req, done)
+                                                },
+                                                onOpenStockOpname = { vm.navigateTo(AppDestination.STOCK_OPNAME) },
+                                                onBack = { vm.navigateBackToMore() }
+                                            )
+
+                                            AppDestination.PROMO_VOUCHER -> PromoVoucherScreen(
+                                                state = opState,
+                                                catalogItems = items,
+                                                onLoadPromos = { vm.operational.loadPromos() },
+                                                onSavePromo = { req, done -> vm.operational.savePromoQty(req, done) },
+                                                onLoadVouchers = { vm.operational.loadVouchers() },
+                                                onSaveVoucher = { req, done -> vm.operational.saveVoucher(req, done) },
+                                                onOpenGlobalLoyaltySettings = { vm.openSettingsOnLoyaltyTab() },
+                                                onBack = { vm.navigateBackToMore() }
+                                            )
+
+                                            AppDestination.REFERENCES -> ReferenceMasterScreen(
+                                                state = opState,
+                                                onSelectType = { vm.operational.loadReferences(it) },
+                                                onSaveReference = { t, k, n, d, a, f, done ->
+                                                    vm.operational.saveReference(t, k, n, d, a, f, done)
+                                                },
+                                                onDeleteReference = { t, k -> vm.operational.deleteReference(t, k) },
                                                 onBack = { vm.navigateBackToMore() }
                                             )
 
                                             AppDestination.FINANCE -> FinanceScreen(
+                                                state = opState,
+                                                rbac = rbac,
+                                                onLoadPettyCash = { vm.operational.loadPettyCash(it) },
+                                                onSavePettyCash = { req, done -> vm.operational.savePettyCash(req, done) },
+                                                onTransferCash = { f, t, nom, ket, done ->
+                                                    vm.operational.transferCash(f, t, nom, ket, done)
+                                                },
+                                                onLoadShifts = { vm.operational.loadShifts() },
+                                                onOpenShift = { s, c, done -> vm.operational.openShift(s, c, done) },
+                                                onCloseShift = { tid, req, done ->
+                                                    vm.operational.closeShift(tid, req, done)
+                                                },
+                                                onLoadDeposits = { vm.operational.loadDeposits() },
+                                                onSaveDeposit = { req, done -> vm.operational.saveDeposit(req, done) },
                                                 onBack = { vm.navigateBackToMore() }
                                             )
 
-                                            AppDestination.REPORTS -> ReportsScreen(
-                                                selectedPeriod = uiState.reportPeriod,
-                                                onSelectPeriod = { vm.updateReportPeriod(it) },
-                                                onOpenPdfReports = { vm.navigateTo(AppDestination.PDF_REPORTS) },
-                                                onBack = { vm.navigateBackToMore() }
+                                            AppDestination.REPORTS -> ReportsAnalyticsScreen(
+                                                filter = uiState.reportFilter,
+                                                items = items,
+                                                sales = sales,
+                                                onUpdateFilter = { vm.updateReportFilter(it) },
+                                                onResetFilter = { vm.resetReportFilter() },
+                                                onOpenPdfCenter = { vm.navigateTo(AppDestination.PDF_REPORTS) },
+                                                onNotify = { vm.showToast(it) },
+                                                onBack = { vm.navigateBackToMore() },
+                                                onFetchServerReport = { f -> vm.fetchServerReportSnapshot(f) },
+                                                onFetchServerProductAudit = { item, f -> vm.fetchServerProductAudit(item, f) }
                                             )
 
-                                            AppDestination.PDF_REPORTS -> PdfReportsScreen(
-                                                onDownload = { file -> vm.showToast("Mengunduh $file") },
-                                                onBack = { vm.navigateBackToMore() }
+                                            AppDestination.PDF_REPORTS -> PdfReportsCenterScreen(
+                                                filter = uiState.reportFilter,
+                                                items = items,
+                                                sales = sales,
+                                                onUpdateFilter = { vm.updateReportFilter(it) },
+                                                onResetFilter = { vm.resetReportFilter() },
+                                                onNotify = { vm.showToast(it) },
+                                                onBack = { vm.navigateBackToMore() },
+                                                onFetchServerPdf = { f -> vm.fetchServerReportPdf(context, f) }
                                             )
+
+                                            AppDestination.DOCUMENT_PDF_PREVIEW -> {
+                                                val payload = uiState.documentPdfPayload
+                                                if (payload == null) {
+                                                    LaunchedEffect(Unit) { vm.closeDocumentPdfPreview() }
+                                                } else {
+                                                    DocumentPdfPreviewScreen(
+                                                        payload = payload,
+                                                        onLoadPdfFile = { vm.loadDocumentPdfFile(context, payload) },
+                                                        onNotify = { vm.showToast(it) },
+                                                        onBack = { vm.closeDocumentPdfPreview() }
+                                                    )
+                                                }
+                                            }
 
                                             AppDestination.ADMIN -> AdminScreen(
+                                                state = opState,
+                                                rbac = rbac,
+                                                employees = employees,
+                                                onLoadUsers = { vm.operational.loadAdminUsers() },
+                                                onSaveUser = { req, done -> vm.operational.saveAdminUser(req, done) },
+                                                onDeactivateUser = { u, done -> vm.operational.deactivateAdminUser(u, done) },
+                                                onFetchUserMenus = { u -> vm.operational.fetchUserMenus(u) },
+                                                onSaveUserMenus = { u, list, done ->
+                                                    vm.operational.saveUserMenus(u, list, done)
+                                                },
+                                                onLoadStoreSettings = { vm.operational.loadStoreSettings() },
+                                                onSaveStoreSettings = { vm.operational.saveStoreSettings(it) },
+                                                onLoadAuditLogs = { q, p, desc -> vm.operational.loadAuditLogs(q, p, desc) },
+                                                onLoadBackups = { vm.operational.loadBackups() },
+                                                onRunBackup = { vm.operational.runBackup() },
+                                                onClosePeriod = { k, done -> vm.operational.closePeriod(k, done) },
+                                                onRecalcKartuStok = { done -> vm.operational.recalcKartuStok(done) },
                                                 onRequestResetCache = { vm.openSheet(ActiveSheet.ResetCacheConfirm) },
                                                 onBack = { vm.navigateBackToMore() }
                                             )
 
                                             AppDestination.SETTINGS -> SettingsScreen(
                                                 prefs = prefs,
-                                                onToggleTheme = { vm.toggleDarkMode() },
+                                                initialTabIndex = uiState.settingsInitialTab,
+                                                onConsumedInitialTab = { vm.resetSettingsInitialTab() },
+                                                onSelectTheme = { vm.setThemePreference(it) },
+                                                onSelectLanguage = { vm.setLanguage(it) },
                                                 onToggleHighContrast = { vm.toggleHighContrast() },
-                                                onToggleSurface = { vm.toggleSurfaceMode() },
-                                                onSelectLabelSize = { vm.setLabelSize(it) },
-                                                onSelectDpi = { vm.setPrinterDpi(it) },
-                                                onTestPrint = { vm.showToast("Tes cetak label barcode dikirim ke printer.") },
+                                                onSelectSurface = { vm.setSurfaceMode(it) },
+                                                onSaveServerUrl = { vm.saveServerUrl(it) },
+                                                onSavePrinterSettings = { vm.savePrinterSettings(it) },
+                                                onSaveLoyaltySettings = { vm.saveLoyaltySettings(it) },
+                                                onNotify = { vm.showToast(it) },
                                                 onBack = { vm.navigateBackToMore() }
                                             )
                                         }
@@ -353,7 +552,33 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                         }
                                     }
 
-                                    // WinUI 3 Floating Command Bar (Master Items Multi-Select)
+                                    // Purchasing Floating Action Button (+) untuk Buat Pembelian Langsung / Rencana PO
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = showPurchasingFab,
+                                        enter = fadeIn() + slideInVertically { it / 2 },
+                                        exit = fadeOut() + slideOutVertically { it / 2 },
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(end = 16.dp, bottom = 16.dp)
+                                            .then(if (useRail) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
+                                    ) {
+                                        FloatingActionButton(
+                                            onClick = { vm.openSheet(ActiveSheet.NewPo(defaultReceiveImmediately = true)) },
+                                            containerColor = FluentBlue,
+                                            contentColor = Color.White,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.testTag("purchasing_fab")
+                                        ) {
+                                            FluentIcon(
+                                                resId = FluentIcons.Add,
+                                                contentDescription = "Buat Pembelian Baru",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
+
+                                    // WinUI 3 Floating Command Bar (Contextual Multi-Select semua tab Master)
                                     androidx.compose.animation.AnimatedVisibility(
                                         visible = showBulkBar,
                                         enter = fadeIn() + slideInVertically { it },
@@ -363,17 +588,161 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                             .padding(horizontal = 14.dp, vertical = 14.dp)
                                             .then(if (useRail) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
                                     ) {
+                                        val selectedCount = uiState.activeMasterSelectedCount
                                         FloatingBulkCommandBar(
-                                            count = uiState.selectedItemIds.size,
-                                            onPrice = { vm.openSheet(ActiveSheet.BulkAction(BulkActionType.PRICING)) },
-                                            onAttributes = { vm.openSheet(ActiveSheet.BulkAction(BulkActionType.ATTRIBUTES)) },
-                                            onBarcode = { vm.openSheet(ActiveSheet.BulkAction(BulkActionType.BARCODE)) }
+                                            tab = uiState.masterTab,
+                                            count = selectedCount,
+                                            onItemPriceTag = { vm.openSheet(ActiveSheet.BulkAction(BulkActionType.PRICETAG)) },
+                                            onItemBarcode = { vm.openSheet(ActiveSheet.BulkAction(BulkActionType.BARCODE)) },
+                                            onItemBundle = { vm.openSheet(ActiveSheet.BulkBundleCreate) },
+                                            onItemPrice = { vm.openSheet(ActiveSheet.BulkAction(BulkActionType.PRICING)) },
+                                            onItemAttributes = { vm.openSheet(ActiveSheet.BulkAction(BulkActionType.ATTRIBUTES)) },
+                                            onItemCreatePo = { vm.requestMassPoFromSelection() },
+                                            onCustomerMemberCards = {
+                                                vm.printMemberCardsPdf(context, uiState.selectedCustomerIds.toList())
+                                            },
+                                            onCustomerOptions = { vm.openSheet(ActiveSheet.CustomerBulkOptions) },
+                                            onCustomerExtendExpired = {
+                                                vm.openSheet(
+                                                    ActiveSheet.CustomerExtendExpired(
+                                                        codes = uiState.selectedCustomerIds.toList(),
+                                                        targetLabel = "$selectedCount pelanggan"
+                                                    )
+                                                )
+                                            },
+                                            onCustomerResetPoints = {
+                                                vm.openSheet(
+                                                    ActiveSheet.ResetPointsConfirm(
+                                                        isEmployee = false,
+                                                        codes = uiState.selectedCustomerIds.toList(),
+                                                        targetLabel = "$selectedCount pelanggan"
+                                                    )
+                                                )
+                                            },
+                                            onSupplierOptions = { vm.openSheet(ActiveSheet.SupplierBulkOptions) },
+                                            onEmployeeOptions = { vm.openSheet(ActiveSheet.EmployeeBulkOptions) },
+                                            onEmployeeResetPoints = {
+                                                vm.openSheet(
+                                                    ActiveSheet.ResetPointsConfirm(
+                                                        isEmployee = true,
+                                                        codes = uiState.selectedEmployeeIds.toList(),
+                                                        targetLabel = "$selectedCount karyawan"
+                                                    )
+                                                )
+                                            },
+                                            onBulkActivate = { vm.bulkSetMasterActiveStatus(uiState.masterTab, isActive = true) },
+                                            onBulkDeactivate = {
+                                                vm.openSheet(ActiveSheet.BulkDeactivateConfirm(uiState.masterTab, selectedCount))
+                                            },
+                                            onBulkExport = {
+                                                if (uiState.masterTab == MasterTab.EMPLOYEES) {
+                                                    vm.exportSelectedMasterCsv(context, MasterTab.EMPLOYEES)
+                                                } else {
+                                                    vm.openSheet(ActiveSheet.BulkExportPicker(uiState.masterTab))
+                                                }
+                                            },
+                                            onBulkDelete = {
+                                                vm.openSheet(ActiveSheet.BulkDeleteConfirm(uiState.masterTab, selectedCount))
+                                            }
+                                        )
+                                    }
+
+                                    // Floating Bulk Command Bar — Penjualan (Ekspor CSV)
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = showSalesBulkBar,
+                                        enter = fadeIn() + slideInVertically { it },
+                                        exit = fadeOut() + slideOutVertically { it },
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(horizontal = 14.dp, vertical = 14.dp)
+                                            .then(if (useRail) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
+                                    ) {
+                                        val selectedIds = uiState.selectedSalesIds
+                                        FloatingSalesBulkCommandBar(
+                                            count = selectedIds.size,
+                                            onExportCsv = {
+                                                when (uiState.salesTab) {
+                                                    SalesTab.RETURNS -> {
+                                                        val rows = saleReturns.filter { it.id in selectedIds }.map {
+                                                            listOf(it.id, it.refNumber, it.partyName, it.dateIso, it.reason, it.total.toString(), it.status)
+                                                        }
+                                                        TransactionExporter.exportAndShareCsv(
+                                                            context = context,
+                                                            fileBaseName = "Retur_Penjualan_${rows.size}",
+                                                            headers = listOf("No Retur", "Ref Nota", "Pelanggan", "Tanggal", "Alasan", "Total", "Status"),
+                                                            rows = rows
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        val rows = sales.filter { it.id in selectedIds }.map {
+                                                            listOf(it.id, it.dateIso, it.customer, it.cashier, it.method, it.total.toString(), it.paidAmount.toString(), it.remainingBalance.toString(), it.status)
+                                                        }
+                                                        TransactionExporter.exportAndShareCsv(
+                                                            context = context,
+                                                            fileBaseName = "Penjualan_${rows.size}",
+                                                            headers = listOf("No Nota", "Tanggal", "Pelanggan", "Kasir", "Metode", "Total", "Dibayar", "Sisa Piutang", "Status"),
+                                                            rows = rows
+                                                        )
+                                                    }
+                                                }
+                                                vm.clearSalesSelection()
+                                                vm.showToast("Ekspor CSV ${selectedIds.size} transaksi penjualan selesai.")
+                                            },
+                                            onClear = { vm.clearSalesSelection() }
+                                        )
+                                    }
+
+                                    // Floating Bulk Command Bar — Pembelian (Terima PO, Ekspor CSV, Hapus PO)
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = showPoBulkBar,
+                                        enter = fadeIn() + slideInVertically { it },
+                                        exit = fadeOut() + slideOutVertically { it },
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(horizontal = 14.dp, vertical = 14.dp)
+                                            .then(if (useRail) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
+                                    ) {
+                                        val selectedIds = uiState.selectedPoIds
+                                        val showPoActions = uiState.purchasingTab == PurchasingTab.RECEIPTS_PO
+                                        FloatingPurchasingBulkCommandBar(
+                                            count = selectedIds.size,
+                                            showPoActions = showPoActions,
+                                            onBulkReceive = { vm.requestBulkReceiveSelectedPos() },
+                                            onExportCsv = {
+                                                when (uiState.purchasingTab) {
+                                                    PurchasingTab.RETURNS -> {
+                                                        val rows = purchaseReturns.filter { it.id in selectedIds }.map {
+                                                            listOf(it.id, it.refNumber, it.partyName, it.dateIso, it.reason, it.total.toString(), it.status)
+                                                        }
+                                                        TransactionExporter.exportAndShareCsv(
+                                                            context = context,
+                                                            fileBaseName = "Retur_Pembelian_${rows.size}",
+                                                            headers = listOf("No Retur", "Ref PO", "Pemasok", "Tanggal", "Alasan", "Total", "Status"),
+                                                            rows = rows
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        val rows = purchaseOrders.filter { it.poNumber in selectedIds }.map {
+                                                            listOf(it.poNumber, it.dateIso, it.supplier, it.warehouse, it.paymentMethod, it.total.toString(), it.paidAmount.toString(), it.remainingDebt.toString(), it.status)
+                                                        }
+                                                        TransactionExporter.exportAndShareCsv(
+                                                            context = context,
+                                                            fileBaseName = "Pembelian_PO_${rows.size}",
+                                                            headers = listOf("No PO", "Tanggal", "Pemasok", "Gudang", "Cara Bayar", "Total", "Dibayar", "Sisa Hutang", "Status"),
+                                                            rows = rows
+                                                        )
+                                                    }
+                                                }
+                                                vm.clearPoSelection()
+                                                vm.showToast("Ekspor CSV ${selectedIds.size} dokumen pembelian selesai.")
+                                            },
+                                            onBulkDelete = { vm.requestBulkDeleteSelectedPendingPos() }
                                         )
                                     }
                                 }
                             }
 
-                            if (!useRail) {
+                            if (!useRail && !isImmersivePdf) {
                                 FluentBottomNavBar(
                                     items = navItems,
                                     activeDestination = activeNav,
@@ -389,7 +758,7 @@ private fun BackOfficeRoot(vm: MainViewModel) {
 
             BackOfficeSheetHost(
                 sheet = uiState.activeSheet,
-                selectedCount = uiState.selectedItemIds.size,
+                selectedCount = uiState.activeMasterSelectedCount,
                 labelSize = prefs.labelSize,
                 printerDpi = prefs.printerDpi,
                 viewModel = vm
@@ -398,10 +767,11 @@ private fun BackOfficeRoot(vm: MainViewModel) {
 
         val snackbarBottomPadding = when {
             !uiState.isAuthenticated -> 20.dp
-            uiState.destination == AppDestination.MASTER &&
-                uiState.masterTab == MasterTab.ITEMS &&
-                uiState.selectedItemIds.isNotEmpty() -> 152.dp
+            uiState.destination == AppDestination.PDF_REPORTS ||
+                uiState.destination == AppDestination.DOCUMENT_PDF_PREVIEW -> 76.dp
             uiState.destination == AppDestination.MASTER -> 152.dp
+            uiState.destination == AppDestination.SALES && uiState.isSalesSelectionMode -> 152.dp
+            uiState.destination == AppDestination.PURCHASING && uiState.isPoSelectionMode -> 152.dp
             else -> 82.dp
         }
         FluentSnackbarHost(
@@ -419,6 +789,7 @@ private fun BackOfficeRoot(vm: MainViewModel) {
 @Composable
 private fun FluentTopAppBar(
     destination: AppDestination,
+    userInitials: String = "AD",
     onBack: () -> Unit,
     onSync: () -> Unit,
     onProfile: () -> Unit
@@ -503,7 +874,7 @@ private fun FluentTopAppBar(
                             .testTag("topbar_profile_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        FluentPersonaAvatar(initials = "AD", size = 34.dp, showPresence = true)
+                        FluentPersonaAvatar(initials = userInitials, size = 34.dp, showPresence = true)
                     }
                 }
             }
@@ -584,10 +955,25 @@ private fun FluentBottomNavBar(
 
 @Composable
 private fun FloatingBulkCommandBar(
+    tab: MasterTab,
     count: Int,
-    onPrice: () -> Unit,
-    onAttributes: () -> Unit,
-    onBarcode: () -> Unit
+    onItemPriceTag: () -> Unit,
+    onItemBarcode: () -> Unit,
+    onItemBundle: () -> Unit,
+    onItemPrice: () -> Unit,
+    onItemAttributes: () -> Unit,
+    onItemCreatePo: () -> Unit,
+    onCustomerMemberCards: () -> Unit,
+    onCustomerOptions: () -> Unit,
+    onCustomerExtendExpired: () -> Unit,
+    onCustomerResetPoints: () -> Unit,
+    onSupplierOptions: () -> Unit,
+    onEmployeeOptions: () -> Unit,
+    onEmployeeResetPoints: () -> Unit,
+    onBulkActivate: () -> Unit,
+    onBulkDeactivate: () -> Unit,
+    onBulkExport: () -> Unit,
+    onBulkDelete: () -> Unit
 ) {
     val colors = FluentTheme.colors
     Surface(
@@ -600,29 +986,66 @@ private fun FloatingBulkCommandBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(FluentBlue),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(FluentBlue),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(count.toString(), color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                }
-                Text("dipilih", color = colors.commandBarContent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    text = count.toString(),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold
+                )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                CommandChip("Harga", FluentIcons.Money, colors.commandBarChipBg, colors.commandBarContent, onPrice)
-                CommandChip("Atribut", FluentIcons.Tag, colors.commandBarChipBg, colors.commandBarContent, onAttributes)
-                CommandChip("Barcode", FluentIcons.BarcodeScanner, FluentBlue, Color.White, onBarcode)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when (tab) {
+                    MasterTab.ITEMS -> {
+                        CommandChip("Price Tag", FluentIcons.Tag, FluentBlue, Color.White, onItemPriceTag)
+                        CommandChip("Barcode", FluentIcons.BarcodeScanner, FluentBlue.copy(alpha = 0.85f), Color.White, onItemBarcode)
+                        CommandChip("Paket", FluentIcons.BoxRegular, colors.commandBarChipBg, colors.commandBarContent, onItemBundle)
+                        CommandChip("Harga", FluentIcons.Money, colors.commandBarChipBg, colors.commandBarContent, onItemPrice)
+                        CommandChip("Edit", FluentIcons.Edit, colors.commandBarChipBg, colors.commandBarContent, onItemAttributes)
+                        CommandChip("PO", FluentIcons.CartRegular, FluentEmerald.copy(alpha = 0.28f), Color(0xFF86EFAC), onItemCreatePo)
+                    }
+                    MasterTab.CUSTOMERS -> {
+                        CommandChip("Kartu Member", FluentIcons.Print, FluentBlue, Color.White, onCustomerMemberCards)
+                        CommandChip("Opsi Member", FluentIcons.People, colors.commandBarChipBg, colors.commandBarContent, onCustomerOptions)
+                        CommandChip("Perpanjang", FluentIcons.Calendar, colors.commandBarChipBg, colors.commandBarContent, onCustomerExtendExpired)
+                        CommandChip("Reset Poin", FluentIcons.ArrowSync, FluentRose.copy(alpha = 0.18f), Color(0xFFFCA5A5), onCustomerResetPoints)
+                    }
+                    MasterTab.SUPPLIERS -> {
+                        CommandChip("Ubah Massal", FluentIcons.Edit, FluentBlue, Color.White, onSupplierOptions)
+                    }
+                    MasterTab.EMPLOYEES -> {
+                        CommandChip("Ubah Massal", FluentIcons.Edit, FluentBlue, Color.White, onEmployeeOptions)
+                        CommandChip("Reset Poin", FluentIcons.ArrowSync, FluentRose.copy(alpha = 0.18f), Color(0xFFFCA5A5), onEmployeeResetPoints)
+                    }
+                }
+                if (tab != MasterTab.ITEMS) {
+                    CommandChip("Aktifkan", FluentIcons.CheckmarkCircleFilled, FluentEmerald.copy(alpha = 0.24f), Color(0xFF86EFAC), onBulkActivate)
+                    CommandChip("Nonaktifkan", FluentIcons.Dismiss, colors.commandBarChipBg, colors.commandBarContent, onBulkDeactivate)
+                }
+                CommandChip(
+                    label = if (tab == MasterTab.EMPLOYEES) "Ekspor CSV" else "Ekspor",
+                    iconRes = FluentIcons.Download,
+                    background = colors.commandBarChipBg,
+                    contentColor = colors.commandBarContent,
+                    onClick = onBulkExport
+                )
+                CommandChip("Hapus", FluentIcons.Delete, FluentRose.copy(alpha = 0.22f), Color(0xFFFCA5A5), onBulkDelete)
             }
         }
     }
@@ -637,17 +1060,128 @@ private fun CommandChip(
     onClick: () -> Unit
 ) {
     Surface(
-        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onClick),
         shape = RoundedCornerShape(8.dp),
         color = background
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             FluentIcon(resId = iconRes, tint = contentColor, modifier = Modifier.size(14.dp))
-            Text(label, color = contentColor, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = label,
+                color = contentColor,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingSalesBulkCommandBar(
+    count: Int,
+    onExportCsv: () -> Unit,
+    onClear: () -> Unit
+) {
+    val colors = FluentTheme.colors
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("sales_bulk_command_bar"),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.commandBarBg,
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(FluentBlue),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = count.toString(),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CommandChip("Ekspor CSV", FluentIcons.Download, FluentBlue, Color.White, onExportCsv)
+                CommandChip("Batal Pilih", FluentIcons.Dismiss, colors.commandBarChipBg, colors.commandBarContent, onClear)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingPurchasingBulkCommandBar(
+    count: Int,
+    showPoActions: Boolean,
+    onBulkReceive: () -> Unit,
+    onExportCsv: () -> Unit,
+    onBulkDelete: () -> Unit
+) {
+    val colors = FluentTheme.colors
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("po_bulk_command_bar"),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.commandBarBg,
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(FluentBlue),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = count.toString(),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (showPoActions) {
+                    CommandChip("Terima PO", FluentIcons.CheckmarkCircleFilled, FluentEmerald, Color.White, onBulkReceive)
+                }
+                CommandChip("Ekspor CSV", FluentIcons.Download, FluentBlue, Color.White, onExportCsv)
+                if (showPoActions) {
+                    CommandChip("Hapus PO", FluentIcons.Delete, FluentRose.copy(alpha = 0.22f), Color(0xFFFCA5A5), onBulkDelete)
+                }
+            }
         }
     }
 }

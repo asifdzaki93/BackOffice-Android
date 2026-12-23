@@ -1,0 +1,254 @@
+name: Build APK
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Tipe build yang dijalankan"
+        required: true
+        default: "debug"
+        type: choice
+        options:
+          - debug
+          - release
+      run_tests:
+        description: "Jalankan ./gradlew testDebugUnitTest sebelum build APK"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  debug:
+    name: Build Debug APK & Unit Tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') && (github.event_name != 'workflow_dispatch' || inputs.build_type == 'debug') }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Gradle/AGP runtime)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK (API 37)
+        uses: android-actions/setup-android@v4
+        with:
+          packages: |
+            platform-tools
+            platforms;android-37
+            build-tools;37.0.0
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Prepare .env for Secrets Gradle Plugin
+        env:
+          ENV_FILE: ${{ secrets.ENV_FILE }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "${ENV_FILE}" ]; then
+            printf '%s\n' "${ENV_FILE}" > .env
+            echo "Created .env from GitHub Secret ENV_FILE."
+          elif [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+            echo "Created .env from .env.example."
+          elif [ ! -f .env ]; then
+            touch .env
+            echo "Created empty .env."
+          fi
+
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64}" ] && [ ! -f app/google-services.json ]; then
+            echo "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '\r\n' | base64 --decode > app/google-services.json
+            echo "Decoded app/google-services.json from GitHub Secret."
+          fi
+
+      - name: Ensure debug.keystore is available
+        run: |
+          if [ -f debug.keystore ]; then
+            echo "Using existing committed debug.keystore."
+          elif [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
+            echo "Restored debug.keystore from debug.keystore.base64."
+          else
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated debug.keystore via keytool."
+          fi
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Run Unit Tests (testDebugUnitTest)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Upload Unit Test Report
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.run_tests) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BackOffice-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Build Signed Release APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.build_type == 'release') }}
+
+    steps:
+      - name: Validate required release signing secrets
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          missing=""
+          [ -z "${RELEASE_KEYSTORE_BASE64}" ] && missing="$missing RELEASE_KEYSTORE_BASE64"
+          [ -z "${RELEASE_STORE_PASSWORD}" ] && missing="$missing RELEASE_STORE_PASSWORD"
+          [ -z "${RELEASE_KEY_PASSWORD}" ] && missing="$missing RELEASE_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required GitHub Secrets for release signing:$missing"
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Gradle/AGP runtime)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK (API 37)
+        uses: android-actions/setup-android@v4
+        with:
+          packages: |
+            platform-tools
+            platforms;android-37
+            build-tools;37.0.0
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Prepare .env for Secrets Gradle Plugin
+        env:
+          ENV_FILE: ${{ secrets.ENV_FILE }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "${ENV_FILE}" ]; then
+            printf '%s\n' "${ENV_FILE}" > .env
+            echo "Created .env from GitHub Secret ENV_FILE."
+          elif [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+            echo "Created .env from .env.example."
+          elif [ ! -f .env ]; then
+            touch .env
+            echo "Created empty .env."
+          fi
+
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64}" ] && [ ! -f app/google-services.json ]; then
+            echo "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '\r\n' | base64 --decode > app/google-services.json
+            echo "Decoded app/google-services.json from GitHub Secret."
+          fi
+
+      - name: Ensure debug.keystore is available for unit tests
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        run: |
+          if [ -f debug.keystore ]; then
+            echo "Using existing committed debug.keystore."
+          elif [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
+            echo "Restored debug.keystore from debug.keystore.base64."
+          else
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated debug.keystore via keytool."
+          fi
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Run Unit Tests (testDebugUnitTest)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Decode Release Keystore to temporary file
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          echo "${RELEASE_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 --decode > "${{ runner.temp }}/release-upload.jks"
+          test -s "${{ runner.temp }}/release-upload.jks"
+
+      - name: Build Signed Release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release-upload.jks
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Clean up temporary Release Keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/release-upload.jks"
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BackOffice-release-apk-${{ github.ref_name }}
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Create GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        uses: softprops/action-gh-release@v3
+        with:
+          files: app/build/outputs/apk/release/*.apk
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}

@@ -102,9 +102,9 @@ class OperationalRepository(
     private val apiClient: KasirApiClient
 ) {
     // ─── RBAC / Menu Permissions ─────────────────────────────────────────────
-    suspend fun fetchMyMenuPermissions(userRole: String): ApiResult<RbacPermissions> {
+    suspend fun fetchMyMenuPermissions(userRole: String): ApiResult<RbacPermissions> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getMyMenus() }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val nodes = FlexibleJson.extractArray(res.data, "menus", "data", "items")
                 val allowed = mutableSetOf<String>()
@@ -133,9 +133,9 @@ class OperationalRepository(
     }
 
     // ─── Home: Reminders & Recent Sales ──────────────────────────────────────
-    suspend fun fetchHomeReminders(): ApiResult<List<HomeReminderItem>> {
+    suspend fun fetchHomeReminders(): ApiResult<List<HomeReminderItem>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getDashboardReminders() }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val root = FlexibleJson.extractObject(res.data, "data", "result")
                 val reminders = mutableListOf<HomeReminderItem>()
@@ -257,9 +257,9 @@ class OperationalRepository(
         }
     }
 
-    suspend fun fetchRecentSales(fromIso: String?, toIso: String?, limit: Int = 8): ApiResult<List<HomeRecentSaleItem>> {
+    suspend fun fetchRecentSales(fromIso: String?, toIso: String?, limit: Int = 8): ApiResult<List<HomeRecentSaleItem>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getSales(from = fromIso, to = toIso, page = 1, limit = limit) }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "sales", "items", "data").take(limit).map { n ->
                     val id = n.str("NOTRANS", "notrans", "id", default = "-")
@@ -288,14 +288,14 @@ class OperationalRepository(
     }
 
     // ─── Barcode Scan Lookup (Stock Opname) ──────────────────────────────────
-    suspend fun scanItemByCode(code: String): ApiResult<ScannedProductResult> {
+    suspend fun scanItemByCode(code: String): ApiResult<ScannedProductResult> = withContext(Dispatchers.Default) {
         val clean = code.trim()
-        if (clean.isEmpty()) return ApiResult.HttpError(400, "Kode barcode kosong.")
+        if (clean.isEmpty()) return@withContext ApiResult.HttpError(400, "Kode barcode kosong.")
         val res = safeJsonCall { apiClient.api.scanItemByCode(clean) }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val node = FlexibleJson.extractObject(res.data, "item", "data", "result")
-                    ?: return ApiResult.HttpError(404, "Barang dengan kode $clean tidak ditemukan.")
+                    ?: return@withContext ApiResult.HttpError(404, "Barang dengan kode $clean tidak ditemukan.")
                 val kode = node.str("KODE_BARANG", "kodeBarang", "kode", "id")
                 val nama = node.str("NAMA_BARANG", "namaBarang", "nama")
                 if (kode.isBlank() && nama.isBlank()) {
@@ -365,9 +365,9 @@ class OperationalRepository(
             )
         }
 
-    suspend fun fetchCustomerLoyaltyHistory(kode: String, fallbackName: String, fallbackPoints: Int, fallbackExp: String): ApiResult<CustomerLoyaltyHistory> {
+    suspend fun fetchCustomerLoyaltyHistory(kode: String, fallbackName: String, fallbackPoints: Int, fallbackExp: String): ApiResult<CustomerLoyaltyHistory> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getCustomerLoyaltyHistory(kode) }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val root = FlexibleJson.extractObject(res.data, "data", "result")
                 val entries = (root?.array("history", "entries", "logs", "transactions", "items")
@@ -410,7 +410,7 @@ class OperationalRepository(
         }
 
     // ─── Inventory: Gudang Stock, Kartu Stok, Opname, Mutations ──────────────
-    suspend fun fetchGudangStock(gudang: String?, query: String?, page: Int = 1, limit: Int = 40): ApiResult<PagedListResult<GudangStockRow>> {
+    suspend fun fetchGudangStock(gudang: String?, query: String?, page: Int = 1, limit: Int = 40): ApiResult<PagedListResult<GudangStockRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall {
             apiClient.api.getGudangStock(
                 gudang = gudang?.takeIf { it.isNotBlank() && it != "Semua" }?.let {
@@ -421,7 +421,7 @@ class OperationalRepository(
                 limit = limit
             )
         }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val lookup = MasterLookupStore.current
                 val rows = FlexibleJson.extractArray(res.data, "items", "data", "rows").map { n ->
@@ -442,9 +442,9 @@ class OperationalRepository(
         }
     }
 
-    suspend fun fetchKartuStok(kodeBarang: String, page: Int = 1, limit: Int = 40): ApiResult<PagedListResult<KartuStokRow>> {
+    suspend fun fetchKartuStok(kodeBarang: String, page: Int = 1, limit: Int = 40): ApiResult<PagedListResult<KartuStokRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getKartuStok(kodeBarang = kodeBarang.trim(), page = page, limit = limit) }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "items", "data", "rows").map { n ->
                     val masuk = n.dbl("STOK_MASUK", "masuk", "MASUK")
@@ -480,9 +480,9 @@ class OperationalRepository(
     suspend fun submitWarehouseMutation(req: WarehouseMutationRequest): ApiResult<String> =
         safeJsonCall { apiClient.api.postWarehouseMutation(req) }
 
-    suspend fun fetchBranchMutations(): ApiResult<List<BranchMutationRow>> {
+    suspend fun fetchBranchMutations(): ApiResult<List<BranchMutationRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getBranchMutations() }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "items", "data", "rows").map { n ->
                     BranchMutationRow(
@@ -506,9 +506,9 @@ class OperationalRepository(
         safeJsonCall { apiClient.api.postBranchMutation(req) }
 
     // ─── Promo & Voucher (4 Kategori: Qty, Promo, Total, Bonus) ─────────────
-    suspend fun fetchPromos(): ApiResult<List<PromoQtyRow>> {
+    suspend fun fetchPromos(): ApiResult<List<PromoQtyRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getPromos() }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val root = FlexibleJson.extractObject(res.data, "data", "result")
                 val combined = mutableListOf<PromoQtyRow>()
@@ -577,9 +577,9 @@ class OperationalRepository(
             apiClient.api.savePromoQty(normalized)
         }
 
-    suspend fun fetchVouchers(): ApiResult<List<VoucherRow>> {
+    suspend fun fetchVouchers(): ApiResult<List<VoucherRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getVouchers() }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "vouchers", "items", "data").map { n ->
                     VoucherRow(
@@ -611,9 +611,9 @@ class OperationalRepository(
         }
 
     // ─── Master Reference Entities (8 Entitas di Menu Lainnya) ───────────────
-    suspend fun fetchMasterReferences(type: ReferenceEntityType): ApiResult<List<ReferenceRow>> {
+    suspend fun fetchMasterReferences(type: ReferenceEntityType): ApiResult<List<ReferenceRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getMasterReferences(type.endpointKey) }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, type.endpointKey, "items", "data").map { n ->
                     val kode = when (type) {
@@ -714,9 +714,9 @@ class OperationalRepository(
         safeJsonCall { apiClient.api.deleteMasterReference(type.endpointKey, kode.trim()) }
 
     // ─── Finance / Cash ──────────────────────────────────────────────────────
-    suspend fun fetchPettyCash(kelompok: String): ApiResult<List<PettyCashRow>> {
+    suspend fun fetchPettyCash(kelompok: String): ApiResult<List<PettyCashRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getPettyCash(kelompok.trim().ifBlank { "Kantor" }) }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "items", "data", "rows").map { n ->
                     val jenis = n.str("JENIS", "jenis", default = "KELUAR")
@@ -753,9 +753,9 @@ class OperationalRepository(
     suspend fun transferCash(from: String, to: String, nominal: Double, keterangan: String): ApiResult<String> =
         safeJsonCall { apiClient.api.transferCash(from, to, nominal, keterangan) }
 
-    suspend fun fetchShifts(): ApiResult<List<CashShiftRow>> {
+    suspend fun fetchShifts(): ApiResult<List<CashShiftRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getShifts() }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "shifts", "items", "data").map { n ->
                     CashShiftRow(
@@ -785,9 +785,9 @@ class OperationalRepository(
     suspend fun closeShift(tid: String, req: CloseShiftRequest): ApiResult<String> =
         safeJsonCall { apiClient.api.closeShift(tid, req) }
 
-    suspend fun fetchDeposits(): ApiResult<List<CashDepositRow>> {
+    suspend fun fetchDeposits(): ApiResult<List<CashDepositRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getDeposits() }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "deposits", "items", "data").map { n ->
                     CashDepositRow(
@@ -810,9 +810,9 @@ class OperationalRepository(
         safeJsonCall { apiClient.api.saveDeposit(req) }
 
     // ─── Admin: Users, Menu Permissions, Store Settings, Logs, Backups ───────
-    suspend fun fetchAdminUsers(): ApiResult<List<AdminUserRow>> {
+    suspend fun fetchAdminUsers(): ApiResult<List<AdminUserRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getAdminUsers() }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "users", "items", "data").map { n ->
                     AdminUserRow(
@@ -837,9 +837,9 @@ class OperationalRepository(
     suspend fun deactivateAdminUser(usrId: String): ApiResult<String> =
         safeJsonCall { apiClient.api.deactivateAdminUser(usrId) }
 
-    suspend fun fetchAdminUserMenus(usrId: String): ApiResult<List<AdminMenuEntry>> {
+    suspend fun fetchAdminUserMenus(usrId: String): ApiResult<List<AdminMenuEntry>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getAdminUserMenus(usrId) }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "menus", "items", "data").map { n ->
                     val id = n.str("ID_MENU", "idMenu", "kode", "id")
@@ -866,9 +866,9 @@ class OperationalRepository(
             )
         }
 
-    suspend fun fetchStoreSettings(): ApiResult<ServerStoreSettings> {
+    suspend fun fetchStoreSettings(): ApiResult<ServerStoreSettings> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getAppSettings() }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val n = FlexibleJson.extractObject(res.data, "data", "settings", "result")
                 ApiResult.Success(
@@ -903,7 +903,7 @@ class OperationalRepository(
         page: Int = 1,
         limit: Int = 50,
         sortDesc: Boolean = true
-    ): ApiResult<PagedListResult<AuditLogRow>> {
+    ): ApiResult<PagedListResult<AuditLogRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall {
             apiClient.api.getAdminLogs(
                 q = query?.trim()?.takeIf { it.isNotBlank() },
@@ -913,7 +913,7 @@ class OperationalRepository(
                 sortDir = if (sortDesc) "desc" else "asc"
             )
         }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "logs", "items", "data").map { n ->
                     AuditLogRow(
@@ -931,9 +931,9 @@ class OperationalRepository(
         }
     }
 
-    suspend fun fetchAdminBackups(): ApiResult<List<BackupFileRow>> {
+    suspend fun fetchAdminBackups(): ApiResult<List<BackupFileRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getAdminBackups() }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "backups", "items", "data").map { n ->
                     BackupFileRow(
@@ -959,9 +959,9 @@ class OperationalRepository(
         safeJsonCall { apiClient.api.recalcKartuStok() }
 
     // ─── Admin Excel 8-Sheet Export / Template / Import ──────────────────────
-    suspend fun fetchAdminExcelMetadata(): ApiResult<ExcelMetadataResponse> {
+    suspend fun fetchAdminExcelMetadata(): ApiResult<ExcelMetadataResponse> = withContext(Dispatchers.Default) {
         val res = safeJsonCall { apiClient.api.getAdminExcelMetadata() }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val parsed = runCatching { ExcelTransferRules.parseMetadata(res.data) }
                     .getOrElse { ExcelMetadataResponse(sheets = ExcelTransferRules.DEFAULT_SHEETS) }
@@ -1117,12 +1117,12 @@ class OperationalRepository(
     suspend fun changeMyPassword(newPassword: String): ApiResult<String> =
         safeJsonCall { apiClient.api.changePassword(SetApiPasswordRequest(newPassword = newPassword)) }
 
-    suspend fun fetchNextItemPlu(divisi: String?, kelompok: String?): ApiResult<String> {
+    suspend fun fetchNextItemPlu(divisi: String?, kelompok: String?): ApiResult<String> = withContext(Dispatchers.Default) {
         val lookup = MasterLookupStore.current
         val divCode = divisi?.takeIf { it.isNotBlank() }?.let { lookup.resolveDivisionCode(it).ifBlank { it } }
         val grpCode = kelompok?.takeIf { it.isNotBlank() }?.let { lookup.resolveGroupCode(it).ifBlank { it } }
         val res = safeJsonCall { apiClient.api.getNextItemPlu(divisi = divCode, kelompok = grpCode) }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val obj = FlexibleJson.extractObject(res.data, "data", "result")
                 val code = obj?.str("nextPlu", "kodeBarang", "kode", "plu", "value").orEmpty()
@@ -1135,7 +1135,7 @@ class OperationalRepository(
         }
     }
 
-    suspend fun fetchNextPartnerCode(entity: String): ApiResult<String> {
+    suspend fun fetchNextPartnerCode(entity: String): ApiResult<String> = withContext(Dispatchers.Default) {
         val res = safeJsonCall {
             when (entity) {
                 "customers" -> apiClient.api.getNextCustomerCode()
@@ -1143,7 +1143,7 @@ class OperationalRepository(
                 else -> apiClient.api.getNextEmployeeCode()
             }
         }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val obj = FlexibleJson.extractObject(res.data, "data", "result")
                 val code = obj?.str(
@@ -1164,7 +1164,7 @@ class OperationalRepository(
         mode: String,
         value: Double,
         roundingStep: Int
-    ): ApiResult<List<BulkPricingPreviewRow>> {
+    ): ApiResult<List<BulkPricingPreviewRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall {
             apiClient.api.bulkItemPricing(
                 BulkItemPricingRequest(
@@ -1176,7 +1176,7 @@ class OperationalRepository(
                 )
             )
         }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val root = FlexibleJson.extractObject(res.data, "data", "result")
                 val arr = root?.array("preview", "items", "rows", "changes")
@@ -1219,10 +1219,10 @@ class OperationalRepository(
     }
 
     // ─── Item Advanced Detail: Level/Tier Pricing, Multi-Unit, Bundle ────────
-    suspend fun fetchItemAdvancedDetail(kodeBarang: String): ApiResult<ItemAdvancedDetail> {
+    suspend fun fetchItemAdvancedDetail(kodeBarang: String): ApiResult<ItemAdvancedDetail> = withContext(Dispatchers.Default) {
         val clean = kodeBarang.trim()
         val res = safeJsonCall { apiClient.api.getItemDetail(clean) }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val root = FlexibleJson.extractObject(res.data, "data", "result")
                 val itemNode = root?.obj("item", "barang") ?: root
@@ -1391,14 +1391,14 @@ class OperationalRepository(
         supplierCodeOrName: String? = null,
         divisi: String? = null,
         kelompok: String? = null
-    ): ApiResult<List<LowStockSuggestionRow>> {
+    ): ApiResult<List<LowStockSuggestionRow>> = withContext(Dispatchers.Default) {
         val supParam = supplierCodeOrName?.trim()?.takeIf { it.isNotBlank() && it != "-" }?.let {
             MasterLookupStore.current.resolveSupplierCode(it).ifBlank { it }
         }
         val res = safeJsonCall {
             apiClient.api.getLowStockSuggestions(supplier = supParam, divisi = divisi, kelompok = kelompok)
         }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val lookup = MasterLookupStore.current
                 val rows = FlexibleJson.extractArray(res.data, "items", "suggestions", "data").map { n ->
@@ -1431,11 +1431,11 @@ class OperationalRepository(
         }
     }
 
-    suspend fun fetchPayablesBySupplier(supplierCodeOrName: String): ApiResult<List<SupplierOpenPayableRow>> {
+    suspend fun fetchPayablesBySupplier(supplierCodeOrName: String): ApiResult<List<SupplierOpenPayableRow>> = withContext(Dispatchers.Default) {
         val supCode = MasterLookupStore.current.resolveSupplierCode(supplierCodeOrName.trim())
             .ifBlank { supplierCodeOrName.trim() }
         val res = safeJsonCall { apiClient.api.getPayablesBySupplier(supCode) }
-        return when (res) {
+        when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "items", "payables", "data").map { n ->
                     val jmlBayar = n.lng("JMLBAYAR", "jmlBayar", "total")

@@ -111,16 +111,24 @@ fun HomeScreen(
     var showCustomRangeSheet by remember { mutableStateOf(false) }
 
     // Nilai nyata dari server; saat server offline / kosong tampilkan 0 (tanpa data dummy)
-    val effectiveStockValue = dashboard.stockValue
-        ?: if (isServerOnline) items.sumOf { it.cost * it.stock.coerceAtLeast(0) } else 0L
-    val effectiveLowStockCount = dashboard.lowStockCount
-        ?: if (isServerOnline) items.count { com.example.data.StockPolicy.isNeedsReorder(it) } else 0
+    val effectiveStockValue = remember(dashboard.stockValue, isServerOnline, items) {
+        dashboard.stockValue
+            ?: if (isServerOnline) items.sumOf { it.cost * it.stock.coerceAtLeast(0) } else 0L
+    }
+    val effectiveLowStockCount = remember(dashboard.lowStockCount, isServerOnline, items) {
+        dashboard.lowStockCount
+            ?: if (isServerOnline) items.count { com.example.data.StockPolicy.isNeedsReorder(it) } else 0
+    }
 
     val pendingPos = remember(purchaseOrders) { purchaseOrders.filter { it.status != "Diterima" } }
-    val effectiveActivePoCount = dashboard.activePoCount
-        ?: if (isServerOnline) pendingPos.size else 0
-    val effectiveActivePoValue = dashboard.activePoValue
-        ?: if (isServerOnline) pendingPos.sumOf { it.total } else 0L
+    val effectiveActivePoCount = remember(dashboard.activePoCount, isServerOnline, pendingPos) {
+        dashboard.activePoCount
+            ?: if (isServerOnline) pendingPos.size else 0
+    }
+    val effectiveActivePoValue = remember(dashboard.activePoValue, isServerOnline, pendingPos) {
+        dashboard.activePoValue
+            ?: if (isServerOnline) pendingPos.sumOf { it.total } else 0L
+    }
 
     val revenueDeltaText = if (dashboard.revenueDeltaPct != null) {
         HomeDashboardParser.formatDeltaText(dashboard.revenueDeltaPct)

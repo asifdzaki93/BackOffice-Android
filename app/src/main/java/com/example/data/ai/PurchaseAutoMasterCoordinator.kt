@@ -134,7 +134,9 @@ class PurchaseAutoMasterCoordinator(
     suspend fun searchItemsByKeywords(
         rawItemName: String,
         localItems: List<MasterItemEntity>,
-        extraKeywords: List<String> = emptyList()
+        extraKeywords: List<String> = emptyList(),
+        maxKeywords: Int = 5,
+        persistToDao: Boolean = true
     ): List<MasterItemEntity> {
         val byId = linkedMapOf<String, MasterItemEntity>()
         localItems.forEach { byId[it.id] = it }
@@ -143,7 +145,7 @@ class PurchaseAutoMasterCoordinator(
             val baseKeywords = ReceiptMasterMatcher.buildItemSearchKeywords(rawItemName)
             val keywords = (extraKeywords.map { it.trim() }.filter { it.length >= 2 } + baseKeywords)
                 .distinctBy { it.lowercase() }
-                .take(5)
+                .take(maxKeywords.coerceIn(1, 5))
             val discovered = mutableListOf<MasterItemEntity>()
             for (kw in keywords) {
                 val res = safeJsonCall {
@@ -166,7 +168,7 @@ class PurchaseAutoMasterCoordinator(
                     }
                 }
             }
-            if (discovered.isNotEmpty()) {
+            if (persistToDao && discovered.isNotEmpty()) {
                 dao.upsertItems(discovered.distinctBy { it.id })
             }
         }
@@ -449,13 +451,14 @@ class PurchaseAutoMasterCoordinator(
                     isActive = true
                 )
 
+                onProgress("2/3 Menyiapkan produk (${i + 1}/${updatedLines.size}): ${desiredName.take(18)}...")
                 if (apiClient.hasToken()) {
                     val req = KasirDtoMappers.toUpsertItemRequest(
                         e = newItem,
                         lookups = currentLookups
                     ).copy(
-                        alias = cleanAlias.ifBlank { null },
-                        barcode = cleanBarcode.ifBlank { null },
+                        alias = cleanAlias.take(30).ifBlank { null },
+                        barcode = cleanBarcode.take(20).ifBlank { null },
                         pemasok = validSupplierCode,
                         satuan = validUnit,
                         divisi = validDiv?.takeIf { it.isNotBlank() },
@@ -463,10 +466,49 @@ class PurchaseAutoMasterCoordinator(
                         kodeRak = validRack?.takeIf { it.isNotBlank() }
                     )
                     var itemCall = safeJsonCall { apiClient.api.upsertItem(req) }
-                    if (itemCall is ApiResult.HttpError && itemCall.code >= 500 && req.kodeRak != null) {
-                        val retryNoRack = safeJsonCall { apiClient.api.upsertItem(req.copy(kodeRak = null)) }
-                        if (retryNoRack is ApiResult.Success) {
-                            itemCall = retryNoRack
+                    if (itemCall is ApiResult.HttpError && itemCall.code >= 500) {
+                        val retryVariants = listOf(
+                            // Retry 1: bersihkan kodeRak & margin (cegah NUMERIC overflow / FK rak)
+                            req.copy(kodeRak = null, margin = null),
+                            // Retry 2: bersihkan field opsional & potong kodeCari (cegah string truncation / FK pemasok)
+                            req.copy(
+                                kodeCari = req.kodeBarang?.take(12),
+                                alias = null,
+                                barcode = null,
+                                barcode2 = null,
+                                kodeRak = null,
+                                pemasok = null,
+                                margin = null,
+                                keterangan = null
+                            ),
+                            // Retry 3: payload inti minimum tanpa kodeCari/jenis opsional
+                            req.copy(
+                                kodeCari = null,
+                                namaBarang = desiredName.take(40),
+                                alias = null,
+                                barcode = null,
+                                barcode2 = null,
+                                kodeRak = null,
+                                pemasok = null,
+                                jenis = null,
+                                margin = null,
+                                keterangan = null
+                            )
+                        )
+                        for (variant in retryVariants) {
+                            val retryCall = safeJsonCall { apiClient.api.upsertItem(variant) }
+                            if (retryCall is ApiResult.Success) {
+                                itemCall = retryCall
+                                break
+                            }
+                            if (retryCall is ApiResult.Unauthorized || retryCall is ApiResult.NetworkError) {
+                                itemCall = retryCall
+                                break
+                            }
+                            if (retryCall is ApiResult.HttpError && retryCall.code < 500) {
+                                itemCall = retryCall
+                                break
+                            }
                         }
                     }
                     when (itemCall) {
@@ -502,7 +544,7 @@ class PurchaseAutoMasterCoordinator(
                         is ApiResult.HttpError -> {
                             workingDraft = workingDraft.copy(lines = updatedLines.toList())
                             val diagSuffix = if (itemCall.code >= 500 && itemCall.message.contains("HTTP 500")) {
-                                " [PLU=${req.kodeBarang}, Div=${req.divisi ?: "-"}, Kel=${req.kelompok ?: "-"}, Sat=${req.satuan ?: "-"}, Sup=${req.pemasok ?: "-"}]"
+                                " [PLU=${req.kodeBarang}, Div=${req.divisi ?: "-"}, Kel=${req.kelompok ?: "-"}, Sat=${req.satuan ?: "-"}, Sup=${req.pemasok ?: "-"}, Margin=${req.margin?.toString() ?: "-"}]"
                             } else ""
                             return GoodsReceiptCommitResult(
                                 mutation = MutationResult(

@@ -149,4 +149,64 @@ data class GoodsReceiptDraft(
             val diff = grandTotalFor(ReceiptMode.ACTUAL) - grandTotalFor(ReceiptMode.ESTIMATE)
             return diff.takeIf { it != 0L }
         }
+
+    val suspiciousSmallPriceLineCount: Int
+        get() = lines.count { line ->
+            val buy = line.unitPriceFor(ReceiptMode.ACTUAL) ?: 0L
+            buy in 1L..499L
+        }
+
+    val hasSuspiciousSmallBuyPrices: Boolean
+        get() {
+            val pricedLines = lines.filter { (it.unitPriceFor(ReceiptMode.ACTUAL) ?: 0L) > 0L }
+            if (pricedLines.isEmpty()) return false
+            val smallCount = suspiciousSmallPriceLineCount
+            val hasExtremeMargin = pricedLines.any { (it.marginPercent(ReceiptMode.ACTUAL) ?: 0.0) > 500.0 }
+            return (pricedLines.size <= 2 && smallCount >= 1) ||
+                smallCount >= 2 ||
+                (smallCount >= 1 && hasExtremeMargin)
+        }
+
+    fun multiplySuspiciousSmallPricesByThousand(): GoodsReceiptDraft {
+        val updatedLines = lines.map { line ->
+            val buy = line.actualUnitPrice ?: line.estimatedUnitPrice ?: 0L
+            if (buy !in 1L..499L) {
+                line
+            } else {
+                val fixedBuy = buy * 1000L
+                val curSell = line.effectiveSellPrice
+                val fixedSell = when {
+                    curSell in 1L..499L -> curSell * 1000L
+                    curSell > 0L && curSell >= fixedBuy -> curSell
+                    else -> {
+                        val raw = fixedBuy * 1.15
+                        (((raw + 99.0).toLong() / 100L) * 100L).coerceAtLeast(fixedBuy)
+                    }
+                }
+                line.copy(
+                    actualUnitPrice = fixedBuy,
+                    estimatedUnitPrice = line.estimatedUnitPrice?.let { if (it in 1L..499L) it * 1000L else it },
+                    sellPrice = fixedSell,
+                    stagingSellPrice = fixedSell
+                )
+            }
+        }
+        val fixedReported = reportedReceiptTotal?.let { if (it in 1L..4999L) it * 1000L else it }
+        val fixedDiscount = if (discount in 1L..499L) discount * 1000L else discount
+        val fixedOther = if (otherCost in 1L..499L) otherCost * 1000L else otherCost
+        val newDraft = copy(
+            lines = updatedLines,
+            reportedReceiptTotal = fixedReported,
+            discount = fixedDiscount,
+            otherCost = fixedOther
+        )
+        val newGrand = newDraft.grandTotalFor(ReceiptMode.ACTUAL)
+        val curPaid = paidAmountText.toLongOrNull()
+        val fixedPaid = when {
+            curPaid != null && curPaid in 1L..4999L && paymentMethod.equals("Cash", true) -> newGrand.toString()
+            curPaid != null && curPaid in 1L..4999L -> (curPaid * 1000L).toString()
+            else -> paidAmountText
+        }
+        return newDraft.copy(paidAmountText = fixedPaid)
+    }
 }

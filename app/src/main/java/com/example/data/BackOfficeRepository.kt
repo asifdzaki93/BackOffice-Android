@@ -26,6 +26,7 @@ import com.example.data.api.BatchPayRequest
 import com.example.data.api.BulkDeleteRequest
 import com.example.data.api.BulkItemStatusRequest
 import com.example.data.api.BulkReceiveRequest
+import com.example.data.api.BundleAndReturnRules
 import com.example.data.api.ConditionalJsonResult
 import com.example.data.api.CreatePurchaseRequest
 import com.example.data.api.FlexibleJson
@@ -63,10 +64,14 @@ import com.example.data.api.safePdfCall
 import com.example.ui.FilterDateUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import kotlin.math.roundToLong
 
@@ -224,7 +229,7 @@ class BackOfficeRepository(
         poCustomFromIso: String = "",
         poCustomToIso: String = "",
         forceRefresh: Boolean = false
-    ): ApiResult<SyncSummary> = coroutineScope {
+    ): ApiResult<SyncSummary> = withContext(Dispatchers.Default) { coroutineScope {
         if (!apiClient.hasToken()) {
             return@coroutineScope ApiResult.Unauthorized("Belum ada token sesi. Silakan masuk kembali.")
         }
@@ -412,8 +417,7 @@ class BackOfficeRepository(
         if (suppliersRes != null) {
             if (suppliersRes is ApiResult.Success) {
                 val parsed = KasirDtoMappers.parseSuppliers(suppliersRes.data)
-                dao.clearSuppliers()
-                if (parsed.isNotEmpty()) dao.upsertSuppliers(parsed)
+                dao.replaceAllSuppliers(parsed)
                 suppliersCount = parsed.size
                 parsedSuppliersForLookup = parsed
             } else {
@@ -445,8 +449,7 @@ class BackOfficeRepository(
             is ConditionalJsonResult.Modified -> {
                 SyncCacheState.itemsEtag = itemsRes.etag
                 val parsed = KasirDtoMappers.parseItems(itemsRes.body, activeLookups)
-                dao.clearItems()
-                if (parsed.isNotEmpty()) dao.upsertItems(parsed)
+                dao.replaceAllItems(parsed)
                 itemsCount = parsed.size
             }
             ConditionalJsonResult.NotModified, null -> {
@@ -458,8 +461,7 @@ class BackOfficeRepository(
         if (customersRes != null) {
             if (customersRes is ApiResult.Success) {
                 val parsed = KasirDtoMappers.parseCustomers(customersRes.data)
-                dao.clearCustomers()
-                if (parsed.isNotEmpty()) dao.upsertCustomers(parsed)
+                dao.replaceAllCustomers(parsed)
                 customersCount = parsed.size
             } else {
                 warnings += "Pelanggan"
@@ -471,8 +473,7 @@ class BackOfficeRepository(
         if (employeesRes != null) {
             if (employeesRes is ApiResult.Success) {
                 val parsed = KasirDtoMappers.parseEmployees(employeesRes.data)
-                dao.clearEmployees()
-                if (parsed.isNotEmpty()) dao.upsertEmployees(parsed)
+                dao.replaceAllEmployees(parsed)
                 employeesCount = parsed.size
             } else {
                 warnings += "Karyawan"
@@ -493,10 +494,15 @@ class BackOfficeRepository(
             val salesRaw = (salesRes as? ApiResult.Success)?.data.orEmpty()
             val receivablesRaw = (receivablesRes as? ApiResult.Success)?.data
             syncReceivableMeta = KasirDtoMappers.parseReceivableCreditMetaMap(receivablesRaw)
-            val pageRowsOnly = if (salesRaw.isNotBlank()) KasirDtoMappers.parseSales(salesRaw, null) else emptyList()
+            val returnedSalesRows = if (salesRaw.isNotBlank()) {
+                FlexibleJson.extractArray(salesRaw, "sales", "items", "data").count { n ->
+                    val id = n.str("notrans", "noTrans", "noFaktur", "id", default = "")
+                    id.isNotBlank() && !BundleAndReturnRules.isReturnSalesId(id)
+                }
+            } else 0
             val pageMeta = KasirDtoMappers.parseSalesPagination(
                 salesRawJson = salesRaw,
-                returnedRows = pageRowsOnly.size,
+                returnedRows = returnedSalesRows,
                 page = 1,
                 limit = 100
             )
@@ -515,8 +521,7 @@ class BackOfficeRepository(
                     s.copy(itemsSummary = existingSummaryById[s.id].orEmpty())
                 } else s
             }
-            dao.clearSales()
-            if (parsed.isNotEmpty()) dao.upsertSales(parsed)
+            dao.replaceAllSales(parsed)
             salesCount = parsed.size
             salesTotalCount = maxOf(pageMeta.total, salesMeta.totalCount, parsed.size)
             salesHasMore = pageMeta.hasMore
@@ -535,10 +540,15 @@ class BackOfficeRepository(
             val allRaw = (purchasesRes as? ApiResult.Success)?.data.orEmpty()
             val pendingRaw = (pendingPosRes as? ApiResult.Success)?.data
             val payablesRaw = (payablesRes as? ApiResult.Success)?.data
-            val pageRowsOnly = if (allRaw.isNotBlank()) KasirDtoMappers.parsePurchaseOrders(allRaw, null, null, activeLookups) else emptyList()
+            val returnedPurchaseRows = if (allRaw.isNotBlank()) {
+                FlexibleJson.extractArray(allRaw, "receipts", "orders", "purchases", "items", "data").count { n ->
+                    val poNo = n.str("notrans", "noTrans", "poNumber", "noFaktur", "id", default = "")
+                    poNo.isNotBlank() && !BundleAndReturnRules.isReturnPurchaseId(poNo)
+                }
+            } else 0
             val poPageMeta = KasirDtoMappers.parsePurchasingPagination(
                 receiptsRawJson = allRaw,
-                returnedRows = pageRowsOnly.size,
+                returnedRows = returnedPurchaseRows,
                 page = 1,
                 limit = 100
             )
@@ -560,8 +570,7 @@ class BackOfficeRepository(
                     po.copy(itemsSummary = existingSummaryByNo[po.poNumber].orEmpty())
                 } else po
             }
-            dao.clearPurchaseOrders()
-            if (parsed.isNotEmpty()) dao.upsertPurchaseOrders(parsed)
+            dao.replaceAllPurchaseOrders(parsed)
             purchasesCount = purchasingMeta.total
             poTotalCount = maxOf(poPageMeta.total, purchasingMeta.total, parsed.size)
             poHasMore = poPageMeta.hasMore
@@ -578,15 +587,13 @@ class BackOfficeRepository(
                     addAll(KasirDtoMappers.parseReturns(purchaseReturnsRes.data, "PURCHASE"))
                 }
             }
-            dao.clearReturns()
-            if (combined.isNotEmpty()) dao.upsertReturns(combined)
+            dao.replaceAllReturns(combined)
             returnsCount = combined.size
         }
 
         if (girosRes is ApiResult.Success) {
             val parsed = KasirDtoMappers.parseGiros(girosRes.data)
-            dao.clearBilyetGiros()
-            if (parsed.isNotEmpty()) dao.upsertBilyetGiros(parsed)
+            dao.replaceAllBilyetGiros(parsed)
             girosCount = parsed.size
         }
 
@@ -619,7 +626,7 @@ class BackOfficeRepository(
                 warnings = warnings
             )
         )
-    }
+    } }
 
     /**
      * Memuat ulang daftar PO/GRN + ringkasan meta resmi + retur dari server sesuai filter periode
@@ -631,7 +638,7 @@ class BackOfficeRepository(
         limit: Int = 100,
         customFromIso: String = "",
         customToIso: String = ""
-    ): ApiResult<PurchasingPageResult> = coroutineScope {
+    ): ApiResult<PurchasingPageResult> = withContext(Dispatchers.Default) { coroutineScope {
         if (!apiClient.hasToken()) {
             return@coroutineScope ApiResult.Unauthorized("Belum ada token sesi.")
         }
@@ -687,12 +694,15 @@ class BackOfficeRepository(
         val pendingRaw = (pendingRes as? ApiResult.Success)?.data
         val payablesRaw = (payablesRes as? ApiResult.Success)?.data
         val activeLookups = MasterLookupStore.current
-        val pageRowsOnly = if (allRaw.isNotBlank()) {
-            KasirDtoMappers.parsePurchaseOrders(allRaw, null, null, activeLookups)
-        } else emptyList()
+        val returnedPurchaseRows = if (allRaw.isNotBlank()) {
+            FlexibleJson.extractArray(allRaw, "receipts", "orders", "purchases", "items", "data").count { n ->
+                val poNo = n.str("notrans", "noTrans", "poNumber", "noFaktur", "id", default = "")
+                poNo.isNotBlank() && !BundleAndReturnRules.isReturnPurchaseId(poNo)
+            }
+        } else 0
         val pageMeta = KasirDtoMappers.parsePurchasingPagination(
             receiptsRawJson = allRaw,
-            returnedRows = pageRowsOnly.size,
+            returnedRows = returnedPurchaseRows,
             page = page,
             limit = limit
         )
@@ -734,19 +744,17 @@ class BackOfficeRepository(
         }
 
         if (page == 1) {
-            dao.clearPurchaseOrders()
+            dao.replaceAllPurchaseOrders(parsed)
             if (returnsRes is ApiResult.Success) {
                 val parsedReturns = KasirDtoMappers.parseReturns(returnsRes.data, "PURCHASE")
-                dao.clearReturnsByType("PURCHASE")
-                if (parsedReturns.isNotEmpty()) dao.upsertReturns(parsedReturns)
+                dao.replaceReturnsByType("PURCHASE", parsedReturns)
             }
-        }
-        if (parsed.isNotEmpty()) {
+        } else if (parsed.isNotEmpty()) {
             dao.upsertPurchaseOrders(parsed)
         }
 
         val totalLoadedNow = if (page == 1) parsed.size else (existingList.map { it.poNumber }.toSet() + parsed.map { it.poNumber }).size
-        val hasMore = if (page > 1 && pageRowsOnly.isEmpty()) false else pageMeta.hasMore
+        val hasMore = if (page > 1 && returnedPurchaseRows == 0) false else pageMeta.hasMore
 
         ApiResult.Success(
             PurchasingPageResult(
@@ -757,7 +765,7 @@ class BackOfficeRepository(
                 meta = summaryMeta
             )
         )
-    }
+    } }
 
     /**
      * Memuat daftar transaksi penjualan, KPI server, rincian cara bayar, retur jual, dan piutang
@@ -769,7 +777,7 @@ class BackOfficeRepository(
         limit: Int = 100,
         customFromIso: String = "",
         customToIso: String = ""
-    ): ApiResult<SalesPageResult> = coroutineScope {
+    ): ApiResult<SalesPageResult> = withContext(Dispatchers.Default) { coroutineScope {
         if (!apiClient.hasToken()) {
             return@coroutineScope ApiResult.Unauthorized("Belum ada token sesi.")
         }
@@ -831,10 +839,15 @@ class BackOfficeRepository(
 
         val salesRaw = (salesRes as? ApiResult.Success)?.data.orEmpty()
         val receivablesRaw = (receivablesRes as? ApiResult.Success)?.data
-        val pageRowsOnly = if (salesRaw.isNotBlank()) KasirDtoMappers.parseSales(salesRaw, null) else emptyList()
+        val returnedSalesRows = if (salesRaw.isNotBlank()) {
+            FlexibleJson.extractArray(salesRaw, "sales", "items", "data").count { n ->
+                val id = n.str("notrans", "noTrans", "noFaktur", "id", default = "")
+                id.isNotBlank() && !BundleAndReturnRules.isReturnSalesId(id)
+            }
+        } else 0
         val pageMeta = KasirDtoMappers.parseSalesPagination(
             salesRawJson = salesRaw,
-            returnedRows = pageRowsOnly.size,
+            returnedRows = returnedSalesRows,
             page = page,
             limit = limit
         )
@@ -867,18 +880,16 @@ class BackOfficeRepository(
         }
 
         if (page == 1) {
-            dao.clearSales()
+            dao.replaceAllSales(parsed)
             if (returnsRes is ApiResult.Success) {
                 val parsedReturns = KasirDtoMappers.parseReturns(returnsRes.data, "SALE")
-                dao.clearReturnsByType("SALE")
-                if (parsedReturns.isNotEmpty()) dao.upsertReturns(parsedReturns)
+                dao.replaceReturnsByType("SALE", parsedReturns)
             }
-        }
-        if (parsed.isNotEmpty()) {
+        } else if (parsed.isNotEmpty()) {
             dao.upsertSales(parsed)
         }
         val totalLoadedNow = if (page == 1) parsed.size else (existingList.map { it.id }.toSet() + parsed.map { it.id }).size
-        val hasMore = if (page > 1 && pageRowsOnly.isEmpty()) false else pageMeta.hasMore
+        val hasMore = if (page > 1 && returnedSalesRows == 0) false else pageMeta.hasMore
 
         val receivableMeta = if (page == 1 && receivablesRaw != null) {
             KasirDtoMappers.parseReceivableCreditMetaMap(receivablesRaw)
@@ -893,7 +904,7 @@ class BackOfficeRepository(
                 receivableMeta = receivableMeta
             )
         )
-    }
+    } }
 
     suspend fun pushLoyaltySettings(settings: LoyaltySettings): MutationResult {
         if (!apiClient.hasToken()) return MutationResult(syncedRemote = false)
@@ -906,13 +917,13 @@ class BackOfficeRepository(
     }
 
     // ─── Local Seed & Cache Reset ────────────────────────────────────────────
-    suspend fun ensureSeeded() {
+    suspend fun ensureSeeded() = withContext(Dispatchers.Default) {
         if (dao.countItems() == 0) {
             seedAll()
         }
     }
 
-    suspend fun clearAllLocalTables() {
+    suspend fun clearAllLocalTables() = withContext(Dispatchers.Default) {
         dao.clearItems()
         dao.clearCustomers()
         dao.clearSuppliers()
@@ -925,7 +936,7 @@ class BackOfficeRepository(
         dao.clearPurchasePriceHistory()
     }
 
-    suspend fun resetToSeed() {
+    suspend fun resetToSeed() = withContext(Dispatchers.Default) {
         clearAllLocalTables()
         seedAll()
     }
@@ -1297,12 +1308,15 @@ class BackOfficeRepository(
         config: AiProviderConfig,
         imageBase64Jpeg: String,
         suppliers: List<SupplierEntity> = emptyList(),
-        catalogItems: List<MasterItemEntity> = emptyList()
+        catalogItems: List<MasterItemEntity> = emptyList(),
+        onProgress: (String) -> Unit = {}
     ): ReceiptParseOutcome {
+        onProgress("Menyiapkan referensi master…")
         val refContext = autoMasterCoordinator.buildAiReferenceContext(
             suppliers = suppliers,
             catalogItems = catalogItems
         )
+        onProgress("Membaca teks, qty & harga struk dengan AI…")
         return sumopodClient.parseReceiptImage(
             config = config,
             imageBase64Jpeg = imageBase64Jpeg,
@@ -1401,18 +1415,85 @@ class BackOfficeRepository(
         catalogItems: List<MasterItemEntity>,
         suppliers: List<SupplierEntity>,
         warehouse: String = MasterLookupStore.current.defaultWarehouseName(),
-        aiConfig: AiProviderConfig? = null
+        aiConfig: AiProviderConfig? = null,
+        onProgress: (String) -> Unit = {}
     ): GoodsReceiptDraft {
+        onProgress("Mencocokkan katalog lokal…")
         val history = dao.getAllPurchasePriceHistory()
         val priceById = history.associate { it.itemId to it.lastUnitPrice }.toMutableMap()
         val priceByNormName = history.associate { ReceiptMasterMatcher.normalizeEntityName(it.itemName) to it.lastUnitPrice }
 
+        // 1. Evaluasi lokal terlebih dahulu (0 request jaringan)
         val supName = parsed.header.supplierName.trim()
-        val searchableSuppliers = if (supName.isNotBlank()) {
-            autoMasterCoordinator.searchSuppliersByKeywords(supName, suppliers)
-        } else {
-            suppliers
+        val localSupMatch = ReceiptMasterMatcher.matchSupplier(supName, suppliers)
+        val localMatchedSupCode = parsed.header.matchedSupplierCode.trim().takeIf { code ->
+            code.isNotBlank() && suppliers.any { it.id.equals(code, ignoreCase = true) }
         }
+        val needRemoteSupSearch = supName.isNotBlank() &&
+            localMatchedSupCode == null &&
+            localSupMatch.status != MatchStatus.MATCHED &&
+            apiClient.hasToken()
+
+        val localItemMatches = parsed.items.map { item ->
+            ReceiptMasterMatcher.matchItem(
+                rawItemName = item.rawName,
+                catalogItems = catalogItems,
+                cleanNameHint = item.cleanName,
+                barcodeHint = item.barcode
+            )
+        }
+        val unmatchedIndices = localItemMatches.mapIndexedNotNull { idx, match ->
+            if (match.status == MatchStatus.MATCHED) null else idx
+        }
+
+        // 2. Kueri server paralel seperlunya hanya untuk pemasok/item yang belum cocok lokal
+        val mergedCatalogMap = catalogItems.associateBy { it.id }.toMutableMap()
+        val searchableSuppliers = coroutineScope {
+            val supDeferred = if (needRemoteSupSearch) {
+                async { autoMasterCoordinator.searchSuppliersByKeywords(supName, suppliers) }
+            } else {
+                null
+            }
+            if (unmatchedIndices.isNotEmpty() && apiClient.hasToken()) {
+                onProgress("Mencari ${unmatchedIndices.size} barang belum cocok di server…")
+                val semaphore = Semaphore(4)
+                val remoteResults = unmatchedIndices.map { idx ->
+                    async {
+                        semaphore.withPermit {
+                            val item = parsed.items[idx]
+                            val extraKeywords = buildList {
+                                if (item.barcode.isNotBlank()) add(item.barcode.trim())
+                                if (item.cleanName.isNotBlank() && !item.cleanName.equals(item.rawName, true)) {
+                                    add(item.cleanName.trim())
+                                }
+                                addAll(item.searchKeywords)
+                            }
+                            autoMasterCoordinator.searchItemsByKeywords(
+                                rawItemName = item.rawName,
+                                localItems = emptyList(),
+                                extraKeywords = extraKeywords,
+                                maxKeywords = 2,
+                                persistToDao = false
+                            )
+                        }
+                    }
+                }.awaitAll()
+                val discovered = mutableListOf<MasterItemEntity>()
+                remoteResults.forEach { items ->
+                    items.forEach { fetched ->
+                        if (mergedCatalogMap[fetched.id] != fetched) {
+                            mergedCatalogMap[fetched.id] = fetched
+                            discovered += fetched
+                        }
+                    }
+                }
+                if (discovered.isNotEmpty()) {
+                    dao.upsertItems(discovered.distinctBy { it.id })
+                }
+            }
+            supDeferred?.await() ?: suppliers
+        }
+
         val aiMatchedSupplier = parsed.header.matchedSupplierCode.trim().takeIf { it.isNotBlank() }?.let { code ->
             searchableSuppliers.firstOrNull { it.id.equals(code, ignoreCase = true) }
         }
@@ -1469,43 +1550,46 @@ class BackOfficeRepository(
             )
         }
 
+        // 3. Re-evaluasi kecocokan item terhadap katalog gabungan & ambil harga terakhir secara batch
         val currentLookups = MasterLookupStore.current
-        val mergedCatalogMap = catalogItems.associateBy { it.id }.toMutableMap()
+        val catalogValues = mergedCatalogMap.values.toList()
         val usedPlu = mergedCatalogMap.keys.toMutableSet()
-        val ambiguousQueries = mutableListOf<AiAmbiguousLineQuery>()
+        val finalMatches = parsed.items.mapIndexed { idx, item ->
+            val localMatch = localItemMatches[idx]
+            if (localMatch.status == MatchStatus.MATCHED || mergedCatalogMap.size == catalogItems.size) {
+                localMatch
+            } else {
+                ReceiptMasterMatcher.matchItem(
+                    rawItemName = item.rawName,
+                    catalogItems = catalogValues,
+                    cleanNameHint = item.cleanName,
+                    barcodeHint = item.barcode
+                )
+            }
+        }
 
+        val missingPriceIds = finalMatches.mapNotNull { match ->
+            val resolved = if (match.status == MatchStatus.MATCHED || match.status == MatchStatus.AMBIGUOUS) {
+                match.matchedItem
+            } else null
+            resolved?.id?.takeIf { !priceById.containsKey(it) }
+        }.distinct()
+        if (missingPriceIds.isNotEmpty() && apiClient.hasToken()) {
+            val serverPrices = fetchLastPurchasePrices(codes = missingPriceIds)
+            serverPrices.forEach { (id, row) ->
+                if (row.effectiveUnitPrice > 0L) priceById[id] = row.effectiveUnitPrice
+            }
+        }
+
+        val ambiguousQueries = mutableListOf<AiAmbiguousLineQuery>()
         val initialLines = parsed.items.mapIndexed { idx, item ->
-            val extraKeywords = buildList {
-                if (item.barcode.isNotBlank()) add(item.barcode.trim())
-                if (item.cleanName.isNotBlank() && !item.cleanName.equals(item.rawName, true)) {
-                    add(item.cleanName.trim())
-                }
-                addAll(item.searchKeywords)
-            }
-            val searchedItems = autoMasterCoordinator.searchItemsByKeywords(
-                rawItemName = item.rawName,
-                localItems = mergedCatalogMap.values.toList(),
-                extraKeywords = extraKeywords
-            )
-            searchedItems.forEach {
-                mergedCatalogMap[it.id] = it
-                usedPlu.add(it.id)
-            }
-            val catalogValues = mergedCatalogMap.values.toList()
-            val match = ReceiptMasterMatcher.matchItem(
-                rawItemName = item.rawName,
-                catalogItems = catalogValues,
-                cleanNameHint = item.cleanName,
-                barcodeHint = item.barcode
-            )
+            val match = finalMatches[idx]
             val matched = if (match.status == MatchStatus.MATCHED) match.matchedItem else null
             val ambiguousCandidate = if (match.status == MatchStatus.AMBIGUOUS) match.matchedItem else null
             val resolvedExisting = matched ?: ambiguousCandidate
 
             val estPrice = resolvedExisting?.let { existing ->
-                priceById[existing.id] ?: fetchLastPurchasePrices(codes = listOf(existing.id))[existing.id]?.effectiveUnitPrice
-                    ?.also { srvPrice -> if (srvPrice > 0L) priceById[existing.id] = srvPrice }
-                    ?: existing.cost.takeIf { it > 0L }
+                priceById[existing.id] ?: existing.cost.takeIf { it > 0L }
             } ?: priceByNormName[ReceiptMasterMatcher.normalizeEntityName(resolvedExisting?.name ?: item.effectiveName)]
             val actualPrice = item.resolvedUnitPrice ?: estPrice
 
@@ -1526,7 +1610,8 @@ class BackOfficeRepository(
                 fallbackCatalog = catalogValues
             )
 
-            if (match.status != MatchStatus.MATCHED && match.candidates.isNotEmpty()) {
+            // Panggilan AI kedua hanya untuk item berstatus AMBIGUOUS dengan kandidat nyata (hindari item NEW jelas)
+            if (match.status == MatchStatus.AMBIGUOUS && match.candidates.isNotEmpty()) {
                 ambiguousQueries += AiAmbiguousLineQuery(
                     lineIndex = idx,
                     rawName = item.rawName,
@@ -1591,12 +1676,15 @@ class BackOfficeRepository(
             )
         }.toMutableList()
 
-        // Tahap disambiguasi AI kedua untuk baris meragukan yang memiliki kandidat nyata
+        // 4. Tahap disambiguasi AI kedua selektif dengan batas timeout agar Tahap 1 tetap cepat
         if (aiConfig != null && aiConfig.isConfigured && ambiguousQueries.isNotEmpty()) {
-            val aiDecisions = sumopodClient.reconcileAmbiguousItemsWithAi(
-                config = aiConfig,
-                queries = ambiguousQueries
-            )
+            onProgress("Menyempurnakan ${ambiguousQueries.size} item meragukan dengan AI…")
+            val aiDecisions = withTimeoutOrNull(12_000L) {
+                sumopodClient.reconcileAmbiguousItemsWithAi(
+                    config = aiConfig,
+                    queries = ambiguousQueries.take(8)
+                )
+            }.orEmpty()
             aiDecisions.values.forEach { decision ->
                 val idx = decision.lineIndex
                 val chosenCode = decision.matchedCode ?: return@forEach
@@ -2206,10 +2294,10 @@ class BackOfficeRepository(
     suspend fun fetchLastPurchasePrices(
         codes: List<String>? = null,
         supplierCode: String? = null
-    ): Map<String, LastPurchasePriceRow> {
-        if (!apiClient.hasToken()) return emptyMap()
+    ): Map<String, LastPurchasePriceRow> = withContext(Dispatchers.Default) {
+        if (!apiClient.hasToken()) return@withContext emptyMap()
         val cleanCodes = codes?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct()?.take(500)
-        if (codes != null && cleanCodes.isNullOrEmpty() && supplierCode.isNullOrBlank()) return emptyMap()
+        if (codes != null && cleanCodes.isNullOrEmpty() && supplierCode.isNullOrBlank()) return@withContext emptyMap()
         val res = safeJsonCall {
             apiClient.api.getLastPurchasePrices(
                 codes = cleanCodes?.joinToString(","),
@@ -2217,7 +2305,7 @@ class BackOfficeRepository(
                 limit = 2000
             )
         }
-        if (res !is ApiResult.Success) return emptyMap()
+        if (res !is ApiResult.Success) return@withContext emptyMap()
         val rows = LastPurchasePriceRow.parseList(res.data)
         if (rows.isNotEmpty()) {
             val entities = rows.mapNotNull { r ->
@@ -2233,7 +2321,7 @@ class BackOfficeRepository(
             }
             if (entities.isNotEmpty()) dao.upsertPurchasePriceHistory(entities)
         }
-        return rows.associateBy { it.kodeBarang }
+        rows.associateBy { it.kodeBarang }
     }
 
     suspend fun deleteBilyetGiro(giroNumber: String): MutationResult {
@@ -2400,7 +2488,7 @@ class BackOfficeRepository(
         period: HomePeriod,
         customFromIso: String = "",
         customToIso: String = ""
-    ): ApiResult<HomeDashboardSnapshot> = coroutineScope {
+    ): ApiResult<HomeDashboardSnapshot> = withContext(Dispatchers.Default) { coroutineScope {
         val window = HomeDashboardParser.resolveDateWindow(period, customFromIso, customToIso)
         if (!apiClient.hasToken()) {
             return@coroutineScope ApiResult.Unauthorized("Belum ada token sesi.")
@@ -2688,16 +2776,16 @@ class BackOfficeRepository(
                 isFromServer = true
             )
         )
-    }
+    } }
 
     // ─── On-Demand Details, Live Analytics Reports & Server PDFs ─────────────
     suspend fun refreshSaleDetail(sale: SaleEntity): SaleEntity? =
         refreshSaleDetailFull(sale)?.updatedSale
 
-    suspend fun refreshSaleDetailFull(sale: SaleEntity): SaleDetailRefreshOutcome? {
-        if (!apiClient.hasToken()) return null
+    suspend fun refreshSaleDetailFull(sale: SaleEntity): SaleDetailRefreshOutcome? = withContext(Dispatchers.Default) {
+        if (!apiClient.hasToken()) return@withContext null
         val res = safeJsonCall { apiClient.api.getSaleDetail(sale.id) }
-        if (res !is ApiResult.Success) return null
+        if (res !is ApiResult.Success) return@withContext null
         val parsed = KasirDtoMappers.parseSaleDetailResult(sale, res.data)
         if (parsed.hasInstallmentsField) {
             dao.replaceInstallmentsForRef("RECEIVABLE", sale.id, parsed.installments)
@@ -2706,26 +2794,26 @@ class BackOfficeRepository(
         if (updated != sale) {
             dao.upsertSale(updated)
         }
-        return SaleDetailRefreshOutcome(
+        SaleDetailRefreshOutcome(
             updatedSale = if (updated != sale) updated else null,
             creditSummary = parsed.creditSummary,
             scheduleRows = parsed.scheduleRows
         )
     }
 
-    suspend fun refreshPurchaseDetail(po: PurchaseOrderEntity): PurchaseOrderEntity? {
-        if (!apiClient.hasToken()) return null
+    suspend fun refreshPurchaseDetail(po: PurchaseOrderEntity): PurchaseOrderEntity? = withContext(Dispatchers.Default) {
+        if (!apiClient.hasToken()) return@withContext null
         val res = safeJsonCall { apiClient.api.getPurchaseDetail(po.poNumber) }
-        if (res !is ApiResult.Success) return null
+        if (res !is ApiResult.Success) return@withContext null
         val summary = KasirDtoMappers.parseDetailItemsSummary(res.data, isPurchase = true)
-        if (summary.isBlank() || summary == po.itemsSummary) return null
+        if (summary.isBlank() || summary == po.itemsSummary) return@withContext null
         val updated = po.copy(itemsSummary = summary)
         dao.upsertPurchaseOrder(updated)
-        return updated
+        updated
     }
 
-    suspend fun fetchServerReport(filter: ReportFilterState): ReportSnapshot? {
-        if (!apiClient.hasToken() || filter.reportKind.isPdfOnly) return null
+    suspend fun fetchServerReport(filter: ReportFilterState): ReportSnapshot? = withContext(Dispatchers.Default) {
+        if (!apiClient.hasToken() || filter.reportKind.isPdfOnly) return@withContext null
         val (fromIso, toIso) = KasirReportMapper.computeDateRangeIso(filter)
         val lookups = MasterLookupStore.current
         val divisiCode = filter.division
@@ -2748,11 +2836,11 @@ class BackOfficeRepository(
                 sortDir = if (filter.sortDesc) "desc" else "asc"
             )
         }
-        return (res as? ApiResult.Success)?.let { KasirReportMapper.parseReportSnapshot(filter, it.data, lookups) }
+        (res as? ApiResult.Success)?.let { KasirReportMapper.parseReportSnapshot(filter, it.data, lookups) }
     }
 
-    suspend fun fetchServerProductAudit(item: MasterItemEntity, filter: ReportFilterState): ProductAuditDetail? {
-        if (!apiClient.hasToken()) return null
+    suspend fun fetchServerProductAudit(item: MasterItemEntity, filter: ReportFilterState): ProductAuditDetail? = withContext(Dispatchers.Default) {
+        if (!apiClient.hasToken()) return@withContext null
         val (fromIso, toIso) = KasirReportMapper.computeDateRangeIso(filter)
         val res = safeJsonCall {
             apiClient.api.getProductTransactions(
@@ -2762,7 +2850,7 @@ class BackOfficeRepository(
                 limit = 150
             )
         }
-        return (res as? ApiResult.Success)?.let { KasirReportMapper.parseProductAudit(item, it.data) }
+        (res as? ApiResult.Success)?.let { KasirReportMapper.parseProductAudit(item, it.data) }
     }
 
     suspend fun downloadServerReportPdf(context: Context, filter: ReportFilterState): GeneratedPdfInfo? {

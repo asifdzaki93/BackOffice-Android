@@ -183,30 +183,44 @@ object KasirDtoMappers {
     fun toUpsertItemRequest(
         e: MasterItemEntity,
         lookups: MasterLookupRegistry = MasterLookupStore.current
-    ): UpsertItemRequest = UpsertItemRequest(
-        kodeBarang = e.id.trim(),
-        kodeCari = e.sku.trim().ifBlank { e.id.trim() },
-        namaBarang = e.name.trim(),
-        alias = e.alias.trim().ifBlank { null },
-        barcode = e.sku.trim().ifBlank { null },
-        barcode2 = e.factoryBarcode.trim().ifBlank { null },
-        satuan = lookups.resolveUnitCode(e.unit).ifBlank { e.unit.trim().ifBlank { "PCS" } },
-        divisi = e.category.trim().takeIf { it.isNotBlank() }?.let { lookups.resolveDivisionCode(it) },
-        kelompok = e.groupName.trim().takeIf { it.isNotBlank() }?.let { lookups.resolveGroupCode(it) },
-        pemasok = e.supplier.trim().takeIf { it.isNotBlank() && it != "-" }?.let { lookups.resolveSupplierCode(it) },
-        kodeRak = e.rack.trim().takeIf { it.isNotBlank() && it != "-" }?.let { lookups.resolveRackCode(it) },
-        jenis = lookups.resolveItemTypeCode(e.itemType).ifBlank { "Barang" },
-        jmlReorder = e.reorderQty.coerceAtLeast(0).toDouble(),
-        hrgBeli = e.cost.toDouble(),
-        margin = if (e.cost > 0L && e.price > 0L) ((e.price - e.cost).toDouble() / e.cost.toDouble()) * 100.0 else null,
-        hrgJual = e.price.toDouble(),
-        hpp = e.cost.toDouble(),
-        stokMin = e.minStock.coerceAtLeast(0).toDouble(),
-        stokMaks = e.maxStock.coerceAtLeast(0).toDouble(),
-        keterangan = e.promoQtyNote.trim().ifBlank { null },
-        konsinyasi = if (e.isConsignment) 1 else 0,
-        aktif = if (e.isActive) 1 else 0
-    )
+    ): UpsertItemRequest {
+        val safeCode = e.id.trim().take(20)
+        val safeCari = e.sku.trim().ifBlank { safeCode }.take(20)
+        val safeMargin = if (e.cost > 0L && e.price >= e.cost && e.price > 0L) {
+            val rawPct = ((e.price - e.cost).toDouble() / e.cost.toDouble()) * 100.0
+            if (rawPct.isFinite() && rawPct in 0.0..999.99) {
+                kotlin.math.round(rawPct * 100.0) / 100.0
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        return UpsertItemRequest(
+            kodeBarang = safeCode,
+            kodeCari = safeCari,
+            namaBarang = e.name.trim().take(60),
+            alias = e.alias.trim().take(30).ifBlank { null },
+            barcode = e.sku.trim().take(20).ifBlank { null },
+            barcode2 = e.factoryBarcode.trim().take(20).ifBlank { null },
+            satuan = lookups.resolveUnitCode(e.unit).ifBlank { e.unit.trim().ifBlank { "PCS" } },
+            divisi = e.category.trim().takeIf { it.isNotBlank() }?.let { lookups.resolveDivisionCode(it) },
+            kelompok = e.groupName.trim().takeIf { it.isNotBlank() }?.let { lookups.resolveGroupCode(it) },
+            pemasok = e.supplier.trim().takeIf { it.isNotBlank() && it != "-" }?.let { lookups.resolveSupplierCode(it) },
+            kodeRak = e.rack.trim().takeIf { it.isNotBlank() && it != "-" }?.let { lookups.resolveRackCode(it) },
+            jenis = lookups.resolveItemTypeCode(e.itemType).ifBlank { "Barang" },
+            jmlReorder = e.reorderQty.coerceAtLeast(0).toDouble(),
+            hrgBeli = e.cost.toDouble(),
+            margin = safeMargin,
+            hrgJual = e.price.toDouble(),
+            hpp = e.cost.toDouble(),
+            stokMin = e.minStock.coerceAtLeast(0).toDouble(),
+            stokMaks = e.maxStock.coerceAtLeast(0).toDouble(),
+            keterangan = e.promoQtyNote.trim().take(120).ifBlank { null },
+            konsinyasi = if (e.isConsignment) 1 else 0,
+            aktif = if (e.isActive) 1 else 0
+        )
+    }
 
     fun toBulkItemAttributesRequest(
         codes: Set<String>,

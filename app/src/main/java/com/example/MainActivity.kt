@@ -73,7 +73,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.data.LocalDraftCodec
 import com.example.data.ThemePreference
 import com.example.data.TransactionExporter
 import com.example.ui.ActiveSheet
@@ -156,6 +155,8 @@ private fun BackOfficeRoot(vm: MainViewModel) {
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val opState by vm.operational.state.collectAsStateWithLifecycle()
     val prefs by vm.preferences.collectAsStateWithLifecycle()
+    val draftSummaries by vm.draftSummaries.collectAsStateWithLifecycle()
+    val analystManifest by vm.analystManifest.collectAsStateWithLifecycle()
     val items by vm.items.collectAsStateWithLifecycle()
     val customers by vm.customers.collectAsStateWithLifecycle()
     val suppliers by vm.suppliers.collectAsStateWithLifecycle()
@@ -186,7 +187,9 @@ private fun BackOfficeRoot(vm: MainViewModel) {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (!uiState.isAuthenticated) {
+        if (uiState.isAuthBootstrapping) {
+            FluentBackdrop {}
+        } else if (!uiState.isAuthenticated) {
             LoginScreen(
                 initialServerUrl = prefs.serverUrl,
                 isLoading = uiState.isLoggingIn,
@@ -201,18 +204,10 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                 uiState.destination == AppDestination.GOODS_RECEIPT_EDITOR ||
                 uiState.destination == AppDestination.STOCK_OPNAME ||
                 uiState.destination == AppDestination.AI_ASSISTANT
-            val masterDraftSummary = remember(prefs.masterDraftJson) {
-                LocalDraftCodec.summarizeMasterDraft(prefs.masterDraftJson)
-            }
-            val purchaseDraftSummary = remember(prefs.purchaseDraftJson) {
-                LocalDraftCodec.summarizePurchaseDraft(prefs.purchaseDraftJson)
-            }
-            val goodsReceiptDraftSummary = remember(prefs.goodsReceiptDraftJson) {
-                LocalDraftCodec.summarizeGoodsReceiptDraft(prefs.goodsReceiptDraftJson)
-            }
-            val stockOpnameDraftSummary = remember(prefs.stockOpnameDraftJson) {
-                LocalDraftCodec.summarizeStockOpnameDraft(prefs.stockOpnameDraftJson)
-            }
+            val masterDraftSummary = draftSummaries.master
+            val purchaseDraftSummary = draftSummaries.purchase
+            val goodsReceiptDraftSummary = draftSummaries.goodsReceipt
+            val stockOpnameDraftSummary = draftSummaries.stockOpname
             val isPickingDraftItems = uiState.destination == AppDestination.MASTER && uiState.isPickingItemsForPurchaseDraft
             val showBulkBar = uiState.destination == AppDestination.MASTER && uiState.isMasterSelectionMode && !isPickingDraftItems
             val showSalesBulkBar = uiState.destination == AppDestination.SALES && uiState.isSalesSelectionMode
@@ -505,12 +500,14 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                             )
 
                                             AppDestination.AI_ASSISTANT -> {
+                                                LaunchedEffect(analystManifest) {
+                                                    if (analystManifest == null) vm.ensureAnalystManifestLoaded()
+                                                }
                                                 val syncMeta = remember(
                                                     uiState.isServerOnline,
                                                     uiState.lastSyncLabel,
                                                     prefs.stockOpnameDraftJson
                                                 ) { vm.currentAnalystSyncMeta() }
-                                                val manifest = remember { vm.getAnalystManifest() }
                                                 val warehouseNames = remember(items) {
                                                     com.example.data.api.MasterLookupStore.current.warehouses.allNames()
                                                         .ifEmpty { listOf("Gudang Utama") }
@@ -524,7 +521,7 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                     progressLabel = uiState.analystProgressLabel,
                                                     syncMeta = syncMeta,
                                                     contextFilter = uiState.analystFilter,
-                                                    manifest = manifest,
+                                                    manifest = analystManifest,
                                                     warehouses = warehouseNames,
                                                     totalProductsCount = items.size,
                                                     openPoCount = openPoCount,

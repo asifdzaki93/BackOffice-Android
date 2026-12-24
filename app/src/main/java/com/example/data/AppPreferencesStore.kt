@@ -13,7 +13,9 @@ import com.example.data.ai.resolveEffectiveSumopodApiKey
 import com.example.data.api.AuthSession
 import com.example.data.api.KasirApiClient
 import com.example.ui.theme.BackdropSurface
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 
@@ -136,7 +138,7 @@ class AppPreferencesStore(private val context: Context) {
             aiApiKey = prefs[Keys.AI_API_KEY] ?: "",
             aiModel = (prefs[Keys.AI_MODEL] ?: DEFAULT_SUMOPOD_MODEL).ifBlank { DEFAULT_SUMOPOD_MODEL }
         )
-    }
+    }.flowOn(Dispatchers.Default)
 
     suspend fun setThemePreference(pref: ThemePreference) {
         context.dataStore.edit {

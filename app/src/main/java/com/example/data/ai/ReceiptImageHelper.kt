@@ -24,8 +24,8 @@ import kotlin.math.roundToInt
  * sebelum dikirim ke SumoPod /v1/chat/completions (`image_url`).
  */
 object ReceiptImageHelper {
-    private const val MAX_DIMENSION_PX = 1280
-    private const val TARGET_MAX_BYTES = 550 * 1024
+    private const val MAX_DIMENSION_PX = 1024
+    private const val TARGET_MAX_BYTES = 380 * 1024
 
     fun createTempReceiptFile(context: Context): File {
         val dir = File(context.cacheDir, "receipt_captures").apply {

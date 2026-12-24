@@ -170,6 +170,20 @@ fun DirectReceiptPricingStep(
             }
         }
 
+        if (draft.hasSuspiciousSmallBuyPrices) {
+            item(key = "pricing_small_price_alert") {
+                Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp)) {
+                    SuspiciousSmallPriceBanner(
+                        smallCount = draft.suspiciousSmallPriceLineCount,
+                        onMultiplyThousand = {
+                            onDraftChange(draft.multiplySuspiciousSmallPricesByThousand())
+                        },
+                        testTagPrefix = "pricing"
+                    )
+                }
+            }
+        }
+
         if (belowCostCount > 0) {
             item(key = "pricing_below_cost_alert") {
                 Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp)) {
@@ -715,3 +729,62 @@ fun DirectReceiptPriceAdjustDrawer(
         )
     }
 }
+
+@Composable
+internal fun SuspiciousSmallPriceBanner(
+    smallCount: Int,
+    onMultiplyThousand: () -> Unit,
+    testTagPrefix: String
+) {
+    val colors = FluentTheme.colors
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("${testTagPrefix}_small_price_banner"),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.amberBg.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, colors.amberText.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Harga beli sangat kecil (< Rp 500)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.amberText
+                )
+                Text(
+                    text = "$smallCount item mungkin terbaca tanpa tiga nol ribuan (misal Rp20 untuk Rp20.000).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Surface(
+                onClick = onMultiplyThousand,
+                shape = RoundedCornerShape(8.dp),
+                color = FluentBlue,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("${testTagPrefix}_multiply_thousand_btn")
+            ) {
+                Text(
+                    text = "Kalikan x1.000",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+}
+

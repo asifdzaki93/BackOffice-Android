@@ -259,7 +259,7 @@ class SumopodReceiptParserClient(
                 }
                 """.trimIndent()
             )
-            appendLine("Aturan angka: gunakan angka murni tanpa simbol Rp atau pemisah ribuan titik/koma.")
+            appendLine("Aturan angka: gunakan INTEGER bulat Rupiah tanpa simbol Rp dan tanpa pemisah ribuan titik/koma (contoh: 20000 atau 1250000, BUKAN 20.000).")
             appendLine("suggested_margin_pct: saran margin jual ritel wajar (mis. 10-25 untuk sembako/FMCG, 20-35 untuk snack/minuman).")
         }.trimIndent()
 
@@ -301,7 +301,7 @@ class SumopodReceiptParserClient(
             put("model", model)
             put("messages", messages)
             put("temperature", 0.1)
-            put("max_tokens", 2800)
+            put("max_tokens", 2200)
         }
     }
 
@@ -368,7 +368,7 @@ class SumopodReceiptParserClient(
             put("model", model)
             put("messages", messages)
             put("temperature", 0.0)
-            put("max_tokens", 1200)
+            put("max_tokens", 800)
         }
     }
 
@@ -456,7 +456,8 @@ class SumopodReceiptParserClient(
                     rawSnippet = rawContent.trim().take(160)
                 )
             }
-            val root = runCatching { JSONObject(stripped) }.getOrElse {
+            val normalizedJson = normalizeIndonesianMoneyLiteralsInJson(stripped)
+            val root = runCatching { JSONObject(normalizedJson) }.getOrElse {
                 return ReceiptParseOutcome.InvalidJson(
                     message = "Format JSON struk dari AI rusak/tidak lengkap. Silakan koreksi manual.",
                     rawSnippet = rawContent.trim().take(160)
@@ -588,12 +589,12 @@ class SumopodReceiptParserClient(
             return buildString {
                 if (ctx.divisions.isNotEmpty()) {
                     append("DIVISI: ")
-                    appendLine(ctx.divisions.take(40).joinToString(", ") { "${it.first}=${it.second}" })
+                    appendLine(ctx.divisions.take(30).joinToString(", ") { "${it.first}=${it.second}" })
                 }
                 if (ctx.groups.isNotEmpty()) {
                     append("KELOMPOK: ")
                     appendLine(
-                        ctx.groups.take(80).joinToString(", ") { g ->
+                        ctx.groups.take(50).joinToString(", ") { g ->
                             val parent = if (g.divisionCode.isNotBlank()) " [div:${g.divisionCode}]" else ""
                             "${g.code}=${g.name}$parent"
                         }
@@ -601,15 +602,15 @@ class SumopodReceiptParserClient(
                 }
                 if (ctx.units.isNotEmpty()) {
                     append("SATUAN: ")
-                    appendLine(ctx.units.take(30).joinToString(", ") { "${it.first}=${it.second}" })
+                    appendLine(ctx.units.take(25).joinToString(", ") { "${it.first}=${it.second}" })
                 }
                 if (ctx.racks.isNotEmpty()) {
                     append("RAK: ")
-                    appendLine(ctx.racks.take(40).joinToString(", ") { "${it.first}=${it.second}" })
+                    appendLine(ctx.racks.take(25).joinToString(", ") { "${it.first}=${it.second}" })
                 }
                 if (ctx.suppliers.isNotEmpty()) {
                     append("PEMASOK: ")
-                    appendLine(ctx.suppliers.take(60).joinToString(", ") { "${it.first}=${it.second}" })
+                    appendLine(ctx.suppliers.take(40).joinToString(", ") { "${it.first}=${it.second}" })
                 }
             }.trim()
         }
@@ -658,6 +659,22 @@ class SumopodReceiptParserClient(
                 return text.substring(firstBrace, lastBrace + 1).trim()
             }
             return ""
+        }
+
+        /**
+         * Menormalisasi angka ribuan Indonesia tak berpetik di JSON mentah (mis. `"unit_price": 20.000`
+         * atau `"total": 1.250.000`) sebelum diparsing oleh `JSONObject` agar `20.000` tidak terbaca
+         * sebagai desimal `20.0`. Tidak menyentuh kunci `qty`, `confidence`, atau `suggested_margin_pct`.
+         */
+        internal fun normalizeIndonesianMoneyLiteralsInJson(json: String): String {
+            val moneyLiteralPattern = Regex(
+                """("(?:unit_price|unitPrice|line_total|lineTotal|subtotal|sub_total|discount|diskon|potongan|tax|pajak|ppn|total|grand_total|grandTotal|net_total|price|harga_beli|harga|amount)"\s*:\s*)(\d{1,3}(?:\.\d{3})+)(?=\s*[,}\]])"""
+            )
+            return moneyLiteralPattern.replace(json) { match ->
+                val prefix = match.groupValues[1]
+                val digitsOnly = match.groupValues[2].replace(".", "")
+                "$prefix$digitsOnly"
+            }
         }
 
         internal fun parseMoneyToLong(raw: Any?): Long? {

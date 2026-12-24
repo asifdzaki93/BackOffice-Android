@@ -15,6 +15,7 @@ import com.example.data.BulkAttributePatch
 import com.example.data.BulkPricingPreviewRow
 import com.example.data.CustomerBulkPatch
 import com.example.data.CustomerEntity
+import com.example.data.DraftBannerSummary
 import com.example.data.EmployeeBulkPatch
 import com.example.data.EmployeeEntity
 import com.example.data.GeneratedPdfInfo
@@ -79,6 +80,7 @@ import com.example.data.api.SupplierOpenPayableRow
 import com.example.data.api.UnitConversionRequest
 import com.example.ui.components.PluLookupResult
 import com.example.ui.theme.BackdropSurface
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -86,10 +88,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -306,7 +312,15 @@ data class DocumentPdfPreviewPayload(
     val giro: BilyetGiroEntity? = null
 )
 
+data class DraftBannerSummaries(
+    val master: DraftBannerSummary? = null,
+    val purchase: DraftBannerSummary? = null,
+    val goodsReceipt: DraftBannerSummary? = null,
+    val stockOpname: DraftBannerSummary? = null
+)
+
 data class MainUiState(
+    val isAuthBootstrapping: Boolean = true,
     val isAuthenticated: Boolean = false,
     val isLoggingIn: Boolean = false,
     val isSyncing: Boolean = false,
@@ -424,6 +438,7 @@ data class MainUiState(
     val activeSheet: ActiveSheet? = null,
     val snackbar: SnackbarState? = null,
     val isAiScanningReceipt: Boolean = false,
+    val aiScanStageLabel: String? = null,
     val aiScanStatusBanner: String? = null,
     val aiScanNeedsConfig: Boolean = false,
     val goodsReceiptSubmitStep: String? = null,
@@ -565,6 +580,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val preferences: StateFlow<AppPreferences> = prefsStore.preferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppPreferences())
 
+    val draftSummaries: StateFlow<DraftBannerSummaries> = prefsStore.preferences
+        .map { prefs ->
+            DraftBannerSummaries(
+                master = LocalDraftCodec.summarizeMasterDraft(prefs.masterDraftJson),
+                purchase = LocalDraftCodec.summarizePurchaseDraft(prefs.purchaseDraftJson),
+                goodsReceipt = LocalDraftCodec.summarizeGoodsReceiptDraft(prefs.goodsReceiptDraftJson),
+                stockOpname = LocalDraftCodec.summarizeStockOpnameDraft(prefs.stockOpnameDraftJson)
+            )
+        }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DraftBannerSummaries())
+
     val items: StateFlow<List<MasterItemEntity>> = repository.items
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -609,6 +637,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var analystJob: Job? = null
     private val analystOrchestrator = DataAnalystOrchestrator()
     private var cachedAnalystManifest: DataAnalystSkillManifest? = null
+    private val _analystManifest = MutableStateFlow<DataAnalystSkillManifest?>(null)
+    val analystManifest: StateFlow<DataAnalystSkillManifest?> = _analystManifest.asStateFlow()
 
     private var lastSalesSyncAtMs: Long = 0L
     private var lastPurchasingSyncAtMs: Long = 0L
@@ -622,7 +652,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = DataAnalystSkillLoader.loadFromAssets(getApplication()).manifest
+            if (loaded != null) {
+                cachedAnalystManifest = loaded
+                _analystManifest.value = loaded
+            }
+        }
+        viewModelScope.launch(Dispatchers.Default) {
             val saved = prefsStore.preferences.first()
             val cachedSuppliers = repository.suppliers.first()
             if (saved.masterLookupsJson.isNotBlank() || cachedSuppliers.isNotEmpty()) {
@@ -643,6 +680,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isAuthenticated = true,
+                        isAuthBootstrapping = false,
                         authUsrId = saved.authUsrId,
                         authUserName = saved.authDisplayName,
                         authUserRole = saved.authRole,
@@ -653,6 +691,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 triggerSync(silent = true)
             } else {
                 repository.ensureSeeded()
+                _uiState.update {
+                    it.copy(
+                        isAuthenticated = false,
+                        isAuthBootstrapping = false
+                    )
+                }
             }
         }
     }
@@ -740,6 +784,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             isAuthenticated = true,
+                            isAuthBootstrapping = false,
                             isLoggingIn = false,
                             isServerOnline = true,
                             authUsrId = session.usrId,
@@ -4040,6 +4085,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     isAiScanningReceipt = true,
+                    aiScanStageLabel = "Mengompresi foto struk…",
                     aiScanStatusBanner = null,
                     aiScanNeedsConfig = false
                 )
@@ -4049,6 +4095,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isAiScanningReceipt = false,
+                        aiScanStageLabel = null,
                         aiScanStatusBanner = err.message ?: "Gagal membaca foto struk. Lanjutkan input manual."
                     )
                 }
@@ -4066,7 +4113,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     config = config,
                     imageBase64Jpeg = base64,
                     suppliers = suppliers.value,
-                    catalogItems = items.value
+                    catalogItems = items.value,
+                    onProgress = { label ->
+                        _uiState.update { it.copy(aiScanStageLabel = label) }
+                    }
                 )
             ) {
                 is ReceiptParseOutcome.Success -> {
@@ -4075,12 +4125,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         catalogItems = items.value,
                         suppliers = suppliers.value,
                         warehouse = currentDraft.warehouse,
-                        aiConfig = config
+                        aiConfig = config,
+                        onProgress = { label ->
+                            _uiState.update { it.copy(aiScanStageLabel = label) }
+                        }
                     )
                     prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(scannedDraft))
                     _uiState.update {
                         it.copy(
                             isAiScanningReceipt = false,
+                            aiScanStageLabel = null,
                             aiScanStatusBanner = null,
                             aiScanNeedsConfig = false,
                             activeGoodsReceiptDraft = scannedDraft,
@@ -4091,12 +4145,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         )
                     }
-                    showToast("Struk berhasil dibaca (${scannedDraft.lines.size} baris). Periksa lalu Submit Manual.")
+                    showToast("Struk berhasil dibaca (${scannedDraft.lines.size} baris). Periksa lalu lanjutkan.")
                 }
                 is ReceiptParseOutcome.MissingApiKey -> {
                     _uiState.update {
                         it.copy(
                             isAiScanningReceipt = false,
+                            aiScanStageLabel = null,
                             aiScanStatusBanner = outcome.message,
                             aiScanNeedsConfig = true
                         )
@@ -4106,6 +4161,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             isAiScanningReceipt = false,
+                            aiScanStageLabel = null,
                             aiScanStatusBanner = outcome.message,
                             aiScanNeedsConfig = false
                         )
@@ -4115,6 +4171,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             isAiScanningReceipt = false,
+                            aiScanStageLabel = null,
                             aiScanStatusBanner = outcome.message,
                             aiScanNeedsConfig = false
                         )
@@ -4397,7 +4454,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun getAnalystManifest(): DataAnalystSkillManifest? {
         cachedAnalystManifest?.let { return it }
         val loaded = DataAnalystSkillLoader.loadFromAssets(getApplication())
-        return loaded.manifest?.also { cachedAnalystManifest = it }
+        return loaded.manifest?.also {
+            cachedAnalystManifest = it
+            _analystManifest.value = it
+        }
+    }
+
+    fun ensureAnalystManifestLoaded() {
+        if (_analystManifest.value != null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            getAnalystManifest()
+        }
     }
 
     fun currentAnalystSyncMeta(): SyncFreshnessMeta {
@@ -4486,7 +4553,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         analystJob = viewModelScope.launch {
-            val manifest = getAnalystManifest()
+            val manifest = withContext(Dispatchers.IO) { getAnalystManifest() }
             if (manifest == null) {
                 val errCard = AnalystStructuredCard(
                     title = "Manifest Analis Data Tidak Tersedia",

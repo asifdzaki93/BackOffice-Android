@@ -38,6 +38,12 @@ interface BackOfficeDao {
     @Query("DELETE FROM items")
     suspend fun clearItems()
 
+    @Transaction
+    suspend fun replaceAllItems(items: List<MasterItemEntity>) {
+        clearItems()
+        if (items.isNotEmpty()) upsertItems(items)
+    }
+
     // Customers
     @Query("SELECT * FROM customers ORDER BY name ASC")
     fun observeCustomers(): Flow<List<CustomerEntity>>
@@ -57,6 +63,12 @@ interface BackOfficeDao {
     @Query("DELETE FROM customers")
     suspend fun clearCustomers()
 
+    @Transaction
+    suspend fun replaceAllCustomers(customers: List<CustomerEntity>) {
+        clearCustomers()
+        if (customers.isNotEmpty()) upsertCustomers(customers)
+    }
+
     // Suppliers
     @Query("SELECT * FROM suppliers ORDER BY name ASC")
     fun observeSuppliers(): Flow<List<SupplierEntity>>
@@ -72,6 +84,12 @@ interface BackOfficeDao {
 
     @Query("DELETE FROM suppliers")
     suspend fun clearSuppliers()
+
+    @Transaction
+    suspend fun replaceAllSuppliers(suppliers: List<SupplierEntity>) {
+        clearSuppliers()
+        if (suppliers.isNotEmpty()) upsertSuppliers(suppliers)
+    }
 
     // Employees
     @Query("SELECT * FROM employees ORDER BY name ASC")
@@ -89,6 +107,12 @@ interface BackOfficeDao {
     @Query("DELETE FROM employees")
     suspend fun clearEmployees()
 
+    @Transaction
+    suspend fun replaceAllEmployees(employees: List<EmployeeEntity>) {
+        clearEmployees()
+        if (employees.isNotEmpty()) upsertEmployees(employees)
+    }
+
     // Sales
     @Query("SELECT * FROM sales ORDER BY dateIso DESC, id DESC")
     fun observeSales(): Flow<List<SaleEntity>>
@@ -101,6 +125,12 @@ interface BackOfficeDao {
 
     @Query("DELETE FROM sales")
     suspend fun clearSales()
+
+    @Transaction
+    suspend fun replaceAllSales(sales: List<SaleEntity>) {
+        clearSales()
+        if (sales.isNotEmpty()) upsertSales(sales)
+    }
 
     // Purchase Orders
     @Query("SELECT * FROM purchase_orders ORDER BY dateIso DESC, poNumber DESC")
@@ -124,6 +154,12 @@ interface BackOfficeDao {
     @Query("DELETE FROM purchase_orders")
     suspend fun clearPurchaseOrders()
 
+    @Transaction
+    suspend fun replaceAllPurchaseOrders(pos: List<PurchaseOrderEntity>) {
+        clearPurchaseOrders()
+        if (pos.isNotEmpty()) upsertPurchaseOrders(pos)
+    }
+
     // Transaction Returns (Retur Jual & Retur Beli)
     @Query("SELECT * FROM transaction_returns ORDER BY dateIso DESC, id DESC")
     fun observeReturns(): Flow<List<TransactionReturnEntity>>
@@ -139,6 +175,18 @@ interface BackOfficeDao {
 
     @Query("DELETE FROM transaction_returns WHERE returnType = :returnType")
     suspend fun clearReturnsByType(returnType: String)
+
+    @Transaction
+    suspend fun replaceAllReturns(returns: List<TransactionReturnEntity>) {
+        clearReturns()
+        if (returns.isNotEmpty()) upsertReturns(returns)
+    }
+
+    @Transaction
+    suspend fun replaceReturnsByType(returnType: String, returns: List<TransactionReturnEntity>) {
+        clearReturnsByType(returnType)
+        if (returns.isNotEmpty()) upsertReturns(returns)
+    }
 
     // Installment Payments (Cicilan Piutang & Hutang)
     @Query("SELECT * FROM installment_payments ORDER BY dateIso DESC, id DESC")
@@ -183,6 +231,12 @@ interface BackOfficeDao {
 
     @Query("DELETE FROM bilyet_giros")
     suspend fun clearBilyetGiros()
+
+    @Transaction
+    suspend fun replaceAllBilyetGiros(giros: List<BilyetGiroEntity>) {
+        clearBilyetGiros()
+        if (giros.isNotEmpty()) upsertBilyetGiros(giros)
+    }
 
     // Purchase Price History & Atomic Staging Commit
     @Query("SELECT * FROM purchase_price_history ORDER BY updatedAtIso DESC")

@@ -35,9 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,7 +60,6 @@ import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
 import com.example.ui.theme.FluentBlue
 import com.example.ui.theme.FluentTheme
-import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 enum class ReceiptItemFilter(val label: String) {
@@ -81,6 +78,7 @@ fun DirectReceiptCaptureStep(
     aiApiKeyOverride: String,
     aiKeyFromSecrets: Boolean,
     isAiScanning: Boolean,
+    aiScanStageLabel: String? = null,
     isBusy: Boolean,
     aiStatusBanner: String?,
     aiNeedsConfig: Boolean,
@@ -92,25 +90,6 @@ fun DirectReceiptCaptureStep(
 ) {
     val colors = FluentTheme.colors
     val alias = FluentTheme.alias
-
-    // Progres mikro-salinan bertahap (Fluent 2 / OCR UX best practice)
-    val scanStages = remember {
-        listOf(
-            "Mengompresi foto struk…",
-            "Membaca teks, qty & harga struk…",
-            "Mencocokkan pemasok & katalog Master…"
-        )
-    }
-    var stageIdx by remember(isAiScanning) { mutableIntStateOf(0) }
-    LaunchedEffect(isAiScanning) {
-        if (isAiScanning) {
-            stageIdx = 0
-            while (stageIdx < scanStages.lastIndex) {
-                delay(1800)
-                stageIdx++
-            }
-        }
-    }
 
     val keySourceTag = when {
         aiApiKeyOverride.isNotBlank() -> "Override Lokal"
@@ -186,7 +165,7 @@ fun DirectReceiptCaptureStep(
                         )
                         Text(
                             text = if (isAiScanning) {
-                                scanStages[stageIdx]
+                                aiScanStageLabel?.takeIf { it.isNotBlank() } ?: "Membaca teks, qty & harga struk…"
                             } else {
                                 "Foto nota atau struk pemasok agar AI mengisi pemasok, daftar barang, qty, dan harga beli secara otomatis."
                             },
@@ -684,6 +663,20 @@ fun DirectReceiptItemsStep(
                         message = "Selisih $sign${FormatUtils.formatRupiah(abs(disc))} vs total terbaca (${FormatUtils.formatRupiah(draft.reportedReceiptTotal ?: 0L)}). Ketuk item untuk koreksi.",
                         severity = InfoBarSeverity.WARNING,
                         modifier = Modifier.testTag("goods_receipt_discrepancy_warning")
+                    )
+                }
+            }
+        }
+
+        if (draft.hasSuspiciousSmallBuyPrices) {
+            item(key = "items_small_price_banner") {
+                Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp)) {
+                    SuspiciousSmallPriceBanner(
+                        smallCount = draft.suspiciousSmallPriceLineCount,
+                        onMultiplyThousand = {
+                            onDraftChange(draft.multiplySuspiciousSmallPricesByThousand())
+                        },
+                        testTagPrefix = "items"
                     )
                 }
             }

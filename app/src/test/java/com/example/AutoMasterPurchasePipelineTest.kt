@@ -526,4 +526,183 @@ class AutoMasterPurchasePipelineTest {
         assertEquals("Susu", itemsAfter["0200300011"]?.groupName)
         assertEquals("Rak Minuman", itemsAfter["0200300011"]?.rack)
     }
+
+    @Test
+    fun buildDraftFromParsedReceipt_usesLocalFirstAndLimitsRemoteQueriesToUnmatchedItems() = runBlocking {
+        val localItems = listOf(
+            MasterItemEntity(
+                id = "B001", sku = "8990001", name = "Gula Pasir 1kg",
+                unit = "PCS", category = "Sembako", price = 18_000L, cost = 15_000L, stock = 10
+            )
+        )
+        val localSuppliers = listOf(
+            SupplierEntity(id = "S001", name = "PT Sumber Makmur", contact = "0811", terms = "Cash")
+        )
+        val itemQueries = mutableListOf<String>()
+        val lastPriceCalls = mutableListOf<String>()
+        val mockInterceptor = Interceptor { chain ->
+            val req = chain.request()
+            val path = req.url.encodedPath
+            val bodyStr = when {
+                req.method == "GET" && path.endsWith("/items") -> {
+                    itemQueries += req.url.queryParameter("query").orEmpty()
+                    """{"items":[]}"""
+                }
+                req.method == "GET" && path.endsWith("/purchasing/last-prices") -> {
+                    lastPriceCalls += req.url.queryParameter("codes").orEmpty()
+                    """{"items":[{"kodeBarang":"B001","hrgBeliTerakhir":15500}]}"""
+                }
+                else -> """{}"""
+            }
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(bodyStr.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+        val apiClient = KasirApiClient(
+            defaultBaseUrl = "https://example.test",
+            extraInterceptor = mockInterceptor
+        ).apply { updateToken("test-token") }
+        val repo = com.example.data.BackOfficeRepository(dao = db.backOfficeDao(), apiClient = apiClient)
+
+        val parsed = com.example.data.ai.ParsedReceiptResult(
+            header = com.example.data.ai.ParsedReceiptHeader(
+                supplierName = "PT Sumber Makmur",
+                invoiceNumber = "INV-FAST-1",
+                invoiceDateIso = "2026-12-24",
+                total = 35_000L,
+                confidence = 0.92
+            ),
+            items = listOf(
+                com.example.data.ai.ParsedReceiptItem(
+                    rawName = "Gula Pasir 1kg",
+                    qty = 1.0,
+                    unit = "PCS",
+                    unitPrice = 15_500L,
+                    confidence = 0.95
+                ),
+                com.example.data.ai.ParsedReceiptItem(
+                    rawName = "Produk Baru Unik 250g",
+                    qty = 1.0,
+                    unit = "PCS",
+                    unitPrice = 19_500L,
+                    confidence = 0.90,
+                    searchKeywords = listOf("produk baru", "unik 250g", "extra1", "extra2")
+                )
+            )
+        )
+
+        val stages = mutableListOf<String>()
+        val draft = repo.buildGoodsReceiptDraftFromParsedReceipt(
+            parsed = parsed,
+            catalogItems = localItems,
+            suppliers = localSuppliers,
+            onProgress = { stages += it }
+        )
+
+        assertEquals(2, draft.lines.size)
+        assertEquals("B001", draft.lines[0].matchedItemId)
+        assertTrue(draft.lines[1].createNewMaster)
+        // Item yang sudah cocok lokal tidak memicu GET /items, item baru dibatasi maks 2 kata kunci!
+        assertEquals(2, itemQueries.size)
+        assertEquals(1, lastPriceCalls.size)
+        assertTrue(stages.isNotEmpty())
+    }
+
+    @Test
+    fun commitDraft_retriesSafePayloadOnHttp500DuringItemCreation() = runBlocking {
+        MasterLookupStore.update(
+            MasterLookupRegistry(
+                warehouses = LookupTable.fromPairs(listOf("01" to "Gudang Utama")),
+                divisions = LookupTable.fromPairs(listOf("01" to "Sembako")),
+                groups = LookupTable.fromPairs(listOf("003" to "Umum")),
+                groupToDivision = mapOf("003" to "01"),
+                units = LookupTable.fromPairs(listOf("PCS" to "Pcs")),
+                racks = LookupTable.fromPairs(listOf("R01" to "Rak 1"))
+            )
+        )
+        db.backOfficeDao().upsertSuppliers(
+            listOf(SupplierEntity(id = "S0021", name = "CV Jaya", contact = "0811", terms = "Cash"))
+        )
+        var itemPostAttempts = 0
+        val mockInterceptor = Interceptor { chain ->
+            val req = chain.request()
+            val path = req.url.encodedPath
+            val (code, body) = when {
+                req.method == "GET" && path.endsWith("/items") -> 200 to """{"items":[]}"""
+                req.method == "GET" && path.endsWith("/items/next-plu") -> 200 to """{"data":{"nextPlu":"01003100303430"}}"""
+                req.method == "POST" && path.endsWith("/items") -> {
+                    itemPostAttempts++
+                    val buf = Buffer()
+                    req.body?.writeTo(buf)
+                    val payload = buf.readUtf8()
+                    // Simulasikan server menolak margin/kodeRak (HTTP 500) namun menerima payload retry aman
+                    if (payload.contains("\"margin\"") || payload.contains("\"kodeRak\"")) {
+                        500 to """{"message":"arithmetic exception, numeric overflow"}"""
+                    } else {
+                        200 to """{"data":{"kodeBarang":"01003100303430"}}"""
+                    }
+                }
+                req.method == "POST" && path.endsWith("/purchasing/receipts") -> 200 to """{"data":{"notrans":"BL-RETRY-01"}}"""
+                else -> 200 to """{}"""
+            }
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(code)
+                .message(if (code == 200) "OK" else "Internal Server Error")
+                .body(body.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+        val apiClient = KasirApiClient(
+            defaultBaseUrl = "https://example.test",
+            extraInterceptor = mockInterceptor
+        ).apply { updateToken("test-token") }
+        val coordinator = PurchaseAutoMasterCoordinator(db.backOfficeDao(), apiClient)
+
+        val draft = GoodsReceiptDraft(
+            draftId = "d-retry-500",
+            source = GoodsReceiptSource.DIRECT_RECEIPT_AI,
+            initialMode = ReceiptMode.ACTUAL,
+            warehouse = "Gudang Utama",
+            invoiceDateIso = "2026-12-24",
+            paymentMethod = "Cash",
+            supplier = StagingSupplierDraft(
+                matchStatus = MatchStatus.MATCHED,
+                matchedSupplierId = "S0021",
+                matchedSupplierName = "CV Jaya"
+            ),
+            lines = listOf(
+                GoodsReceiptLineDraft(
+                    lineId = "l_gl",
+                    rawName = "Green Leaf",
+                    matchStatus = MatchStatus.NEW,
+                    createNewMaster = true,
+                    stagingName = "Green Leaf",
+                    stagingDivision = "01",
+                    stagingGroup = "003",
+                    stagingRack = "R01",
+                    stagingUnit = "PCS",
+                    qty = 1,
+                    actualUnitPrice = 20_000L,
+                    sellPrice = 100_000L,
+                    stagingSellPrice = 100_000L
+                )
+            )
+        )
+
+        val res = coordinator.commitDraft(
+            draft = draft,
+            catalogItems = emptyList(),
+            suppliersList = listOf(SupplierEntity(id = "S0021", name = "CV Jaya", contact = "0811", terms = "Cash"))
+        )
+
+        assertFalse("Retry aman seharusnya berhasil menyelamatkan transaksi: ${res.mutation.message}", res.mutation.rejected)
+        assertEquals(2, itemPostAttempts)
+        assertEquals("BL-RETRY-01", res.committedPoNumber)
+        assertEquals(1, res.createdItemCount)
+    }
 }

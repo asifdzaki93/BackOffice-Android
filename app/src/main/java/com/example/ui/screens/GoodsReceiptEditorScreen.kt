@@ -97,6 +97,7 @@ fun GoodsReceiptEditorScreen(
                 aiKeyFromSecrets = preferences.isAiApiKeyFromSecrets,
                 aiModel = preferences.aiModel,
                 isAiScanning = uiState.isAiScanningReceipt,
+                aiScanStageLabel = uiState.aiScanStageLabel,
                 aiStatusBanner = uiState.aiScanStatusBanner,
                 aiNeedsConfig = uiState.aiScanNeedsConfig,
                 isBusy = uiState.isBulkBusy,

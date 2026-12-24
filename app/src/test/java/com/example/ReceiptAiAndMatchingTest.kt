@@ -513,4 +513,87 @@ class ReceiptAiAndMatchingTest {
         assertEquals(MatchStatus.MATCHED, match2.status)
         assertEquals("B502", match2.matchedItem?.id)
     }
+
+    @Test
+    fun `parseReceiptJson normalizes unquoted Indonesian thousand literals without breaking qty decimals`() {
+        val aiRaw = """
+            {
+              "supplier_name": "CV Berkah",
+              "total": 1.250.000,
+              "confidence": 0.92,
+              "items": [
+                {
+                  "raw_name": "GREEN LEAF TOPLES",
+                  "qty": 1.5,
+                  "unit": "PCS",
+                  "unit_price": 20.000,
+                  "line_total": 30.000,
+                  "confidence": 0.91
+                },
+                {
+                  "raw_name": "STRAWBERRY JAM",
+                  "qty": 2,
+                  "unit": "PCS",
+                  "unit_price": 27.500,
+                  "line_total": 55.000,
+                  "confidence": 0.89
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val outcome = SumopodReceiptParserClient.parseReceiptJson(aiRaw)
+        assertTrue(outcome is ReceiptParseOutcome.Success)
+        val parsed = (outcome as ReceiptParseOutcome.Success).result
+        assertEquals(1_250_000L, parsed.header.total)
+        assertEquals(0.92, parsed.header.confidence, 0.001)
+        assertEquals(1.5, parsed.items[0].qty, 0.001)
+        assertEquals(20_000L, parsed.items[0].resolvedUnitPrice)
+        assertEquals(30_000L, parsed.items[0].resolvedLineTotal)
+        assertEquals(27_500L, parsed.items[1].resolvedUnitPrice)
+        assertEquals(55_000L, parsed.items[1].resolvedLineTotal)
+    }
+
+    @Test
+    fun `GoodsReceiptDraft detects suspicious small buy prices and multiplies by 1000 cleanly`() {
+        val draft = GoodsReceiptDraft(
+            draftId = "small_1",
+            source = GoodsReceiptSource.DIRECT_RECEIPT_AI,
+            initialMode = ReceiptMode.ACTUAL,
+            paymentMethod = "Cash",
+            paidAmountText = "47",
+            lines = listOf(
+                GoodsReceiptLineDraft(
+                    lineId = "l1",
+                    rawName = "Green Leaf",
+                    qty = 1,
+                    actualUnitPrice = 20L,
+                    sellPrice = 100L,
+                    stagingSellPrice = 100L
+                ),
+                GoodsReceiptLineDraft(
+                    lineId = "l2",
+                    rawName = "Strawberry Jam",
+                    qty = 1,
+                    actualUnitPrice = 27L,
+                    sellPrice = 11_000L,
+                    stagingSellPrice = 11_000L
+                )
+            ),
+            reportedReceiptTotal = 47L
+        )
+
+        assertTrue(draft.hasSuspiciousSmallBuyPrices)
+        assertEquals(2, draft.suspiciousSmallPriceLineCount)
+
+        val fixed = draft.multiplySuspiciousSmallPricesByThousand()
+        assertFalse(fixed.hasSuspiciousSmallBuyPrices)
+        assertEquals(20_000L, fixed.lines[0].actualUnitPrice)
+        assertEquals(100_000L, fixed.lines[0].effectiveSellPrice)
+        assertEquals(27_000L, fixed.lines[1].actualUnitPrice)
+        // Harga jual lama (11.000) < harga beli baru (27.000) sehingga otomatis dinaikkan +15% aman
+        assertEquals(31_100L, fixed.lines[1].effectiveSellPrice)
+        assertEquals(47_000L, fixed.reportedReceiptTotal)
+        assertEquals("47000", fixed.paidAmountText)
+    }
 }

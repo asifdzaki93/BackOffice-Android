@@ -209,19 +209,50 @@ object FlexibleJson {
         val parsed = parseRoot(rawError)
         if (parsed is JSONObject) {
             val node = JsonNode(parsed)
-            val direct = node.str("message", "error", "detail", "title", "pesan", default = "")
-            if (direct.isNotBlank()) return direct
+            val title = node.str("title", default = "")
+            val detail = node.str("detail", default = "")
+            if (title.isNotBlank() && detail.isNotBlank() && !detail.equals(title, ignoreCase = true)) {
+                return "$title: $detail".take(220)
+            }
+            val nestedErr = node.obj("error") ?: node.obj("meta")
+            if (nestedErr != null) {
+                val nestedMsg = nestedErr.str("message", "detail", "title", "pesan", "exceptionMessage", default = "")
+                if (nestedMsg.isNotBlank()) return nestedMsg.take(220)
+            }
+            val direct = node.str(
+                "message", "error", "detail", "title", "pesan",
+                "exceptionMessage", "exception", "innerException",
+                default = ""
+            )
+            if (direct.isNotBlank() && !direct.startsWith("{")) return direct.take(220)
             val errorsObj = node.obj("errors")
             if (errorsObj != null) {
                 val firstKey = errorsObj.allKeys().firstOrNull()
                 if (firstKey != null) {
                     val firstArr = errorsObj.stringList(firstKey).firstOrNull()
-                    if (!firstArr.isNullOrBlank()) return firstArr
+                    if (!firstArr.isNullOrBlank()) return "$firstKey: $firstArr".take(220)
+                    val firstStr = errorsObj.str(firstKey, default = "")
+                    if (firstStr.isNotBlank()) return "$firstKey: $firstStr".take(220)
                 }
             }
+            val stackTrace = node.str("stackTrace", default = "")
+            if (stackTrace.isNotBlank()) {
+                val firstLine = stackTrace.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+                if (firstLine.isNotBlank()) return firstLine.take(220)
+            }
         }
-        val plain = rawError.trim().take(160)
-        return if (plain.startsWith("<")) fallback else plain.ifBlank { fallback }
+        val trimmed = rawError.trim()
+        if (trimmed.startsWith("<")) {
+            val htmlTitle = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                .find(trimmed)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.replace(Regex("\\s+"), " ")
+                ?.trim()
+                .orEmpty()
+            return if (htmlTitle.isNotBlank()) "$fallback ($htmlTitle)".take(220) else fallback
+        }
+        return trimmed.take(220).ifBlank { fallback }
     }
 
     fun normalizeIsoDate(raw: String): String {
@@ -240,6 +271,20 @@ object FlexibleJson {
         }
         return ""
     }
+
+    /**
+     * Mengonversi tanggal ISO/Indonesia menjadi string ISO-8601 `date-time`
+     * sesuai kontrak OpenAPI ASP.NET Core (`yyyy-MM-ddTHH:mm:ss`).
+     */
+    fun toIsoDateTimeOrNull(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.startsWith("0001-01-01")) return null
+        if (Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?").containsMatchIn(trimmed)) {
+            return trimmed
+        }
+        val dateOnly = normalizeIsoDate(trimmed)
+        return if (dateOnly.isNotBlank()) "${dateOnly}T00:00:00" else null
+    }
 }
 
 suspend fun safeJsonCall(block: suspend () -> Response<ResponseBody>): ApiResult<String> =
@@ -251,10 +296,14 @@ suspend fun safeJsonCall(block: suspend () -> Response<ResponseBody>): ApiResult
                 ApiResult.Success(bodyStr)
             } else {
                 val errBody = runCatching { response.errorBody()?.string() }.getOrNull()
-                val msg = FlexibleJson.extractErrorMessage(
-                    errBody,
+                val reqUrl = response.raw().request.url.encodedPath
+                val reqMethod = response.raw().request.method
+                val fallback = if (response.code() >= 500) {
+                    "Permintaan ditolak server (HTTP ${response.code()} pada $reqMethod $reqUrl)."
+                } else {
                     "Permintaan ditolak server (HTTP ${response.code()})."
-                )
+                }
+                val msg = FlexibleJson.extractErrorMessage(errBody, fallback)
                 if (response.code() == 401) {
                     ApiResult.Unauthorized(msg.ifBlank { "Sesi habis, silakan masuk kembali." })
                 } else {
@@ -271,6 +320,72 @@ suspend fun safeJsonCall(block: suspend () -> Response<ResponseBody>): ApiResult
             ApiResult.NetworkError("Gagal memproses respons server: ${e.localizedMessage ?: "error tidak dikenal"}")
         }
     }
+
+sealed class ConditionalJsonResult {
+    data class Modified(val body: String, val etag: String?) : ConditionalJsonResult()
+    data object NotModified : ConditionalJsonResult()
+    data class Failure(val error: ApiResult<Nothing>) : ConditionalJsonResult()
+}
+
+suspend fun safeConditionalJsonCall(
+    block: suspend () -> Response<ResponseBody>
+): ConditionalJsonResult = withContext(Dispatchers.IO) {
+    try {
+        val response = block()
+        when {
+            response.code() == 304 -> ConditionalJsonResult.NotModified
+            response.isSuccessful -> {
+                val bodyStr = response.body()?.string().orEmpty()
+                val etag = response.headers()["ETag"]?.trim()?.takeIf { it.isNotEmpty() }
+                ConditionalJsonResult.Modified(body = bodyStr, etag = etag)
+            }
+            else -> {
+                val errBody = runCatching { response.errorBody()?.string() }.getOrNull()
+                val reqUrl = response.raw().request.url.encodedPath
+                val reqMethod = response.raw().request.method
+                val fallback = if (response.code() >= 500) {
+                    "Permintaan ditolak server (HTTP ${response.code()} pada $reqMethod $reqUrl)."
+                } else {
+                    "Permintaan ditolak server (HTTP ${response.code()})."
+                }
+                val msg = FlexibleJson.extractErrorMessage(errBody, fallback)
+                val failure = if (response.code() == 401) {
+                    ApiResult.Unauthorized(msg.ifBlank { "Sesi habis, silakan masuk kembali." })
+                } else {
+                    ApiResult.HttpError(response.code(), msg)
+                }
+                ConditionalJsonResult.Failure(failure)
+            }
+        }
+    } catch (_: UnknownHostException) {
+        ConditionalJsonResult.Failure(ApiResult.NetworkError("Server tidak dapat dijangkau. Periksa koneksi internet atau alamat server."))
+    } catch (_: SocketTimeoutException) {
+        ConditionalJsonResult.Failure(ApiResult.NetworkError("Waktu koneksi ke server habis (timeout)."))
+    } catch (e: IOException) {
+        ConditionalJsonResult.Failure(ApiResult.NetworkError("Gangguan jaringan: ${e.localizedMessage ?: "tidak terhubung"}"))
+    } catch (e: Exception) {
+        ConditionalJsonResult.Failure(ApiResult.NetworkError("Gagal memproses respons server: ${e.localizedMessage ?: "error tidak dikenal"}"))
+    }
+}
+
+/**
+ * Pengelola Idempotency-Key per aksi transaksi agar retry setelah timeout/HTTP 5xx
+ * memakai UUID yang sama dalam jendela 15 menit server (mencegah duplikasi di DATA.FDB).
+ */
+object IdempotencyKeys {
+    private val active = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun keyFor(operationScope: String): String =
+        active.computeIfAbsent(operationScope) { java.util.UUID.randomUUID().toString() }
+
+    fun clear(operationScope: String) {
+        active.remove(operationScope)
+    }
+
+    fun clearAll() {
+        active.clear()
+    }
+}
 
 suspend fun safePdfCall(
     targetFile: File,

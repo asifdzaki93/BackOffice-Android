@@ -22,9 +22,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +35,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -100,6 +104,7 @@ fun HomeScreen(
     onOpenSaleRef: (String) -> Unit = {},
     onOpenSalesReceivables: () -> Unit = {},
     onOpenPurchasingPayables: () -> Unit = {},
+    onOpenAiAssistant: (String?) -> Unit = {},
     onNavigate: (AppDestination) -> Unit
 ) {
     val colors = FluentTheme.colors
@@ -294,6 +299,14 @@ fun HomeScreen(
             }
 
             item {
+                HomeAsistenAiShortcutCard(
+                    lowStockCount = effectiveLowStockCount,
+                    onOpen = { onOpenAiAssistant(null) },
+                    onQuickPrompt = { prompt -> onOpenAiAssistant(prompt) }
+                )
+            }
+
+            item {
                 TrendAreaChart(
                     points = dashboard.trendPoints,
                     totalRevenue = dashboard.totalTrendRevenue,
@@ -443,106 +456,94 @@ private fun HomeCustomDateRangeSheet(
     onDismiss: () -> Unit,
     onApply: (String, String) -> Unit
 ) {
-    val context = LocalContext.current
     val colors = FluentTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var fromIso by remember(initialFromIso) { mutableStateOf(initialFromIso) }
     var toIso by remember(initialToIso) { mutableStateOf(initialToIso) }
+    var activeDateTarget by remember { mutableStateOf<String?>(null) } // "FROM" | "TO"
 
-    fun openDatePicker(currentIso: String, onPicked: (String) -> Unit) {
-        val parts = currentIso.split("-")
-        val cal = Calendar.getInstance()
-        val initYear = parts.getOrNull(0)?.toIntOrNull() ?: cal.get(Calendar.YEAR)
-        val initMonth = (parts.getOrNull(1)?.toIntOrNull()?.minus(1))?.coerceIn(0, 11) ?: cal.get(Calendar.MONTH)
-        val initDay = parts.getOrNull(2)?.toIntOrNull()?.coerceIn(1, 31) ?: cal.get(Calendar.DAY_OF_MONTH)
-
-        DatePickerDialog(
-            context,
-            { _, y, m, d ->
-                val formatted = String.format(Locale.US, "%04d-%02d-%02d", y, m + 1, d)
-                onPicked(formatted)
+    if (activeDateTarget != null) {
+        val isFrom = activeDateTarget == "FROM"
+        com.example.ui.components.FluentDatePickerSheet(
+            title = if (isFrom) "Pilih Tanggal Awal" else "Pilih Tanggal Akhir",
+            initialIso = if (isFrom) fromIso else toIso,
+            onConfirmIso = { picked ->
+                if (isFrom) fromIso = picked else toIso = picked
             },
-            initYear,
-            initMonth,
-            initDay
-        ).show()
+            onDismiss = { activeDateTarget = null }
+        )
     }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = colors.cardBackground,
-        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+        dragHandle = { com.example.ui.components.FluentSheetHandle() }
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 8.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = "Pilih Rentang Tanggal Custom",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = "Filter ini berlaku serempak untuk KPI penjualan, grafik tren, omzet vs transaksi, dan kategori.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                DateFieldButton(
-                    label = "Dari Tanggal",
-                    value = fromIso,
-                    onClick = { openDatePicker(fromIso) { fromIso = it } },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("home_custom_from_button")
-                )
-                DateFieldButton(
-                    label = "Sampai Tanggal",
-                    value = toIso,
-                    onClick = { openDatePicker(toIso) { toIso = it } },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("home_custom_to_button")
-                )
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                    shape = RoundedCornerShape(10.dp)
+        com.example.ui.components.FluentDrawerStickyLayout(
+            header = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Batal")
+                    Text(
+                        text = "Pilih Rentang Tanggal Custom",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onDismiss) {
+                        Text("Tutup")
+                    }
                 }
+                Text(
+                    text = "Berlaku serempak untuk KPI, grafik tren, omzet, dan kategori.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            body = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    DateFieldButton(
+                        label = "Dari Tanggal",
+                        value = fromIso,
+                        onClick = { activeDateTarget = "FROM" },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_custom_from_button")
+                    )
+                    DateFieldButton(
+                        label = "Sampai Tanggal",
+                        value = toIso,
+                        onClick = { activeDateTarget = "TO" },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_custom_to_button")
+                    )
+                }
+            },
+            footer = {
                 Button(
                     onClick = { onApply(fromIso, toIso) },
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .height(48.dp)
                         .testTag("home_custom_apply_button"),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = FluentBlue)
                 ) {
-                    Text("Terapkan")
+                    Text("Terapkan Rentang", fontWeight = FontWeight.SemiBold)
                 }
             }
-        }
+        )
     }
 }
 
@@ -914,6 +915,118 @@ private fun HomeRecentSalesCard(
                 onClick = onViewAll,
                 modifier = Modifier.fillMaxWidth().testTag("home_view_all_sales_button")
             )
+        }
+    }
+}
+
+@Composable
+private fun HomeAsistenAiShortcutCard(
+    lowStockCount: Int,
+    onOpen: () -> Unit,
+    onQuickPrompt: (String) -> Unit
+) {
+    val colors = FluentTheme.colors
+    val alias = FluentTheme.alias
+    val quickChips = remember(lowStockCount) {
+        listOf(
+            "Stok Kritis" to "Cek SKU stok kritis, simulasi ROP, dan saran draf PO",
+            "Cek Opname" to "Analisis selisih stok opname berjalan dan anomali utama",
+            "Margin & ABC" to "Analisis omzet, margin penjualan, dan klasifikasi ABC Pareto 30 hari terakhir"
+        )
+    }
+
+    FluentCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_asisten_ai_card"),
+        onClick = onOpen,
+        contentPadding = PaddingValues(13.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(alias.brandBackground2.copy(alpha = if (alias.isDark) 0.35f else 0.72f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = "Asisten AI",
+                        tint = alias.brandForeground1,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Asisten AI",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = alias.brandBackground2.copy(alpha = if (alias.isDark) 0.35f else 0.72f)
+                        ) {
+                            Text(
+                                text = "Analis Data",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = alias.brandForeground1,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Tanya stok, opname, margin & saran draf PO secara instan",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                FluentIcon(
+                    resId = FluentIcons.ChevronRight,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                quickChips.forEachIndexed { idx, (label, prompt) ->
+                    Surface(
+                        onClick = { onQuickPrompt(prompt) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.inputBackground,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_ai_chip_$idx")
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }

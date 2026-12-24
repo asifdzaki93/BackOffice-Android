@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -24,6 +25,12 @@ interface BackOfficeDao {
 
     @Query("UPDATE items SET stock = :newStock WHERE id = :id")
     suspend fun updateItemStock(id: String, newStock: Int)
+
+    @Query("UPDATE items SET cost = :newCost WHERE id = :id")
+    suspend fun updateItemCost(id: String, newCost: Long)
+
+    @Query("UPDATE items SET price = :newPrice WHERE id = :id")
+    suspend fun updateItemPrice(id: String, newPrice: Long)
 
     @Query("DELETE FROM items WHERE id IN (:ids)")
     suspend fun deleteItemsByIds(ids: List<String>)
@@ -130,6 +137,9 @@ interface BackOfficeDao {
     @Query("DELETE FROM transaction_returns")
     suspend fun clearReturns()
 
+    @Query("DELETE FROM transaction_returns WHERE returnType = :returnType")
+    suspend fun clearReturnsByType(returnType: String)
+
     // Installment Payments (Cicilan Piutang & Hutang)
     @Query("SELECT * FROM installment_payments ORDER BY dateIso DESC, id DESC")
     fun observeInstallments(): Flow<List<InstallmentPaymentEntity>>
@@ -139,6 +149,21 @@ interface BackOfficeDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertInstallments(payments: List<InstallmentPaymentEntity>)
+
+    @Query("DELETE FROM installment_payments WHERE txType = :txType AND refNumber = :refNumber")
+    suspend fun clearInstallmentsByRef(txType: String, refNumber: String)
+
+    @Transaction
+    suspend fun replaceInstallmentsForRef(
+        txType: String,
+        refNumber: String,
+        payments: List<InstallmentPaymentEntity>
+    ) {
+        clearInstallmentsByRef(txType, refNumber)
+        if (payments.isNotEmpty()) {
+            upsertInstallments(payments)
+        }
+    }
 
     @Query("DELETE FROM installment_payments")
     suspend fun clearInstallments()
@@ -158,4 +183,36 @@ interface BackOfficeDao {
 
     @Query("DELETE FROM bilyet_giros")
     suspend fun clearBilyetGiros()
+
+    // Purchase Price History & Atomic Staging Commit
+    @Query("SELECT * FROM purchase_price_history ORDER BY updatedAtIso DESC")
+    suspend fun getAllPurchasePriceHistory(): List<PurchasePriceHistoryEntity>
+
+    @Query("SELECT * FROM purchase_price_history ORDER BY updatedAtIso DESC")
+    fun observePurchasePriceHistory(): Flow<List<PurchasePriceHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPurchasePriceHistory(entries: List<PurchasePriceHistoryEntity>)
+
+    @Query("DELETE FROM purchase_price_history")
+    suspend fun clearPurchasePriceHistory()
+
+    @Transaction
+    suspend fun commitGoodsReceiptWithStagingMasters(
+        newSupplier: SupplierEntity?,
+        newItems: List<MasterItemEntity>,
+        po: PurchaseOrderEntity,
+        stockUpdates: Map<String, Int>,
+        costUpdates: Map<String, Long>,
+        priceHistory: List<PurchasePriceHistoryEntity>,
+        priceUpdates: Map<String, Long> = emptyMap()
+    ) {
+        if (newSupplier != null) upsertSupplier(newSupplier)
+        if (newItems.isNotEmpty()) upsertItems(newItems)
+        upsertPurchaseOrder(po)
+        stockUpdates.forEach { (id, newStock) -> updateItemStock(id, newStock) }
+        costUpdates.forEach { (id, newCost) -> updateItemCost(id, newCost) }
+        priceUpdates.forEach { (id, newPrice) -> updateItemPrice(id, newPrice) }
+        if (priceHistory.isNotEmpty()) upsertPurchasePriceHistory(priceHistory)
+    }
 }

@@ -65,8 +65,7 @@ import com.example.ui.theme.FluentTheme
 enum class SettingsTab(val label: String, @DrawableRes val iconRes: Int) {
     APPEARANCE("Tampilan", FluentIcons.Layer),
     PRINTER("Printer & Label", FluentIcons.Print),
-    LOYALTY("Loyalitas", FluentIcons.Tag),
-    ABOUT("Tentang", FluentIcons.InfoFilled)
+    LOYALTY("Loyalitas", FluentIcons.Tag)
 }
 
 @Composable
@@ -402,8 +401,10 @@ fun LivePriceTagPreview(
                                 modifier = Modifier.weight(1f)
                             )
                             if (profile.showRackCode) {
+                                val previewRack = com.example.data.api.MasterLookupStore.current.racks.allNames()
+                                    .firstOrNull()?.takeIf { it.isNotBlank() }?.let { "RAK $it" } ?: "RAK"
                                 Text(
-                                    text = "RAK A-01",
+                                    text = previewRack,
                                     color = Color(0xFF1F2937),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold

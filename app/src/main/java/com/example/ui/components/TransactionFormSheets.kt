@@ -1,7 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,9 +11,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -27,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,9 +43,16 @@ import androidx.compose.ui.unit.dp
 import com.example.data.BackOfficeRepository
 import com.example.data.MasterItemEntity
 import com.example.data.PurchaseOrderEntity
+import com.example.data.TransactionLineItem
 import com.example.data.api.BatchPayItem
+import com.example.data.api.InstallmentScheduleRow
 import com.example.data.api.LowStockSuggestionRow
+import com.example.data.api.MasterLookupStore
+import com.example.data.api.ReceivablePaymentMode
+import com.example.data.api.ReceivablePaymentRules
+import com.example.data.api.SaleCreditSummary
 import com.example.data.api.SupplierOpenPayableRow
+import com.example.ui.ActivePurchaseDraftSession
 import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
 import com.example.ui.theme.FluentEmerald
@@ -172,10 +188,13 @@ fun InstallmentPaymentSheet(
                 leadingIcon = FluentIcons.Save,
                 containerColor = FluentEmerald,
                 onClick = {
-                    if (amountVal <= 0L && potonganVal <= 0L) {
-                        errorMsg = "Nominal pembayaran harus lebih dari Rp 0."
-                    } else {
-                        onSubmit(amountVal, method, notes, potonganVal, dendaVal)
+                    when {
+                        amountVal <= 0L && potonganVal <= 0L ->
+                            errorMsg = "Nominal pembayaran harus lebih dari Rp 0."
+                        remainingAmount > 0L && (amountVal + potonganVal) > remainingAmount ->
+                            errorMsg = "Nominal + potongan melebihi sisa saldo (${FormatUtils.formatRupiah(remainingAmount)})."
+                        else ->
+                            onSubmit(amountVal, method, notes, potonganVal, dendaVal)
                     }
                 },
                 modifier = Modifier.weight(1.2f).testTag("installment_submit_button")
@@ -185,14 +204,577 @@ fun InstallmentPaymentSheet(
 }
 
 @Composable
+fun ReceivableInstallmentPaymentSheet(
+    docNumber: String,
+    partyName: String,
+    remainingNotaAmount: Long,
+    scheduleRows: List<InstallmentScheduleRow>,
+    initialSetoranKe: Int? = null,
+    creditSummary: SaleCreditSummary? = null,
+    onCancel: () -> Unit,
+    onSubmitSingle: (
+        setoranKe: Int,
+        amount: Long,
+        maxAllowedAmount: Long,
+        method: String,
+        dateIso: String,
+        kodeBank: String?,
+        noRef: String?,
+        notes: String,
+        potongan: Long,
+        denda: Long
+    ) -> Unit,
+    onSubmitAllTermins: (
+        unpaidRows: List<InstallmentScheduleRow>,
+        method: String,
+        dateIso: String,
+        kodeBank: String?,
+        noRef: String?,
+        notes: String,
+        potongan: Long,
+        denda: Long
+    ) -> Unit
+) {
+    val colors = FluentTheme.colors
+    val alias = FluentTheme.alias
+    val unpaidRows = remember(scheduleRows) {
+        scheduleRows
+            .filter { !it.isPaid && it.effectiveRemaining > 0L }
+            .sortedWith(compareBy<InstallmentScheduleRow> { it.setoranKe }.thenBy { it.tglJatuhTempo })
+    }
+    val hasSchedule = unpaidRows.isNotEmpty()
+    val canPayAllTermins = unpaidRows.size > 1
+    val totalUnpaidRemaining = remember(unpaidRows, remainingNotaAmount) {
+        if (hasSchedule) unpaidRows.sumOf { it.effectiveRemaining } else remainingNotaAmount.coerceAtLeast(0L)
+    }
+    val defaultRow = remember(unpaidRows, initialSetoranKe) {
+        unpaidRows.firstOrNull { it.setoranKe == initialSetoranKe } ?: unpaidRows.firstOrNull()
+    }
+    var selectedSetoranKe by remember(defaultRow?.setoranKe, initialSetoranKe) {
+        mutableStateOf(defaultRow?.setoranKe ?: initialSetoranKe ?: 1)
+    }
+    val selectedRow = remember(unpaidRows, selectedSetoranKe) {
+        unpaidRows.firstOrNull { it.setoranKe == selectedSetoranKe } ?: unpaidRows.firstOrNull()
+    }
+    var mode by remember(hasSchedule, canPayAllTermins) {
+        mutableStateOf(ReceivablePaymentMode.TERMIN)
+    }
+    val terminRemaining = if (hasSchedule) {
+        selectedRow?.effectiveRemaining ?: 0L
+    } else {
+        remainingNotaAmount.coerceAtLeast(0L)
+    }
+    val totalInstallments = creditSummary?.jmlCicilan?.takeIf { it > 0 } ?: scheduleRows.size
+    val effectiveNotaRemaining = if (hasSchedule) totalUnpaidRemaining else {
+        creditSummary?.sisaPiutang?.takeIf { it > 0L } ?: remainingNotaAmount.coerceAtLeast(0L)
+    }
+    val dueDateIso = selectedRow?.tglJatuhTempo?.ifBlank { creditSummary?.tglJatuhTempo.orEmpty() }
+        ?: creditSummary?.tglJatuhTempo.orEmpty()
+
+    var partialAmountText by remember(selectedSetoranKe, terminRemaining) {
+        val half = (terminRemaining / 2L).coerceAtLeast(0L)
+        mutableStateOf(if (half > 0L && half < terminRemaining) half.toString() else "")
+    }
+    var potonganText by remember { mutableStateOf("") }
+    var dendaText by remember { mutableStateOf("") }
+    val paymentMethodOptions = remember {
+        MasterLookupStore.current.enums.paymentMethods
+            .ifEmpty { listOf("Tunai", "Transfer", "QRIS", "Kartu", "Kredit") }
+            .filterNot { it.equals("Kredit", ignoreCase = true) }
+            .ifEmpty { listOf("Tunai", "Transfer", "QRIS", "Kartu") }
+    }
+    var method by remember(paymentMethodOptions) {
+        mutableStateOf(paymentMethodOptions.firstOrNull { it.equals("Transfer", true) } ?: paymentMethodOptions.first())
+    }
+    var payDateIso by remember { mutableStateOf(FilterDateUtils.REFERENCE_TODAY_ISO) }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    val bankPairs = remember { MasterLookupStore.current.banks.allPairs() }
+    var selectedBankLabel by remember { mutableStateOf("Tidak ada") }
+    var noRef by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
+
+    val potonganVal = potonganText.toLongOrNull() ?: 0L
+    val dendaVal = dendaText.toLongOrNull() ?: 0L
+
+    // Hitung nominal bayar efektif sesuai mode: tidak mungkin melampaui tagihan termin/nota.
+    val effectiveAmountVal = when (mode) {
+        ReceivablePaymentMode.TERMIN -> (terminRemaining - potonganVal).coerceAtLeast(0L)
+        ReceivablePaymentMode.PARTIAL -> partialAmountText.toLongOrNull() ?: 0L
+        ReceivablePaymentMode.ALL_TERMINS -> (totalUnpaidRemaining - potonganVal).coerceAtLeast(0L)
+    }
+    val appliedPrincipal = when (mode) {
+        ReceivablePaymentMode.TERMIN -> effectiveAmountVal + potonganVal
+        ReceivablePaymentMode.PARTIAL -> effectiveAmountVal + potonganVal
+        ReceivablePaymentMode.ALL_TERMINS -> effectiveAmountVal + potonganVal
+    }
+    val validationError = when (mode) {
+        ReceivablePaymentMode.TERMIN -> {
+            if (potonganVal > terminRemaining) {
+                "Potongan melebihi sisa ${if (hasSchedule) "Termin #$selectedSetoranKe" else "nota"} (maks. ${FormatUtils.formatRupiah(terminRemaining)})."
+            } else {
+                ReceivablePaymentRules.validateSingleTermin(
+                    amount = effectiveAmountVal,
+                    potongan = potonganVal,
+                    maxAllowed = terminRemaining,
+                    label = if (hasSchedule) "Termin #$selectedSetoranKe" else "nota $docNumber"
+                )
+            }
+        }
+        ReceivablePaymentMode.PARTIAL -> ReceivablePaymentRules.validateSingleTermin(
+            amount = effectiveAmountVal,
+            potongan = potonganVal,
+            maxAllowed = terminRemaining,
+            label = if (hasSchedule) "Termin #$selectedSetoranKe" else "nota $docNumber",
+            requirePartialOnly = true
+        )
+        ReceivablePaymentMode.ALL_TERMINS -> ReceivablePaymentRules.validateAllTermins(
+            unpaidRows = unpaidRows,
+            potongan = potonganVal
+        )
+    }
+
+    val targetLabel = if (hasSchedule) "Termin #$selectedSetoranKe" else "Sisa Nota"
+    val estTerminRemaining = if (mode == ReceivablePaymentMode.ALL_TERMINS) 0L else {
+        (terminRemaining - appliedPrincipal).coerceAtLeast(0L)
+    }
+    val estNotaRemaining = (effectiveNotaRemaining - appliedPrincipal).coerceAtLeast(0L)
+    val netCashReceived = (effectiveAmountVal + dendaVal).coerceAtLeast(0L)
+    val bankBadge = buildList {
+        if (selectedBankLabel != "Tidak ada") add(selectedBankLabel)
+        if (noRef.isNotBlank()) add("Ref")
+    }.joinToString(" • ").ifBlank { null }
+    val extraBadge = buildList {
+        if (potonganVal > 0L) add("Potongan")
+        if (dendaVal > 0L) add("Denda")
+    }.joinToString(" + ").ifBlank { null }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Pelunasan Cicilan Piutang", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                text = "$partyName • $docNumber",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val metaLine = buildString {
+                if (hasSchedule && mode == ReceivablePaymentMode.ALL_TERMINS) {
+                    append("Lunasi ${unpaidRows.size} termin tersisa")
+                } else if (hasSchedule && totalInstallments > 0) {
+                    append("Cicilan #$selectedSetoranKe dari $totalInstallments")
+                } else if (hasSchedule) {
+                    append("Cicilan #$selectedSetoranKe")
+                } else {
+                    append("Pelunasan nota piutang")
+                }
+                if (dueDateIso.isNotBlank() && mode != ReceivablePaymentMode.ALL_TERMINS) {
+                    append(" • JT ")
+                    append(FilterDateUtils.formatShortDate(dueDateIso))
+                }
+            }
+            Text(
+                text = metaLine,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = if (selectedRow?.isOverdue == true && mode != ReceivablePaymentMode.ALL_TERMINS) colors.roseText else colors.amberText,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        FluentFormSection(title = "Mode Pembayaran") {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                FluentFilterChip(
+                    label = if (hasSchedule) "Termin #$selectedSetoranKe" else "Bayar Penuh",
+                    selected = mode == ReceivablePaymentMode.TERMIN,
+                    onClick = { mode = ReceivablePaymentMode.TERMIN },
+                    modifier = Modifier.weight(1f).testTag("pay_mode_termin")
+                )
+                FluentFilterChip(
+                    label = "Sebagian",
+                    selected = mode == ReceivablePaymentMode.PARTIAL,
+                    onClick = { mode = ReceivablePaymentMode.PARTIAL },
+                    modifier = Modifier.weight(1f).testTag("pay_mode_partial")
+                )
+                if (canPayAllTermins) {
+                    FluentFilterChip(
+                        label = "Semua (${unpaidRows.size})",
+                        selected = mode == ReceivablePaymentMode.ALL_TERMINS,
+                        onClick = { mode = ReceivablePaymentMode.ALL_TERMINS },
+                        modifier = Modifier.weight(1f).testTag("pay_mode_all")
+                    )
+                }
+            }
+
+            if (mode != ReceivablePaymentMode.ALL_TERMINS && unpaidRows.size > 1) {
+                HorizontalDivider(color = colors.dividerColor)
+                FluentFieldLabel("Pilih Termin yang Dibayar")
+                if (unpaidRows.size <= 4) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        unpaidRows.forEach { row ->
+                            FluentFilterChip(
+                                label = "#${row.setoranKe}",
+                                selected = row.setoranKe == selectedSetoranKe,
+                                onClick = { selectedSetoranKe = row.setoranKe },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                } else {
+                    val options = unpaidRows.map { row ->
+                        "#${row.setoranKe} • ${FormatUtils.formatRupiah(row.effectiveRemaining)}"
+                    }
+                    val currentLabel = options.getOrElse(
+                        unpaidRows.indexOfFirst { it.setoranKe == selectedSetoranKe }.coerceAtLeast(0)
+                    ) { options.first() }
+                    FluentDropdownChip(
+                        selectedLabel = currentLabel,
+                        options = options,
+                        onSelect = { picked ->
+                            val idx = options.indexOf(picked)
+                            if (idx >= 0) selectedSetoranKe = unpaidRows[idx].setoranKe
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+
+        FluentFormSection(
+            title = when (mode) {
+                ReceivablePaymentMode.TERMIN -> "Nominal Tetap $targetLabel"
+                ReceivablePaymentMode.PARTIAL -> "Nominal Sebagian $targetLabel"
+                ReceivablePaymentMode.ALL_TERMINS -> "Rincian ${unpaidRows.size} Termin Tersisa"
+            }
+        ) {
+            when (mode) {
+                ReceivablePaymentMode.TERMIN -> {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Sisa $targetLabel", style = MaterialTheme.typography.bodySmall, color = alias.neutralForeground2)
+                        Text(
+                            FormatUtils.formatRupiah(terminRemaining),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (potonganVal > 0L) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Potongan", style = MaterialTheme.typography.bodySmall, color = alias.neutralForeground2)
+                            Text(
+                                "- ${FormatUtils.formatRupiah(potonganVal)}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.emeraldText
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = colors.dividerColor)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Dibayar Sekarang", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            FormatUtils.formatRupiah(effectiveAmountVal),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = colors.emeraldText
+                        )
+                    }
+                    Text(
+                        text = if (hasSchedule) {
+                            "Terkunci tepat sesuai sisa Termin #$selectedSetoranKe agar tidak kelebihan bayar."
+                        } else {
+                            "Terkunci tepat sesuai sisa piutang nota agar tidak kelebihan bayar."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                ReceivablePaymentMode.PARTIAL -> {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Maksimal $targetLabel", style = MaterialTheme.typography.labelSmall, color = alias.neutralForeground2)
+                        Text(
+                            FormatUtils.formatRupiah(terminRemaining),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = colors.amberText
+                        )
+                    }
+                    val half = (terminRemaining / 2L).coerceAtLeast(1L)
+                    if (half < terminRemaining) {
+                        FluentFilterChip(
+                            label = "50% (${FormatUtils.formatRupiah(half)})",
+                            selected = partialAmountText.toLongOrNull() == half,
+                            onClick = { partialAmountText = half.toString() },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    FluentFieldLabel("Nominal Bayar Sebagian (Rp)", required = true)
+                    FluentTextBox(
+                        value = partialAmountText,
+                        onValueChange = { if (it.all(Char::isDigit)) partialAmountText = it },
+                        placeholder = "Kurang dari ${FormatUtils.formatRupiah(terminRemaining)}",
+                        leadingIcon = FluentIcons.Money,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.testTag("installment_amount_input")
+                    )
+                }
+
+                ReceivablePaymentMode.ALL_TERMINS -> {
+                    unpaidRows.forEachIndexed { idx, row ->
+                        if (idx > 0) HorizontalDivider(color = colors.dividerColor)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                text = "Cicilan #${row.setoranKe} • JT ${FilterDateUtils.formatShortDate(row.tglJatuhTempo)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = alias.neutralForeground1,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            Text(
+                                text = FormatUtils.formatRupiah(row.effectiveRemaining),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = colors.dividerColor)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Total Tagihan Tersisa", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            FormatUtils.formatRupiah(totalUnpaidRemaining),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = colors.emeraldText
+                        )
+                    }
+                    Text(
+                        text = "Setiap termin akan dikirim terpisah lewat batch-pay tepat sesuai sisa masing-masing.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        if (validationError != null) {
+            FluentInfoBar(validationError, InfoBarSeverity.ERROR)
+        }
+
+        FluentFormSection(title = "Metode & Tanggal") {
+            FluentFieldLabel("Metode Pembayaran")
+            FluentDropdownChip(
+                selectedLabel = method,
+                options = paymentMethodOptions,
+                onSelect = { method = it },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            FluentFieldLabel("Tanggal Bayar")
+            Surface(
+                onClick = { showDatePicker = true },
+                shape = RoundedCornerShape(10.dp),
+                color = alias.neutralBackground3,
+                border = BorderStroke(1.dp, colors.dividerColor),
+                modifier = Modifier.fillMaxWidth().testTag("installment_date_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = FilterDateUtils.formatShortDate(payDateIso),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                        color = alias.neutralForeground1
+                    )
+                    FluentIcon(
+                        resId = FluentIcons.Calendar,
+                        contentDescription = "Pilih tanggal bayar",
+                        tint = colors.accentBlue,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            FluentFieldLabel("Catatan Pembayaran")
+            FluentTextBox(
+                value = notes,
+                onValueChange = { notes = it },
+                placeholder = if (mode == ReceivablePaymentMode.ALL_TERMINS) {
+                    "Contoh: Pelunasan sekaligus semua termin..."
+                } else {
+                    "Contoh: Pembayaran termin $selectedSetoranKe / kwitansi..."
+                }
+            )
+        }
+
+        FluentCollapsibleSection(
+            title = "Bank & No. Referensi (Opsional)",
+            summaryBadge = bankBadge
+        ) {
+            if (bankPairs.isNotEmpty()) {
+                val bankLabels = remember(bankPairs) {
+                    listOf("Tidak ada") + bankPairs.map { (code, name) ->
+                        if (name.isNotBlank() && name != code) "$name ($code)" else code
+                    }
+                }
+                FluentFieldLabel("Bank Penerima")
+                FluentDropdownChip(
+                    selectedLabel = selectedBankLabel,
+                    options = bankLabels,
+                    onSelect = { selectedBankLabel = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            FluentFieldLabel("No. Referensi / Bukti Transfer")
+            FluentTextBox(
+                value = noRef,
+                onValueChange = { noRef = it },
+                placeholder = "Contoh: TRF-20261223-01",
+                modifier = Modifier.testTag("installment_ref_input")
+            )
+        }
+
+        FluentCollapsibleSection(
+            title = "Potongan & Denda (Opsional)",
+            summaryBadge = extraBadge
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FluentFieldLabel("Potongan (Rp)")
+                    FluentTextBox(
+                        value = potonganText,
+                        onValueChange = { if (it.all(Char::isDigit)) potonganText = it },
+                        placeholder = "0",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.testTag("installment_discount_input")
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FluentFieldLabel("Denda (Rp)")
+                    FluentTextBox(
+                        value = dendaText,
+                        onValueChange = { if (it.all(Char::isDigit)) dendaText = it },
+                        placeholder = "0",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.testTag("installment_penalty_input")
+                    )
+                }
+            }
+        }
+
+        FluentFormSection(title = "Estimasi Hasil") {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Total Kas Diterima", style = MaterialTheme.typography.labelSmall, color = alias.neutralForeground2)
+                Text(
+                    FormatUtils.formatRupiah(netCashReceived),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.emeraldText
+                )
+            }
+            if (mode != ReceivablePaymentMode.ALL_TERMINS) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Est. Sisa $targetLabel", style = MaterialTheme.typography.labelSmall, color = alias.neutralForeground2)
+                    Text(
+                        if (estTerminRemaining == 0L) "Lunas" else FormatUtils.formatRupiah(estTerminRemaining),
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = if (estTerminRemaining == 0L) colors.emeraldText else colors.amberText
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Est. Sisa Piutang Nota", style = MaterialTheme.typography.labelSmall, color = alias.neutralForeground2)
+                Text(
+                    if (estNotaRemaining == 0L) "Lunas" else FormatUtils.formatRupiah(estNotaRemaining),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
+                    color = if (estNotaRemaining == 0L) colors.emeraldText else colors.accentBlue
+                )
+            }
+        }
+
+        val submitLabel = when (mode) {
+            ReceivablePaymentMode.TERMIN -> if (hasSchedule) "Lunasi #$selectedSetoranKe" else "Simpan Pelunasan"
+            ReceivablePaymentMode.PARTIAL -> "Simpan Sebagian"
+            ReceivablePaymentMode.ALL_TERMINS -> "Lunasi ${unpaidRows.size} Termin"
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            FluentSecondaryButton("Batal", onClick = onCancel, modifier = Modifier.weight(1f))
+            FluentPrimaryButton(
+                text = submitLabel,
+                leadingIcon = FluentIcons.Save,
+                containerColor = FluentEmerald,
+                enabled = validationError == null,
+                onClick = {
+                    if (validationError != null) return@FluentPrimaryButton
+                    val bankCode = if (selectedBankLabel == "Tidak ada") null else {
+                        bankPairs.firstOrNull { (code, name) ->
+                            selectedBankLabel == "$name ($code)" || selectedBankLabel == code
+                        }?.first
+                    }
+                    if (mode == ReceivablePaymentMode.ALL_TERMINS) {
+                        onSubmitAllTermins(
+                            unpaidRows,
+                            method,
+                            payDateIso,
+                            bankCode,
+                            noRef.trim().takeIf { it.isNotEmpty() },
+                            notes.trim(),
+                            potonganVal,
+                            dendaVal
+                        )
+                    } else {
+                        onSubmitSingle(
+                            selectedSetoranKe,
+                            effectiveAmountVal,
+                            terminRemaining,
+                            method,
+                            payDateIso,
+                            bankCode,
+                            noRef.trim().takeIf { it.isNotEmpty() },
+                            notes.trim(),
+                            potonganVal,
+                            dendaVal
+                        )
+                    }
+                },
+                modifier = Modifier.weight(1.3f).testTag("installment_submit_button")
+            )
+        }
+    }
+
+    if (showDatePicker) {
+        FluentDatePickerSheet(
+            title = "Tanggal Bayar Cicilan",
+            initialIso = payDateIso,
+            onConfirmIso = {
+                payDateIso = it
+                showDatePicker = false
+            },
+            onDismiss = { showDatePicker = false }
+        )
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
 fun TransactionReturnSheet(
     isSaleReturn: Boolean,
     docNumber: String,
     partyName: String,
     rawItems: List<String>,
     catalogItems: List<MasterItemEntity>,
+    isCreditDoc: Boolean = false,
     onCancel: () -> Unit,
-    onSubmit: (returnedQtys: Map<String, Int>, totalReturn: Long, reason: String) -> Unit
+    onSubmit: (
+        returnedQtys: Map<String, Int>,
+        totalReturn: Long,
+        reason: String,
+        settlementMethod: String,
+        tglRetur: String
+    ) -> Unit
 ) {
     val colors = FluentTheme.colors
     val parsedLines = remember(rawItems) {
@@ -221,10 +803,26 @@ fun TransactionReturnSheet(
         unitVal * qty
     }
 
+    val methodOptions = remember(isSaleReturn) {
+        if (isSaleReturn) com.example.data.api.BundleAndReturnRules.SALE_REFUND_METHODS
+        else com.example.data.api.BundleAndReturnRules.PURCHASE_SETTLEMENT_METHODS
+    }
+    var selectedMethod by remember(isSaleReturn, isCreditDoc) {
+        mutableStateOf(
+            when {
+                isSaleReturn && isCreditDoc -> "Potong Piutang"
+                isSaleReturn -> "Tunai"
+                !isSaleReturn && isCreditDoc -> "Potong Hutang"
+                else -> "Refund Tunai"
+            }
+        )
+    }
+    var tglRetur by remember { mutableStateOf(FilterDateUtils.REFERENCE_TODAY_ISO) }
+    var showDatePicker by remember { mutableStateOf(false) }
     var reason by remember { mutableStateOf(if (isSaleReturn) "Barang rusak / tukar item" else "Barang cacat / kadaluarsa dekat") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = if (isSaleReturn) "Buat Retur Penjualan" else "Buat Retur Pembelian",
@@ -284,7 +882,28 @@ fun TransactionReturnSheet(
             }
         }
 
-        FluentFormSection {
+        FluentFormSection(title = if (isSaleReturn) "Metode Refund" else "Metode Penyelesaian") {
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                methodOptions.forEach { method ->
+                    FluentFilterChip(
+                        label = method,
+                        selected = selectedMethod == method,
+                        onClick = { selectedMethod = method },
+                        modifier = Modifier.testTag("return_method_${method.lowercase().replace(" ", "_")}")
+                    )
+                }
+            }
+            HorizontalDivider(color = colors.dividerColor)
+            FluentFieldLabel("Tanggal Retur")
+            FluentSecondaryButton(
+                text = FilterDateUtils.formatShortDate(tglRetur),
+                leadingIcon = FluentIcons.Calendar,
+                onClick = { showDatePicker = true },
+                modifier = Modifier.fillMaxWidth().testTag("return_date_button")
+            )
             FluentFieldLabel("Alasan Retur", required = true)
             FluentTextBox(
                 value = reason,
@@ -294,7 +913,12 @@ fun TransactionReturnSheet(
             HorizontalDivider(color = colors.dividerColor)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Estimasi Nilai Retur", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(FormatUtils.formatRupiah(estimatedTotal), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.roseText)
+                Text(
+                    FormatUtils.formatRupiah(estimatedTotal),
+                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
+                    color = colors.roseText
+                )
             }
         }
 
@@ -309,12 +933,24 @@ fun TransactionReturnSheet(
                     if (selected.isEmpty()) {
                         errorMsg = "Pilih minimal 1 barang dengan jumlah > 0."
                     } else {
-                        onSubmit(selected, estimatedTotal, reason)
+                        onSubmit(selected, estimatedTotal, reason.trim(), selectedMethod, tglRetur)
                     }
                 },
                 modifier = Modifier.weight(1.2f).testTag("return_submit_button")
             )
         }
+    }
+
+    if (showDatePicker) {
+        FluentDatePickerSheet(
+            title = "Pilih Tanggal Retur",
+            initialIso = tglRetur,
+            onConfirmIso = {
+                tglRetur = it
+                showDatePicker = false
+            },
+            onDismiss = { showDatePicker = false }
+        )
     }
 }
 
@@ -345,6 +981,11 @@ fun EnhancedNewPoSheet(
     initialSupplier: String? = null,
     initialItems: Map<String, Int> = emptyMap(),
     defaultReceiveImmediately: Boolean = true,
+    initialDraftSession: ActivePurchaseDraftSession? = null,
+    initialLineNotes: Map<String, String> = emptyMap(),
+    onDraftChanged: ((ActivePurchaseDraftSession, Map<String, String>, Boolean) -> Unit)? = null,
+    onOpenAiReceipt: (() -> Unit)? = null,
+    onPickFromMaster: ((ActivePurchaseDraftSession) -> Unit)? = null,
     onFetchLowStockSuggestions: (suspend (String?) -> List<LowStockSuggestionRow>)? = null,
     onCancel: () -> Unit,
     onCreate: (NewPurchaseSubmission) -> Unit
@@ -355,74 +996,112 @@ fun EnhancedNewPoSheet(
 
     val warehouseOptions = remember {
         com.example.data.api.MasterLookupStore.current.warehouses.allNames()
-            .ifEmpty { listOf("Gudang Utama", "Gudang Barat", "Gudang Dingin", "Toko Depan") }
+            .filter { it.isNotBlank() }
+            .distinct()
     }
     val buyerOptions = remember(employeeOptions) {
         listOf("Tanpa petugas khusus") + employeeOptions.filter { it.isNotBlank() }.distinct()
     }
-    val resolvedSupplierOptions = remember(supplierOptions, initialSupplier) {
-        (listOfNotNull(initialSupplier?.takeIf { it.isNotBlank() && it != "-" }) + supplierOptions)
+    val resolvedSupplierOptions = remember(supplierOptions, initialSupplier, initialDraftSession) {
+        (listOfNotNull(
+            initialDraftSession?.supplier?.takeIf { it.isNotBlank() && it != "-" },
+            initialSupplier?.takeIf { it.isNotBlank() && it != "-" }
+        ) + supplierOptions)
             .filter { it.isNotBlank() }
             .distinct()
     }
 
-    var receiveImmediately by remember(defaultReceiveImmediately) { mutableStateOf(defaultReceiveImmediately) } // false = Rencana PO, true = Beli Langsung (GRN)
-    var supplier by remember(initialSupplier, resolvedSupplierOptions) {
+    var receiveImmediately by remember(initialDraftSession, defaultReceiveImmediately) {
+        mutableStateOf(initialDraftSession?.receiveImmediately ?: defaultReceiveImmediately)
+    }
+    var supplier by remember(initialDraftSession, initialSupplier, resolvedSupplierOptions) {
         mutableStateOf(
-            initialSupplier?.takeIf { it.isNotBlank() && it != "-" }
+            initialDraftSession?.supplier?.takeIf { it.isNotBlank() && it != "-" }
+                ?: initialSupplier?.takeIf { it.isNotBlank() && it != "-" }
                 ?: resolvedSupplierOptions.firstOrNull().orEmpty()
         )
     }
-    var warehouse by remember(warehouseOptions) { mutableStateOf(warehouseOptions.first()) }
-    var paymentMethod by remember { mutableStateOf("Tempo 14 Hari") }
-    var assignedBuyer by remember(buyerOptions) { mutableStateOf(buyerOptions.first()) }
-    var eta by remember { mutableStateOf("27 Des 2026") }
-    var notes by remember { mutableStateOf("") }
+    var warehouse by remember(initialDraftSession, warehouseOptions) {
+        mutableStateOf(
+            initialDraftSession?.warehouse?.takeIf { it.isNotBlank() && (warehouseOptions.isEmpty() || it in warehouseOptions) }
+                ?: warehouseOptions.firstOrNull().orEmpty()
+        )
+    }
+    var paymentMethod by remember(initialDraftSession) {
+        mutableStateOf(initialDraftSession?.paymentMethod?.ifBlank { "Tempo 14 Hari" } ?: "Tempo 14 Hari")
+    }
+    var assignedBuyer by remember(initialDraftSession, buyerOptions) {
+        mutableStateOf(
+            initialDraftSession?.assignedBuyer?.takeIf { it.isNotBlank() && it in buyerOptions }
+                ?: buyerOptions.first()
+        )
+    }
+    var eta by remember(initialDraftSession) {
+        mutableStateOf(initialDraftSession?.eta?.ifBlank { "27 Des 2026" } ?: "27 Des 2026")
+    }
+    var notes by remember(initialDraftSession) { mutableStateOf(initialDraftSession?.notes.orEmpty()) }
 
     // Bagian tambahan dapat dilipat
-    var noFaktur by remember { mutableStateOf("") }
-    var potonganText by remember { mutableStateOf("") }
-    var biayaLainText by remember { mutableStateOf("") }
-    var jmlBayarText by remember { mutableStateOf("") }
-    var jmlCicilanText by remember { mutableStateOf("") }
-    var dueDateIso by remember { mutableStateOf("") }
-    var openPdfAfterSave by remember { mutableStateOf(true) }
+    var noFaktur by remember(initialDraftSession) { mutableStateOf(initialDraftSession?.noFaktur.orEmpty()) }
+    var potonganText by remember(initialDraftSession) { mutableStateOf(initialDraftSession?.potonganText.orEmpty()) }
+    var biayaLainText by remember(initialDraftSession) { mutableStateOf(initialDraftSession?.biayaLainText.orEmpty()) }
+    var jmlBayarText by remember(initialDraftSession) { mutableStateOf(initialDraftSession?.jmlBayarText.orEmpty()) }
+    var jmlCicilanText by remember(initialDraftSession) { mutableStateOf(initialDraftSession?.jmlCicilanText.orEmpty()) }
+    var dueDateIso by remember(initialDraftSession) { mutableStateOf(initialDraftSession?.dueDateIso.orEmpty()) }
+    var openPdfAfterSave by remember(initialDraftSession) { mutableStateOf(initialDraftSession?.openPdfAfterSave ?: true) }
 
-    // Picker item + barcode scanner
-    var itemSearchQuery by remember { mutableStateOf("") }
+    // Input produk massal: Filter Instan + Multi-Pilih Master + Barcode Scanner (TANPA dropdown barang)
+    var showCatalogFilterDialog by remember { mutableStateOf(false) }
     var showBarcodeScanner by remember { mutableStateOf(false) }
     var scanNotice by remember { mutableStateOf<String?>(null) }
 
-    val filteredCatalog = remember(catalogItems, itemSearchQuery) {
-        val q = itemSearchQuery.trim().lowercase()
-        if (q.isEmpty()) catalogItems
-        else catalogItems.filter {
-            it.name.lowercase().contains(q) || it.id.lowercase().contains(q) || it.sku.lowercase().contains(q)
-        }
-    }
-    val availableNames = remember(filteredCatalog) {
-        filteredCatalog.map { it.name }.ifEmpty { listOf("Belum ada barang") }
-    }
-    var pickedItemName by remember(availableNames) { mutableStateOf(availableNames.first()) }
-    var pickedQty by remember { mutableStateOf(10) }
-    val draftLines = remember(initialItems) {
+    val draftLines = remember(initialDraftSession, initialItems) {
         mutableStateMapOf<String, Int>().apply {
-            initialItems.forEach { (name, qty) ->
+            val sourceMap = initialDraftSession?.draftLines?.ifEmpty { initialItems } ?: initialItems
+            sourceMap.forEach { (name, qty) ->
                 if (name.isNotBlank() && qty > 0) put(name, qty)
             }
         }
     }
+    val lineNotes = remember(initialLineNotes, initialDraftSession) {
+        mutableStateMapOf<String, String>().apply {
+            initialLineNotes.forEach { (k, v) -> if (v.isNotBlank()) put(k, v) }
+        }
+    }
+    var noteEditingItemName by remember { mutableStateOf<String?>(null) }
     var suggestions by remember { mutableStateOf<List<LowStockSuggestionRow>>(emptyList()) }
     var showSuggestionsPanel by remember { mutableStateOf(false) }
     var isSuggestionsLoading by remember { mutableStateOf(false) }
     val checkedSuggestions = remember { mutableStateMapOf<String, Boolean>() }
 
+    val itemByName = remember(catalogItems) { catalogItems.associateBy { it.name } }
     val computedSubtotal = draftLines.entries.sumOf { (name, qty) ->
-        val cost = catalogItems.firstOrNull { it.name == name }?.cost ?: 20_000L
+        val cost = itemByName[name]?.cost ?: 0L
         cost * qty
     }
-    var manualTotalText by remember { mutableStateOf("") }
+    var manualTotalText by remember(initialDraftSession) { mutableStateOf(initialDraftSession?.manualTotalText.orEmpty()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val buildSessionSnapshot: () -> ActivePurchaseDraftSession = {
+        ActivePurchaseDraftSession(
+            receiveImmediately = receiveImmediately,
+            supplier = supplier,
+            warehouse = warehouse,
+            paymentMethod = paymentMethod,
+            assignedBuyer = assignedBuyer,
+            eta = eta,
+            notes = notes,
+            noFaktur = noFaktur,
+            potonganText = potonganText,
+            biayaLainText = biayaLainText,
+            jmlBayarText = jmlBayarText,
+            jmlCicilanText = jmlCicilanText,
+            dueDateIso = dueDateIso,
+            manualTotalText = manualTotalText,
+            openPdfAfterSave = openPdfAfterSave,
+            draftLines = draftLines.toMap()
+        )
+    }
 
     val potonganVal = potonganText.toLongOrNull() ?: 0L
     val biayaLainVal = biayaLainText.toLongOrNull() ?: 0L
@@ -438,6 +1117,65 @@ fun EnhancedNewPoSheet(
         dueDateIso.isNotBlank()
     ).count { it }
 
+    val draftLinesSnapshot = draftLines.toMap()
+    val lineNotesSnapshot = lineNotes.toMap()
+    LaunchedEffect(
+        receiveImmediately, supplier, warehouse, paymentMethod, assignedBuyer, eta,
+        notes, noFaktur, potonganText, biayaLainText, jmlBayarText, jmlCicilanText,
+        dueDateIso, manualTotalText, openPdfAfterSave, draftLinesSnapshot, lineNotesSnapshot
+    ) {
+        val dirty = draftLinesSnapshot.isNotEmpty() ||
+            lineNotesSnapshot.isNotEmpty() ||
+            noFaktur.isNotBlank() ||
+            notes.isNotBlank() ||
+            manualTotalText.isNotBlank() ||
+            potonganText.isNotBlank() ||
+            biayaLainText.isNotBlank() ||
+            jmlBayarText.isNotBlank()
+        onDraftChanged?.invoke(buildSessionSnapshot(), lineNotesSnapshot, dirty)
+    }
+
+    noteEditingItemName?.let { targetItemName ->
+        val matchedItem = itemByName[targetItemName]
+        LineNoteMicroSheet(
+            itemTitle = targetItemName,
+            subtitle = matchedItem?.let { "SKU ${it.sku} • Qty ${draftLines[targetItemName] ?: 0} ${it.unit}" }
+                ?: "Qty ${draftLines[targetItemName] ?: 0}",
+            initialNote = lineNotes[targetItemName].orEmpty(),
+            placeholder = "Catatan baris item (promo, expired, kemasan)...",
+            quickPresets = listOf("Harga promo pemasok", "Cek tanggal kadaluarsa", "Kemasan karton", "Prioritas kirim"),
+            onSave = { savedNote ->
+                if (savedNote.isBlank()) lineNotes.remove(targetItemName) else lineNotes[targetItemName] = savedNote
+                noteEditingItemName = null
+            },
+            onDismiss = { noteEditingItemName = null }
+        )
+    }
+
+    if (showCatalogFilterDialog) {
+        PurchaseCatalogFilterDialog(
+            catalogItems = catalogItems,
+            initialSupplier = supplier,
+            onDismiss = { showCatalogFilterDialog = false },
+            onInsertItems = { batch ->
+                var added = 0
+                batch.forEach { (name, qty) ->
+                    if (name !in draftLines) {
+                        draftLines[name] = qty.coerceAtLeast(1)
+                        added++
+                    } else {
+                        draftLines[name] = (draftLines[name] ?: 0).coerceAtLeast(qty.coerceAtLeast(1))
+                    }
+                }
+                scanNotice = if (added > 0) {
+                    "$added produk dari filter ditambahkan ke daftar."
+                } else {
+                    "${batch.size} produk diperbarui di daftar."
+                }
+            }
+        )
+    }
+
     if (showBarcodeScanner) {
         BarcodeScannerDialog(
             title = "Pindai Barang Pembelian",
@@ -450,10 +1188,8 @@ fun EnhancedNewPoSheet(
                 }
                 if (matched != null) {
                     draftLines[matched.name] = (draftLines[matched.name] ?: 0) + 1
-                    pickedItemName = matched.name
                     scanNotice = "+1 ${matched.name} ditambahkan ke daftar."
                 } else {
-                    itemSearchQuery = code
                     scanNotice = "Kode '$code' tidak ditemukan di katalog lokal."
                 }
             }
@@ -461,21 +1197,50 @@ fun EnhancedNewPoSheet(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = if (receiveImmediately) "Pembelian Langsung (GRN)" else "Buat Rencana PO",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = if (receiveImmediately) {
-                    "Lewati tahap PO — langsung terima barang, tambah stok & catat faktur."
-                } else {
-                    "Buat daftar belanja & anggaran untuk petugas; verifikasi & terima barang nanti."
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (receiveImmediately) "Pembelian Langsung (GRN)" else "Buat Rencana PO",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (receiveImmediately) {
+                        "Lewati tahap PO — langsung terima barang, tambah stok & catat faktur."
+                    } else {
+                        "Susun daftar belanja & estimasi biaya; terima barang nanti."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (onOpenAiReceipt != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.navPillActiveBg.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, alias.brandForeground1.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(FluentTheme.controls.button.height)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button, onClick = onOpenAiReceipt)
+                        .semantics { contentDescription = "Scan foto struk AI" }
+                        .testTag("new_po_open_ai_receipt")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = alias.brandForeground1,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
         }
 
         // Toggle 2-Alur Pembelian: Rencana PO vs Beli Langsung (GRN)
@@ -519,18 +1284,35 @@ fun EnhancedNewPoSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Gudang Tujuan")
-                    FluentDropdownChip(
-                        selectedLabel = warehouse,
-                        options = warehouseOptions,
-                        onSelect = { warehouse = it },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    if (warehouseOptions.isNotEmpty()) {
+                        FluentDropdownChip(
+                            selectedLabel = warehouse.ifBlank { warehouseOptions.first() },
+                            options = warehouseOptions,
+                            onSelect = { warehouse = it },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        FluentTextBox(
+                            value = warehouse,
+                            onValueChange = { warehouse = it },
+                            placeholder = "Default server"
+                        )
+                    }
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Cara Bayar")
+                    val paymentTermOptions = remember(paymentMethod) {
+                        val base = MasterLookupStore.current.enums.purchaseTerms
+                            .ifEmpty { listOf("Tunai", "Tempo 7 Hari", "Tempo 14 Hari", "Tempo 30 Hari", "Kredit") }
+                        if (paymentMethod.isNotBlank() && base.none { it.equals(paymentMethod, ignoreCase = true) }) {
+                            listOf(paymentMethod) + base
+                        } else {
+                            base
+                        }
+                    }
                     FluentDropdownChip(
                         selectedLabel = paymentMethod,
-                        options = listOf("Cash", "Tempo 7 Hari", "Tempo 14 Hari", "Tempo 30 Hari", "Transfer"),
+                        options = paymentTermOptions,
                         onSelect = { paymentMethod = it },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -559,45 +1341,38 @@ fun EnhancedNewPoSheet(
             }
         }
 
-        FluentFormSection(title = if (receiveImmediately) "Daftar Barang Dibeli" else "Daftar Belanja PO") {
+        FluentFormSection(
+            title = "${if (receiveImmediately) "Daftar Barang Dibeli" else "Daftar Belanja PO"} (${draftLines.size})"
+        ) {
+            // Aksi cepat massal TANPA dropdown: Filter & Masukkan + Pilih di Master + Scan Barcode
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FluentTextBox(
-                    value = itemSearchQuery,
-                    onValueChange = { itemSearchQuery = it },
-                    placeholder = "Cari barang atau barcode...",
-                    leadingIcon = FluentIcons.Search,
-                    modifier = Modifier.weight(1f)
+                FluentPrimaryButton(
+                    text = "Filter & Isi",
+                    leadingIcon = FluentIcons.Filter,
+                    onClick = { showCatalogFilterDialog = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("new_po_open_filter_dialog_btn")
                 )
+                if (onPickFromMaster != null) {
+                    FluentSecondaryButton(
+                        text = "Pilih Master",
+                        leadingIcon = FluentIcons.BoxRegular,
+                        onClick = { onPickFromMaster(buildSessionSnapshot()) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("new_po_pick_from_master_btn")
+                    )
+                }
                 FluentCompactIconButton(
                     iconRes = FluentIcons.BarcodeScanner,
                     contentDesc = "Pindai barcode barang",
                     onClick = { showBarcodeScanner = true },
                     modifier = Modifier.testTag("new_po_scan_barcode_button")
-                )
-            }
-            FluentDropdownChip(
-                selectedLabel = pickedItemName,
-                options = availableNames.take(40),
-                onSelect = { pickedItemName = it },
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FluentStepper(value = pickedQty, onValueChange = { pickedQty = it }, min = 1, max = 500)
-                FluentSecondaryButton(
-                    text = "Tambah Item",
-                    leadingIcon = FluentIcons.Add,
-                    onClick = {
-                        draftLines[pickedItemName] = (draftLines[pickedItemName] ?: 0) + pickedQty
-                    },
-                    modifier = Modifier.weight(1f)
                 )
             }
             if (onFetchLowStockSuggestions != null) {
@@ -712,26 +1487,124 @@ fun EnhancedNewPoSheet(
                     }
                 }
             }
-            if (draftLines.isNotEmpty()) {
+            if (draftLines.isEmpty()) {
+                Text(
+                    text = "Belum ada barang. Gunakan Filter & Isi atau Pilih Master untuk menambah banyak produk sekaligus.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            } else {
                 HorizontalDivider(color = colors.dividerColor)
-                draftLines.entries.forEach { (name, qty) ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                draftLines.entries.toList().forEachIndexed { idx, (name, qty) ->
+                    if (idx > 0) HorizontalDivider(color = alias.neutralStroke2)
+                    val unitCost = itemByName[name]?.cost?.takeIf { it > 0L }
+                    val lineSub = unitCost?.let { it * qty }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text("${qty}x $name", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        Text(
-                            text = "Hapus",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.roseText,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { draftLines.remove(name) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = name,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { draftLines.remove(name) }) {
+                                FluentIcon(
+                                    resId = FluentIcons.Delete,
+                                    contentDescription = "Hapus $name",
+                                    tint = colors.roseText,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FluentStepper(
+                                    value = qty,
+                                    onValueChange = { nextQty ->
+                                        if (nextQty <= 0) {
+                                            draftLines.remove(name)
+                                            lineNotes.remove(name)
+                                        } else {
+                                            draftLines[name] = nextQty
+                                        }
+                                    },
+                                    min = 0,
+                                    max = 999
+                                )
+                                val itemNote = lineNotes[name].orEmpty()
+                                Surface(
+                                    onClick = { noteEditingItemName = name },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (itemNote.isNotBlank()) alias.brandBackground2.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (itemNote.isNotBlank()) alias.brandForeground1.copy(alpha = 0.5f) else colors.cardBorder
+                                    ),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("po_line_note_btn_$idx")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        FluentIcon(
+                                            resId = FluentIcons.Edit,
+                                            contentDescription = "Catatan $name",
+                                            tint = if (itemNote.isNotBlank()) alias.brandForeground1 else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = if (itemNote.isNotBlank()) "Catatan*" else "Catatan",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (itemNote.isNotBlank()) alias.brandForeground1 else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = if (lineSub != null) FormatUtils.formatRupiah(lineSub) else "—",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = alias.neutralForeground1
+                                )
+                                Text(
+                                    text = if (unitCost != null) "$qty × ${FormatUtils.formatRupiah(unitCost)}" else "$qty × —",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        lineNotes[name]?.takeIf { it.isNotBlank() }?.let { notePreview ->
+                            Text(
+                                text = "Catatan: $notePreview",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = alias.brandForeground1,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -860,15 +1733,29 @@ fun EnhancedNewPoSheet(
                         cleanDue.isNotBlank() && !FilterDateUtils.isValidIsoDate(cleanDue) ->
                             errorMsg = "Format Jatuh Tempo tidak valid. Gunakan YYYY-MM-DD."
                         else -> {
-                            val summary = draftLines.entries.joinToString("||") { "${it.value}x ${it.key}" }
+                            val summary = draftLines.entries.joinToString("||") { (name, qty) ->
+                                val unitCost = itemByName[name]?.cost?.takeIf { it > 0L }
+                                TransactionLineItem.encode(
+                                    qty = qty,
+                                    name = name,
+                                    unitPrice = unitCost,
+                                    lineTotal = unitCost?.let { it * qty }
+                                )
+                            }
                             val buyer = assignedBuyer.takeUnless { it == "Tanpa petugas khusus" }.orEmpty()
+                            val lineNotesSummary = lineNotes.entries
+                                .filter { (k, v) -> k in draftLines && v.isNotBlank() }
+                                .joinToString("; ") { (k, v) -> "$k: $v" }
+                            val mergedNotes = listOf(notes.trim(), lineNotesSummary.takeIf { it.isNotBlank() }?.let { "Catatan Item: $it" }.orEmpty())
+                                .filter { it.isNotBlank() }
+                                .joinToString(" • ")
                             onCreate(
                                 NewPurchaseSubmission(
                                     supplier = supplier,
                                     warehouse = warehouse,
                                     paymentMethod = paymentMethod,
                                     eta = eta,
-                                    notes = notes,
+                                    notes = mergedNotes,
                                     itemsSummary = summary,
                                     total = grandTotal,
                                     receiveImmediately = receiveImmediately,
@@ -1121,12 +2008,18 @@ fun NewBilyetGiroSheet(
         notes: String
     ) -> Unit
 ) {
-    var giroNumber by remember { mutableStateOf("BG-BCA-2026-") }
-    var bankName by remember { mutableStateOf("Bank BCA") }
-    var supplier by remember { mutableStateOf(supplierOptions.firstOrNull().orEmpty().ifBlank { "PT Sumber Pangan Jaya" }) }
+    val bankOptions = remember {
+        com.example.data.api.MasterLookupStore.current.banks.allNames()
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+    val defaultDueDate = remember { com.example.ui.FilterDateUtils.plusDaysIso(days = 30) }
+    var giroNumber by remember { mutableStateOf("") }
+    var bankName by remember(bankOptions) { mutableStateOf(bankOptions.firstOrNull().orEmpty()) }
+    var supplier by remember(supplierOptions) { mutableStateOf(supplierOptions.firstOrNull().orEmpty()) }
     val poChoices = remember(poNumbers) { listOf("Tanpa Referensi PO") + poNumbers }
     var selectedRefPo by remember { mutableStateOf(poChoices.first()) }
-    var dueDateIso by remember { mutableStateOf("2027-01-15") }
+    var dueDateIso by remember { mutableStateOf(defaultDueDate) }
     var amountText by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -1143,35 +2036,51 @@ fun NewBilyetGiroSheet(
             FluentTextBox(
                 value = giroNumber,
                 onValueChange = { giroNumber = it },
-                placeholder = "Contoh: BG-BCA-889105",
+                placeholder = "Nomor warkat giro",
                 modifier = Modifier.testTag("new_giro_number_input")
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Bank Penerbit")
-                    FluentDropdownChip(
-                        selectedLabel = bankName,
-                        options = listOf("Bank BCA", "Bank Mandiri", "Bank BRI", "Bank BNI", "CIMB Niaga"),
-                        onSelect = { bankName = it },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    if (bankOptions.isNotEmpty()) {
+                        FluentDropdownChip(
+                            selectedLabel = bankName.ifBlank { bankOptions.first() },
+                            options = bankOptions,
+                            onSelect = { bankName = it },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        FluentTextBox(
+                            value = bankName,
+                            onValueChange = { bankName = it },
+                            placeholder = "Nama bank"
+                        )
+                    }
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Jatuh Tempo (YYYY-MM-DD)")
                     FluentTextBox(
                         value = dueDateIso,
                         onValueChange = { dueDateIso = it },
-                        placeholder = "2027-01-15"
+                        placeholder = defaultDueDate
                     )
                 }
             }
             FluentFieldLabel("Pemasok", required = true)
-            FluentDropdownChip(
-                selectedLabel = supplier,
-                options = supplierOptions.ifEmpty { listOf("PT Sumber Pangan Jaya") },
-                onSelect = { supplier = it },
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (supplierOptions.isNotEmpty()) {
+                FluentDropdownChip(
+                    selectedLabel = supplier.ifBlank { supplierOptions.first() },
+                    options = supplierOptions,
+                    onSelect = { supplier = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                FluentTextBox(
+                    value = supplier,
+                    onValueChange = { supplier = it },
+                    placeholder = "Nama pemasok"
+                )
+            }
             FluentFieldLabel("Referensi PO / Pembelian")
             FluentDropdownChip(
                 selectedLabel = selectedRefPo,

@@ -37,7 +37,7 @@ data class ExtendExpiredRequest(
 
 @JsonClass(generateAdapter = true)
 data class EmployeePointAdjustRequest(
-    val jml: Int,
+    val jml: Double,
     val uraian: String? = null,
     val noTransSumber: String? = null
 )
@@ -99,11 +99,11 @@ data class PromoQtyRequest(
     val jumlah: Double = 1.0,
     val jenisDiskon: String = "POTONGAN_RP",
     val potonganRp: Double = 0.0,
-    val potonganPersen: Double = 0.0,
+    val potonganPersen: String? = null,
     val hargaSatuan: Double = 0.0,
     val jenisPeriode: String? = "SELALU",
-    val dariTgl: String? = null,
-    val sampaiTgl: String? = null,
+    val dariTgl: String,
+    val sampaiTgl: String,
     val dariJam: String? = null,
     val sampaiJam: String? = null,
     val status: Int = 1
@@ -444,14 +444,34 @@ data class UnitConversionRow(
 data class BundleComponentRow(
     val kodeBarang: String,
     val namaBarang: String = "",
-    val jml: Double = 1.0
+    val jml: Double = 1.0,
+    val satuan: String = "",
+    val hrgBeli: Long = 0L,
+    val stok: Double = 0.0,
+    val subtotalHpp: Long = 0L,
+    val maxPackages: Int = 0,
+    val isStockBottleneck: Boolean = false,
+    val jenis: String = ""
+)
+
+data class BundleSummary(
+    val componentCount: Int = 0,
+    val totalEstimatedHpp: Long = 0L,
+    val hargaJual: Long = 0L,
+    val estimatedProfit: Long = 0L,
+    val estimatedMarginPercent: Double = 0.0,
+    val effectiveBundleStock: Int = 0,
+    val bottleneckKode: String = "",
+    val bottleneckNama: String = ""
 )
 
 data class ItemAdvancedDetail(
     val kodeBarang: String,
     val pricing: ItemPricingRequest = ItemPricingRequest(),
     val units: List<UnitConversionRow> = emptyList(),
-    val bundleComponents: List<BundleComponentRow> = emptyList()
+    val bundleComponents: List<BundleComponentRow> = emptyList(),
+    val bundleSummary: BundleSummary? = null,
+    val effectiveBundleStock: Int? = null
 )
 
 data class LowStockSuggestionRow(

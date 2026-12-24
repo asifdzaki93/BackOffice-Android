@@ -6,6 +6,7 @@ import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.Multipart
 import retrofit2.http.POST
 import retrofit2.http.PUT
@@ -43,14 +44,27 @@ interface KasirApiService {
     @PUT("api/app/loyalty-settings")
     suspend fun updateLoyaltySettings(@Body request: LoyaltySettingsDto): Response<ResponseBody>
 
-    // ─── Master: Lookups & Items ─────────────────────────────────────────────
+    // ─── Sync & Master: Lookups, Enums & Items ───────────────────────────────
+    @GET("api/sync/versions")
+    suspend fun getSyncVersions(): Response<ResponseBody>
+
+    @GET("api/master/enums")
+    suspend fun getMasterEnums(
+        @Query("refresh") refresh: Boolean = false,
+        @Header("If-None-Match") ifNoneMatch: String? = null
+    ): Response<ResponseBody>
+
     @GET("api/master/lookups")
-    suspend fun getLookups(@Query("refresh") refresh: Boolean = false): Response<ResponseBody>
+    suspend fun getLookups(
+        @Query("refresh") refresh: Boolean = false,
+        @Header("If-None-Match") ifNoneMatch: String? = null
+    ): Response<ResponseBody>
 
     @GET("api/master/items/all-filtered")
     suspend fun getAllFilteredItems(
         @Query("includeInactive") includeInactive: Boolean = true,
-        @Query("refresh") refresh: Boolean = false
+        @Query("refresh") refresh: Boolean = false,
+        @Header("If-None-Match") ifNoneMatch: String? = null
     ): Response<ResponseBody>
 
     @GET("api/master/items")
@@ -58,6 +72,7 @@ interface KasirApiService {
         @Query("limit") limit: Int = 500,
         @Query("offset") offset: Int = 0,
         @Query("page") page: Int? = null,
+        @Query("q") query: String? = null,
         @Query("includeInactive") includeInactive: Boolean = true,
         @Query("refresh") refresh: Boolean = false
     ): Response<ResponseBody>
@@ -127,7 +142,8 @@ interface KasirApiService {
     @PUT("api/master/items/{kode}/bundle")
     suspend fun setItemBundleComponents(
         @Path("kode") kode: String,
-        @Body components: List<BundleComponentRequest>
+        @Body components: List<BundleComponentRequest>,
+        @Query("syncHpp") syncHpp: Boolean = false
     ): Response<ResponseBody>
 
     // ─── Master: Entity Images (items / customers / employees) ───────────────
@@ -278,7 +294,15 @@ interface KasirApiService {
     suspend fun getSaleReceiptPdf(@Path("notrans") notrans: String): Response<ResponseBody>
 
     @POST("api/pos/returns")
-    suspend fun createSaleReturn(@Body request: SaleReturnRequest): Response<ResponseBody>
+    suspend fun createSaleReturn(
+        @Body request: SaleReturnRequest,
+        @Header("Idempotency-Key") idempotencyKey: String? = null
+    ): Response<ResponseBody>
+
+    @GET("api/pos/returns/{notrans}")
+    suspend fun getSaleReturnDetail(
+        @Path("notrans") notrans: String
+    ): Response<ResponseBody>
 
     @GET("api/pos/receivables")
     suspend fun getReceivables(
@@ -289,7 +313,14 @@ interface KasirApiService {
     @POST("api/pos/receivables/{notrans}/pay")
     suspend fun payReceivable(
         @Path("notrans") notrans: String,
-        @Body request: InstallmentPayRequest
+        @Body request: InstallmentPayRequest,
+        @Header("Idempotency-Key") idempotencyKey: String? = null
+    ): Response<ResponseBody>
+
+    @POST("api/pos/receivables/batch-pay")
+    suspend fun batchPayReceivables(
+        @Body request: BatchPayRequest,
+        @Header("Idempotency-Key") idempotencyKey: String? = null
     ): Response<ResponseBody>
 
     // ─── Purchasing, GRN, Payables & Giro ────────────────────────────────────
@@ -310,10 +341,23 @@ interface KasirApiService {
     suspend fun getPurchasePdf(@Path("notrans") notrans: String): Response<ResponseBody>
 
     @POST("api/purchasing/orders")
-    suspend fun createPurchaseOrder(@Body request: CreatePurchaseRequest): Response<ResponseBody>
+    suspend fun createPurchaseOrder(
+        @Body request: CreatePurchaseRequest,
+        @Header("Idempotency-Key") idempotencyKey: String? = null
+    ): Response<ResponseBody>
 
     @POST("api/purchasing/receipts")
-    suspend fun createPurchaseReceipt(@Body request: CreatePurchaseRequest): Response<ResponseBody>
+    suspend fun createPurchaseReceipt(
+        @Body request: CreatePurchaseRequest,
+        @Header("Idempotency-Key") idempotencyKey: String? = null
+    ): Response<ResponseBody>
+
+    @GET("api/purchasing/last-prices")
+    suspend fun getLastPurchasePrices(
+        @Query("codes") codes: String? = null,
+        @Query("supplier") supplier: String? = null,
+        @Query("limit") limit: Int = 2000
+    ): Response<ResponseBody>
 
     @GET("api/purchasing/low-stock-suggestions")
     suspend fun getLowStockSuggestions(
@@ -326,11 +370,15 @@ interface KasirApiService {
     suspend fun receivePurchaseOrder(
         @Path("notrans") notrans: String,
         @Query("kodeGudang") kodeGudang: String? = null,
-        @Body request: ReceiveOrderRequest? = null
+        @Body request: ReceiveOrderRequest? = null,
+        @Header("Idempotency-Key") idempotencyKey: String? = null
     ): Response<ResponseBody>
 
     @POST("api/purchasing/orders/bulk-receive")
-    suspend fun bulkReceivePurchaseOrders(@Body request: BulkReceiveRequest): Response<ResponseBody>
+    suspend fun bulkReceivePurchaseOrders(
+        @Body request: BulkReceiveRequest,
+        @Header("Idempotency-Key") idempotencyKey: String? = null
+    ): Response<ResponseBody>
 
     @DELETE("api/purchasing/orders/{notrans}")
     suspend fun deletePurchaseOrder(@Path("notrans") notrans: String): Response<ResponseBody>
@@ -347,20 +395,35 @@ interface KasirApiService {
     @POST("api/purchasing/payables/{notrans}/pay")
     suspend fun payPayable(
         @Path("notrans") notrans: String,
-        @Body request: InstallmentPayRequest
+        @Body request: InstallmentPayRequest,
+        @Header("Idempotency-Key") idempotencyKey: String? = null
     ): Response<ResponseBody>
 
     @POST("api/purchasing/payables/batch-pay")
-    suspend fun batchPayPayables(@Body request: BatchPayRequest): Response<ResponseBody>
+    suspend fun batchPayPayables(
+        @Body request: BatchPayRequest,
+        @Header("Idempotency-Key") idempotencyKey: String? = null
+    ): Response<ResponseBody>
 
     @POST("api/purchasing/returns")
-    suspend fun createPurchaseReturn(@Body request: PurchaseReturnRequest): Response<ResponseBody>
+    suspend fun createPurchaseReturn(
+        @Body request: PurchaseReturnRequest,
+        @Header("Idempotency-Key") idempotencyKey: String? = null
+    ): Response<ResponseBody>
+
+    @GET("api/purchasing/returns/{notrans}")
+    suspend fun getPurchaseReturnDetail(
+        @Path("notrans") notrans: String
+    ): Response<ResponseBody>
 
     @GET("api/purchasing/giro")
     suspend fun getGiros(): Response<ResponseBody>
 
     @POST("api/purchasing/giro")
-    suspend fun saveGiro(@Body request: GiroRequest): Response<ResponseBody>
+    suspend fun saveGiro(
+        @Body request: GiroRequest,
+        @Header("Idempotency-Key") idempotencyKey: String? = null
+    ): Response<ResponseBody>
 
     @DELETE("api/purchasing/giro/{noBg}")
     suspend fun deleteGiro(@Path("noBg") noBg: String): Response<ResponseBody>
@@ -484,6 +547,35 @@ interface KasirApiService {
 
     @POST("api/admin/recalc-kartu-stok")
     suspend fun recalcKartuStok(): Response<ResponseBody>
+
+    // ─── Admin Excel 8-Sheet Export / Template / Import ──────────────────────
+    @GET("api/admin/excel/metadata")
+    suspend fun getAdminExcelMetadata(): Response<ResponseBody>
+
+    @Streaming
+    @GET("api/admin/excel/export")
+    suspend fun exportAdminExcel(
+        @Query("sheets") sheets: String = "all",
+        @Query("format") format: String = "xlsx",
+        @Query("includeInactive") includeInactive: Boolean = false
+    ): Response<ResponseBody>
+
+    @Streaming
+    @GET("api/admin/excel/template")
+    suspend fun downloadAdminExcelTemplate(
+        @Query("sheets") sheets: String = "all",
+        @Query("format") format: String = "xlsx"
+    ): Response<ResponseBody>
+
+    @Multipart
+    @POST("api/admin/excel/import")
+    suspend fun importAdminExcel(
+        @Query("dryRun") dryRun: Boolean = true,
+        @Query("sheets") sheets: String = "all",
+        @Query("updateExisting") updateExisting: Boolean = true,
+        @Query("updateStock") updateStock: Boolean = false,
+        @Part file: MultipartBody.Part
+    ): Response<ResponseBody>
 
     // ─── Reports & Server PDFs ───────────────────────────────────────────────
     @GET("api/reports/dashboard")

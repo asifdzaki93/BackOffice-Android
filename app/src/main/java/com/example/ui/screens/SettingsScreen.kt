@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -36,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,6 +51,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AndroidPrinterTarget
@@ -60,7 +64,12 @@ import com.example.data.PrinterLabelSettings
 import com.example.data.ReportExporter
 import com.example.data.SettingsCatalog
 import com.example.data.ThemePreference
+import com.example.data.ai.DEFAULT_SUMOPOD_BASE_URL
+import com.example.data.ai.DEFAULT_SUMOPOD_MODEL
+import com.example.data.ai.SumopodBalanceInfo
+import com.example.data.ai.SumopodReceiptParserClient
 import com.example.data.formatMm
+import kotlinx.coroutines.launch
 import com.example.ui.components.DimensionGridEditor
 import com.example.ui.components.ElementToggleGrid
 import com.example.ui.components.ElementToggleSpec
@@ -101,6 +110,8 @@ fun SettingsScreen(
     onToggleHighContrast: () -> Unit,
     onSelectSurface: (BackdropSurface) -> Unit,
     onSaveServerUrl: (String) -> Unit,
+    onSaveAiConfig: (baseUrl: String, apiKey: String, model: String) -> Unit = { _, _, _ -> },
+    onCheckSumopodBalance: (suspend (baseUrl: String, apiKey: String, model: String) -> Result<SumopodBalanceInfo>)? = null,
     onSavePrinterSettings: (PrinterLabelSettings) -> Unit,
     onSaveLoyaltySettings: (LoyaltySettings) -> Unit,
     onNotify: (String) -> Unit,
@@ -142,7 +153,9 @@ fun SettingsScreen(
                     onSelectLanguage = onSelectLanguage,
                     onToggleHighContrast = onToggleHighContrast,
                     onSelectSurface = onSelectSurface,
-                    onSaveServerUrl = onSaveServerUrl
+                    onSaveServerUrl = onSaveServerUrl,
+                    onSaveAiConfig = onSaveAiConfig,
+                    onCheckSumopodBalance = onCheckSumopodBalance
                 )
 
                 SettingsTab.PRINTER -> PrinterLabelSettingsTab(
@@ -155,8 +168,6 @@ fun SettingsScreen(
                     savedSettings = prefs.loyaltySettings,
                     onSave = onSaveLoyaltySettings
                 )
-
-                SettingsTab.ABOUT -> AboutSettingsTab(onNotify = onNotify)
             }
         }
     }
@@ -169,10 +180,19 @@ private fun AppearanceSettingsTab(
     onSelectLanguage: (AppLanguageOption) -> Unit,
     onToggleHighContrast: () -> Unit,
     onSelectSurface: (BackdropSurface) -> Unit,
-    onSaveServerUrl: (String) -> Unit
+    onSaveServerUrl: (String) -> Unit,
+    onSaveAiConfig: (baseUrl: String, apiKey: String, model: String) -> Unit,
+    onCheckSumopodBalance: (suspend (baseUrl: String, apiKey: String, model: String) -> Result<SumopodBalanceInfo>)?
 ) {
     val colors = FluentTheme.colors
+    val scope = rememberCoroutineScope()
     var serverDraft by remember(prefs.serverUrl) { mutableStateOf(prefs.serverUrl) }
+    var aiBaseUrlDraft by remember(prefs.aiBaseUrl) { mutableStateOf(prefs.aiBaseUrl) }
+    var aiModelDraft by remember(prefs.aiModel) { mutableStateOf(prefs.aiModel) }
+    var aiKeyDraft by remember(prefs.aiApiKey) { mutableStateOf(prefs.aiApiKey) }
+    var showAiKey by remember { mutableStateOf(false) }
+    var isCheckingBalance by remember { mutableStateOf(false) }
+    var aiBalanceMessage by remember { mutableStateOf<Pair<InfoBarSeverity, String>?>(null) }
     var languageChangedBanner by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -367,6 +387,133 @@ private fun AppearanceSettingsTab(
                         text = "Simpan",
                         onClick = { onSaveServerUrl(serverDraft.trim()) },
                         modifier = Modifier.testTag("settings_save_server_button")
+                    )
+                }
+            }
+        }
+
+        item {
+            FluentCard {
+                Text(
+                    text = "AI SCANNER STRUK (OPENAI-COMPATIBLE / SUMOPOD)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.semantics { heading() }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Dipakai untuk ekstraksi otomatis Beli Langsung via Foto Struk AI di menu Pembelian. API key disimpan lokal dan tidak pernah dikirim ke log.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                FluentFieldLabel(text = "Base URL Penyedia AI")
+                Spacer(modifier = Modifier.height(4.dp))
+                FluentTextBox(
+                    value = aiBaseUrlDraft,
+                    onValueChange = { aiBaseUrlDraft = it },
+                    placeholder = DEFAULT_SUMOPOD_BASE_URL,
+                    leadingIcon = FluentIcons.Server,
+                    modifier = Modifier.testTag("settings_ai_base_url_input")
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                FluentFieldLabel(text = "Model Vision")
+                Spacer(modifier = Modifier.height(4.dp))
+                FluentTextBox(
+                    value = aiModelDraft,
+                    onValueChange = { aiModelDraft = it },
+                    placeholder = DEFAULT_SUMOPOD_MODEL,
+                    modifier = Modifier.testTag("settings_ai_model_input")
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                val keyStatusLabel = when {
+                    prefs.isAiApiKeyFromSecrets ->
+                        "API Key SumoPod (Aktif dari Secrets: ${SumopodReceiptParserClient.maskApiKey(prefs.effectiveAiApiKey)})"
+                    prefs.aiApiKey.isNotBlank() ->
+                        "API Key SumoPod (Override lokal: ${SumopodReceiptParserClient.maskApiKey(prefs.aiApiKey)})"
+                    else ->
+                        "API Key SumoPod (Belum diatur)"
+                }
+                FluentFieldLabel(text = keyStatusLabel)
+                Spacer(modifier = Modifier.height(4.dp))
+                FluentTextBox(
+                    value = aiKeyDraft,
+                    onValueChange = { aiKeyDraft = it },
+                    placeholder = if (prefs.isAiApiKeyFromSecrets) {
+                        "Terisi otomatis dari Secrets (isi untuk ganti)"
+                    } else {
+                        "sk-..."
+                    },
+                    leadingIcon = FluentIcons.LockClosed,
+                    visualTransformation = if (showAiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingContent = {
+                        IconButton(onClick = { showAiKey = !showAiKey }) {
+                            FluentIcon(
+                                resId = if (showAiKey) FluentIcons.EyeOff else FluentIcons.Eye,
+                                contentDescription = if (showAiKey) "Sembunyikan API Key" else "Tampilkan API Key",
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_ai_api_key_input")
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FluentPrimaryButton(
+                        text = "Simpan Config AI",
+                        leadingIcon = FluentIcons.Save,
+                        onClick = {
+                            onSaveAiConfig(aiBaseUrlDraft, aiKeyDraft, aiModelDraft)
+                            aiBalanceMessage = InfoBarSeverity.SUCCESS to "Konfigurasi AI SumoPod disimpan."
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_save_ai_config_button")
+                    )
+                    if (onCheckSumopodBalance != null) {
+                        FluentSecondaryButton(
+                            text = if (isCheckingBalance) "Mengecek..." else "Cek Saldo",
+                            enabled = !isCheckingBalance,
+                            onClick = {
+                                scope.launch {
+                                    isCheckingBalance = true
+                                    val res = onCheckSumopodBalance(aiBaseUrlDraft, aiKeyDraft, aiModelDraft)
+                                    isCheckingBalance = false
+                                    aiBalanceMessage = res.fold(
+                                        onSuccess = { info ->
+                                            val rem = String.format(Locale.US, "%.2f", info.remaining)
+                                            val spent = String.format(Locale.US, "%.2f", info.spend)
+                                            val budget = String.format(Locale.US, "%.2f", info.maxBudget)
+                                            val who = if (info.email.isNotBlank()) " (${info.email})" else ""
+                                            InfoBarSeverity.INFO to "Sisa saldo SumoPod: $$rem (terpakai $$spent dari $$budget)$who"
+                                        },
+                                        onFailure = { err ->
+                                            InfoBarSeverity.ERROR to (err.message ?: "Gagal memeriksa saldo SumoPod.")
+                                        }
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .testTag("settings_check_ai_balance_button")
+                        )
+                    }
+                }
+
+                aiBalanceMessage?.let { (severity, msg) ->
+                    Spacer(modifier = Modifier.height(10.dp))
+                    FluentInfoBar(
+                        message = msg,
+                        severity = severity,
+                        onDismiss = { aiBalanceMessage = null }
                     )
                 }
             }
@@ -968,163 +1115,6 @@ private fun LoyaltySwitchRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             contentDesc = title
-        )
-    }
-}
-
-@Composable
-private fun AboutSettingsTab(
-    onNotify: (String) -> Unit
-) {
-    val context = LocalContext.current
-    val colors = FluentTheme.colors
-    var expandDeps by rememberSaveable { mutableStateOf(false) }
-
-    val openUrl: (String) -> Unit = { url ->
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-        }.onFailure {
-            onNotify("Tidak dapat membuka tautan di browser.")
-        }
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            FluentCard {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    FluentLogoBadge(size = 46.dp, cornerRadius = 12.dp)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "BackOffice Mobile",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Versi 2.4.0 • Fluent 2 Design System",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    StatusBadge(
-                        text = "Terbaru",
-                        textColor = colors.emeraldText,
-                        backgroundColor = colors.emeraldBg
-                    )
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "Aplikasi pengelolaan inventori, master data, transaksi, 14 laporan analitik, cetak 15 PDF A4, serta aturan loyalitas & label retail terintegrasi.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        item {
-            FluentCard(contentPadding = PaddingValues(0.dp)) {
-                SectionHeaderLabel("TAUTAN & DUKUNGAN")
-                HorizontalDivider(color = colors.dividerColor)
-                AboutLinkRow(
-                    title = "Repositori Sumber",
-                    subtitle = "github.com/asifdzaki93/BackOffice",
-                    onClick = { openUrl("https://github.com/asifdzaki93/BackOffice") }
-                )
-                HorizontalDivider(color = colors.dividerColor)
-                AboutLinkRow(
-                    title = "Masukan & Laporan Masalah",
-                    subtitle = "Laporkan bug atau usulan fitur di GitHub Issues",
-                    onClick = { openUrl("https://github.com/asifdzaki93/BackOffice/issues") }
-                )
-            }
-        }
-
-        item {
-            SettingsAccordionCard(
-                iconRes = FluentIcons.DocumentTable,
-                title = "Pustaka & Referensi Terbuka",
-                subtitle = "Komponen UI, database lokal & ikon sistem yang digunakan",
-                badgeText = "6 paket",
-                expanded = expandDeps,
-                onToggle = { expandDeps = !expandDeps }
-            ) {
-                val libs = listOf(
-                    "Jetpack Compose & Material 3" to "Antarmuka deklaratif Android modern",
-                    "Microsoft Fluent System Icons" to "Ikon resmi Regular & Filled Fluent 2",
-                    "AndroidX Room Database" to "Penyimpanan lokal terstruktur & kueri analitik",
-                    "AndroidX DataStore Preferences" to "Preferensi tema, printer & aturan loyalitas",
-                    "Android PdfDocument & PdfRenderer" to "Cetak PDF A4 Portrait & label retail",
-                    "Kotlin Coroutines & Flow" to "Pemrosesan asinkron reaktif"
-                )
-                libs.forEachIndexed { idx, (name, desc) ->
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(name, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
-                        Text(desc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (idx != libs.lastIndex) {
-                        HorizontalDivider(color = colors.dividerColor)
-                    }
-                }
-            }
-        }
-
-        item {
-            FluentCard {
-                Text(
-                    text = "Hak Cipta © 2026 SIMPOS BackOffice",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Diadaptasi dari BackOffice WinUI 3 Desktop untuk pengalaman operasional retail mobile yang konsisten.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AboutLinkRow(
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .minimumInteractiveComponentSize()
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = FluentTheme.colors.accentBlue,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        FluentIcon(
-            resId = FluentIcons.ChevronRight,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp)
         )
     }
 }

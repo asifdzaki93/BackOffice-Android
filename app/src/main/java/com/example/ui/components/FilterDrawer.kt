@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import android.app.DatePickerDialog
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,20 +22,28 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.api.KasirDtoMappers
+import com.example.data.api.MasterLookupStore
 import com.example.ui.CustomerSortOption
 import com.example.ui.EmployeeSortOption
 import com.example.ui.FilterDateUtils
@@ -44,6 +56,8 @@ import com.example.ui.SalesTab
 import com.example.ui.SupplierSortOption
 import com.example.ui.TxSortOption
 import com.example.ui.theme.FluentTheme
+import java.util.Calendar
+import java.util.Locale
 
 /**
  * Bottom Sheet Filter Drawer tunggal, rapi, dan profesional untuk seluruh tabel data BackOffice.
@@ -184,16 +198,26 @@ fun FilterDrawerHost(
                 val q = uiState.salesSearch.trim().lowercase()
                 when (uiState.salesTab) {
                     SalesTab.HISTORY -> sales.count { s ->
-                        FilterDateUtils.matchesPeriod(s.dateIso, uiState.salesPeriodFilter) &&
+                        FilterDateUtils.matchesPeriod(
+                            s.dateIso,
+                            uiState.salesPeriodFilter,
+                            uiState.salesCustomFromIso,
+                            uiState.salesCustomToIso
+                        ) &&
                             (uiState.salesCustomerFilter == "Semua" || s.customer == uiState.salesCustomerFilter) &&
                             (uiState.salesCashierFilter == "Semua" || s.cashier == uiState.salesCashierFilter) &&
                             (uiState.salesStatusFilter == "Semua" || s.status == uiState.salesStatusFilter) &&
-                            (uiState.salesMethodFilter == "Semua" || s.method.contains(uiState.salesMethodFilter, ignoreCase = true)) &&
+                            KasirDtoMappers.matchesMethodFilter(s.method, uiState.salesMethodFilter) &&
                             (q.isEmpty() || s.id.lowercase().contains(q) || s.customer.lowercase().contains(q) || s.cashier.lowercase().contains(q) || s.notes.lowercase().contains(q))
                     }
                     SalesTab.RETURNS -> transactionReturns.count { r ->
                         r.returnType == "SALE" &&
-                            FilterDateUtils.matchesPeriod(r.dateIso, uiState.salesPeriodFilter) &&
+                            FilterDateUtils.matchesPeriod(
+                                r.dateIso,
+                                uiState.salesPeriodFilter,
+                                uiState.salesCustomFromIso,
+                                uiState.salesCustomToIso
+                            ) &&
                             (uiState.salesCustomerFilter == "Semua" || r.partyName == uiState.salesCustomerFilter) &&
                             (q.isEmpty() || r.id.lowercase().contains(q) || r.refNumber.lowercase().contains(q) || r.partyName.lowercase().contains(q) || r.reason.lowercase().contains(q))
                     }
@@ -214,7 +238,12 @@ fun FilterDrawerHost(
                 val q = uiState.poSearch.trim().lowercase()
                 when (uiState.purchasingTab) {
                     PurchasingTab.RECEIPTS_PO -> purchaseOrders.count { p ->
-                        FilterDateUtils.matchesPeriod(p.dateIso, uiState.poPeriodFilter) &&
+                        (p.status != "Diterima" || FilterDateUtils.matchesPeriod(
+                            p.dateIso,
+                            uiState.poPeriodFilter,
+                            uiState.poCustomFromIso,
+                            uiState.poCustomToIso
+                        )) &&
                             (uiState.poSupplierFilter == "Semua" || p.supplier == uiState.poSupplierFilter) &&
                             (uiState.poStatusFilter == "Semua" || p.status == uiState.poStatusFilter) &&
                             (uiState.poPaymentMethodFilter == "Semua" || p.paymentMethod.contains(uiState.poPaymentMethodFilter, ignoreCase = true)) &&
@@ -233,7 +262,12 @@ fun FilterDrawerHost(
                     }
                     PurchasingTab.RETURNS -> transactionReturns.count { r ->
                         r.returnType == "PURCHASE" &&
-                            FilterDateUtils.matchesPeriod(r.dateIso, uiState.poPeriodFilter) &&
+                            FilterDateUtils.matchesPeriod(
+                                r.dateIso,
+                                uiState.poPeriodFilter,
+                                uiState.poCustomFromIso,
+                                uiState.poCustomToIso
+                            ) &&
                             (uiState.poSupplierFilter == "Semua" || r.partyName == uiState.poSupplierFilter) &&
                             (q.isEmpty() || r.id.lowercase().contains(q) || r.refNumber.lowercase().contains(q) || r.partyName.lowercase().contains(q))
                     }
@@ -328,8 +362,27 @@ fun FilterDrawerHost(
                             fontWeight = FontWeight.Bold,
                             color = alias.neutralForeground1
                         )
+                        val defaultSummaryLabel = when (drawerType) {
+                            FilterDrawerType.SALES -> {
+                                val label = FilterDateUtils.periodDisplayLabel(
+                                    uiState.salesPeriodFilter,
+                                    uiState.salesCustomFromIso,
+                                    uiState.salesCustomToIso
+                                )
+                                "Periode $label ($matchedCount data)"
+                            }
+                            FilterDrawerType.PO -> {
+                                val label = FilterDateUtils.periodDisplayLabel(
+                                    uiState.poPeriodFilter,
+                                    uiState.poCustomFromIso,
+                                    uiState.poCustomToIso
+                                )
+                                "Periode $label ($matchedCount data)"
+                            }
+                            else -> "Menampilkan semua ($matchedCount data)"
+                        }
                         Text(
-                            text = if (activeCount > 0) "$activeCount filter aktif • $matchedCount cocok" else "Menampilkan semua ($matchedCount data)",
+                            text = if (activeCount > 0) "$activeCount filter aktif • $matchedCount cocok" else defaultSummaryLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (activeCount > 0) alias.brandForeground1 else alias.neutralForeground2
                         )
@@ -525,7 +578,11 @@ private fun ItemsFilterContent(
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LabeledDropdown("Pemasok", uiState.itemSupplierFilter, supplierOptions, { viewModel.updateItemSupplierFilter(it) }, modifier = Modifier.weight(1f))
-            LabeledDropdown("Jenis Barang", uiState.itemTypeFilter, listOf("Semua", "Barang", "BHP", "Barang Gabungan", "Jasa"), { viewModel.updateItemTypeFilter(it) }, modifier = Modifier.weight(1f))
+            val itemTypeFilterOptions = remember {
+                listOf("Semua") + MasterLookupStore.current.enums.itemTypes
+                    .ifEmpty { listOf("Barang", "BHP", "Barang Gabungan", "Jasa") }
+            }
+            LabeledDropdown("Jenis Barang", uiState.itemTypeFilter, itemTypeFilterOptions, { viewModel.updateItemTypeFilter(it) }, modifier = Modifier.weight(1f))
         }
     }
 
@@ -576,7 +633,11 @@ private fun CustomersFilterContent(
         FilterGroupHeader("Wilayah & Membership")
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LabeledDropdown("Kota", uiState.customerCityFilter, cityOptions, { viewModel.updateCustomerCityFilter(it) }, modifier = Modifier.weight(1f))
-            LabeledDropdown("Level Member", uiState.customerTierFilter, listOf("Semua", "Level 1", "Level 2", "Level 3", "Level 4", "Level 5"), { viewModel.updateCustomerTierFilter(it) }, modifier = Modifier.weight(1f))
+            val memberLevelFilterOptions = remember {
+                listOf("Semua") + MasterLookupStore.current.enums.memberLevels
+                    .ifEmpty { listOf("Level 1", "Level 2", "Level 3", "Level 4", "Level 5") }
+            }
+            LabeledDropdown("Level Member", uiState.customerTierFilter, memberLevelFilterOptions, { viewModel.updateCustomerTierFilter(it) }, modifier = Modifier.weight(1f))
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LabeledDropdown(
@@ -705,10 +766,18 @@ private fun SalesFilterContent(
         if (uiState.salesTab != SalesTab.RECEIVABLES) {
             LabeledChipGroup(
                 label = "Periode Transaksi",
-                options = listOf("Semua", "Hari Ini", "7 Hari", "Bulan Ini"),
+                options = listOf("Semua", "Hari Ini", "7 Hari", "Bulan Ini", "Kustom"),
                 selectedOption = uiState.salesPeriodFilter,
                 onSelect = { viewModel.updateSalesPeriodFilter(it) }
             )
+            if (uiState.salesPeriodFilter == "Kustom") {
+                CustomDateRangeSection(
+                    fromIso = uiState.salesCustomFromIso,
+                    toIso = uiState.salesCustomToIso,
+                    onApplyRange = { fromIso, toIso -> viewModel.applySalesCustomPeriod(fromIso, toIso) },
+                    testTagPrefix = "sales"
+                )
+            }
         }
         if (uiState.salesTab == SalesTab.HISTORY) {
             LabeledChipGroup(
@@ -740,7 +809,7 @@ private fun SalesFilterContent(
             LabeledDropdown(
                 label = "Metode Pembayaran",
                 selectedLabel = uiState.salesMethodFilter,
-                options = listOf("Semua", "Tunai", "QRIS", "Transfer", "Debit", "Kredit"),
+                options = listOf("Semua", "Tunai", "Non-Tunai", "QRIS", "Transfer", "Debit", "Kredit"),
                 onSelect = { viewModel.updateSalesMethodFilter(it) },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -769,10 +838,18 @@ private fun PoFilterContent(
         if (uiState.purchasingTab == PurchasingTab.RECEIPTS_PO || uiState.purchasingTab == PurchasingTab.RETURNS) {
             LabeledChipGroup(
                 label = "Periode Dokumen",
-                options = listOf("Semua", "Hari Ini", "7 Hari", "Bulan Ini"),
+                options = listOf("Semua", "Hari Ini", "7 Hari", "Bulan Ini", "Kustom"),
                 selectedOption = uiState.poPeriodFilter,
                 onSelect = { viewModel.updatePoPeriodFilter(it) }
             )
+            if (uiState.poPeriodFilter == "Kustom") {
+                CustomDateRangeSection(
+                    fromIso = uiState.poCustomFromIso,
+                    toIso = uiState.poCustomToIso,
+                    onApplyRange = { fromIso, toIso -> viewModel.applyPoCustomPeriod(fromIso, toIso) },
+                    testTagPrefix = "po"
+                )
+            }
         }
         if (uiState.purchasingTab == PurchasingTab.RECEIPTS_PO) {
             LabeledChipGroup(
@@ -797,10 +874,14 @@ private fun PoFilterContent(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LabeledDropdown("Pemasok", uiState.poSupplierFilter, supplierOptions, { viewModel.updatePoSupplierFilter(it) }, modifier = Modifier.weight(1f))
             if (uiState.purchasingTab == PurchasingTab.RECEIPTS_PO) {
+                val paymentFilterOptions = remember {
+                    listOf("Semua") + MasterLookupStore.current.enums.purchaseTerms
+                        .ifEmpty { listOf("Tunai", "Tempo 7 Hari", "Tempo 14 Hari", "Tempo 30 Hari", "Kredit") }
+                }
                 LabeledDropdown(
                     label = "Cara Bayar",
                     selectedLabel = uiState.poPaymentMethodFilter,
-                    options = listOf("Semua", "Cash", "Tempo 7", "Tempo 14", "Tempo 30", "Transfer"),
+                    options = paymentFilterOptions,
                     onSelect = { viewModel.updatePoPaymentMethodFilter(it) },
                     modifier = Modifier.weight(1f)
                 )
@@ -816,5 +897,139 @@ private fun PoFilterContent(
             defaultValue = TxSortOption.NEWEST.label,
             modifier = Modifier.fillMaxWidth()
         )
+    }
+}
+
+@Composable
+private fun CustomDateRangeSection(
+    fromIso: String,
+    toIso: String,
+    onApplyRange: (String, String) -> Unit,
+    testTagPrefix: String
+) {
+    val colors = FluentTheme.colors
+    val (normFrom, normTo) = FilterDateUtils.normalizeCustomRange(fromIso, toIso)
+    var activeDateTarget by remember { mutableStateOf<String?>(null) } // "FROM" | "TO"
+    val presets = remember {
+        listOf(
+            "Bulan Ini" to FilterDateUtils.currentMonthRange(),
+            "Bulan Lalu" to FilterDateUtils.lastMonthRange(),
+            "30 Hari" to FilterDateUtils.lastDaysRange(30),
+            "Tahun Ini" to FilterDateUtils.currentYearRange()
+        )
+    }
+
+    if (activeDateTarget != null) {
+        val isFrom = activeDateTarget == "FROM"
+        FluentDatePickerSheet(
+            title = if (isFrom) "Pilih Tanggal Awal" else "Pilih Tanggal Akhir",
+            initialIso = if (isFrom) normFrom else normTo,
+            onConfirmIso = { picked ->
+                if (isFrom) onApplyRange(picked, normTo)
+                else onApplyRange(normFrom, picked)
+            },
+            onDismiss = { activeDateTarget = null }
+        )
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.inputBackground.copy(alpha = 0.6f),
+        border = BorderStroke(1.dp, colors.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FluentFieldLabel("Rentang Tanggal Kustom (Kalender)")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                presets.forEach { (label, range) ->
+                    val isSelected = normFrom == range.first && normTo == range.second
+                    FluentPillButton(
+                        text = label,
+                        selected = isSelected,
+                        onClick = { onApplyRange(range.first, range.second) },
+                        modifier = Modifier.testTag("${testTagPrefix}_preset_${label.lowercase(Locale.US).replace(" ", "_")}")
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterDateFieldButton(
+                    label = "Dari Tanggal",
+                    value = FilterDateUtils.formatShortDate(normFrom),
+                    onClick = { activeDateTarget = "FROM" },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("${testTagPrefix}_custom_from_button")
+                )
+                FilterDateFieldButton(
+                    label = "Sampai Tanggal",
+                    value = FilterDateUtils.formatShortDate(normTo),
+                    onClick = { activeDateTarget = "TO" },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("${testTagPrefix}_custom_to_button")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterDateFieldButton(
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = FluentTheme.colors
+    Surface(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, colors.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FluentIcon(
+                    resId = FluentIcons.Calendar,
+                    contentDescription = label,
+                    tint = colors.accentBlue,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }

@@ -27,12 +27,22 @@ import com.example.data.api.UserCreateUpdateRequest
 import com.example.data.api.VoucherRequest
 import com.example.data.api.VoucherRow
 import com.example.data.api.WarehouseMutationRequest
+import android.content.Context
+import android.net.Uri
+import com.example.data.ExcelFileHelper
+import com.example.data.api.ExcelImportResult
+import com.example.data.api.ExcelMetadataResponse
+import com.example.data.api.ExcelSavedFile
+import com.example.data.api.ExcelSelectedImportFile
+import com.example.data.api.ExcelTransferKind
+import com.example.data.api.ExcelTransferRules
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 data class OperationalUiState(
     // Inventory
@@ -86,6 +96,30 @@ data class OperationalUiState(
     val isAuditLogsLoading: Boolean = false,
     val backups: List<BackupFileRow> = emptyList(),
     val isBackupsLoading: Boolean = false,
+
+    // Admin Excel 8-Sheet Export / Template / Import
+    val excelMetadata: ExcelMetadataResponse = ExcelMetadataResponse(sheets = ExcelTransferRules.DEFAULT_SHEETS),
+    val isExcelMetadataLoading: Boolean = false,
+    val excelMetadataError: String? = null,
+    val excelMetadataLoaded: Boolean = false,
+    val excelFormat: String = "xlsx",
+    val excelExportAllSheets: Boolean = true,
+    val excelExportSelectedSheets: Set<String> = emptySet(),
+    val excelIncludeInactive: Boolean = false,
+    val isExcelDownloading: Boolean = false,
+    val excelDownloadingKind: ExcelTransferKind? = null,
+    val excelLastSavedFile: ExcelSavedFile? = null,
+    val excelDownloadError: String? = null,
+    val excelSelectedImportFile: ExcelSelectedImportFile? = null,
+    val excelImportAllSheets: Boolean = true,
+    val excelImportSelectedSheets: Set<String> = emptySet(),
+    val excelUpdateExisting: Boolean = true,
+    val excelUpdateStock: Boolean = false,
+    val isExcelImporting: Boolean = false,
+    val excelImportPhaseLabel: String? = null,
+    val excelImportPreview: ExcelImportResult? = null,
+    val excelLastCommittedResult: ExcelImportResult? = null,
+    val excelImportError: String? = null,
 
     // Global busy flag for operational mutations
     val isSubmitting: Boolean = false
@@ -885,6 +919,431 @@ class OperationalController(
                 }
                 is ApiResult.NetworkError -> {
                     _state.update { it.copy(isSubmitting = false) }
+                    onToast(res.message, true)
+                }
+            }
+        }
+    }
+
+    // ─── Admin Excel 8-Sheet Export / Template / Import ──────────────────────
+    fun loadExcelMetadata(force: Boolean = false) {
+        if (!force && _state.value.excelMetadataLoaded) return
+        scope.launch {
+            _state.update { it.copy(isExcelMetadataLoading = true, excelMetadataError = null) }
+            when (val res = repo.fetchAdminExcelMetadata()) {
+                is ApiResult.Success -> {
+                    val allNames = res.data.sheets.map { it.name }.toSet()
+                    _state.update { cur ->
+                        cur.copy(
+                            excelMetadata = res.data,
+                            excelMetadataLoaded = true,
+                            isExcelMetadataLoading = false,
+                            excelMetadataError = null,
+                            excelFormat = if (cur.excelFormat in res.data.supportedFormats) {
+                                cur.excelFormat
+                            } else {
+                                res.data.supportedFormats.firstOrNull() ?: "xlsx"
+                            },
+                            excelExportSelectedSheets = cur.excelExportSelectedSheets.intersect(allNames),
+                            excelImportSelectedSheets = cur.excelImportSelectedSheets.intersect(allNames)
+                        )
+                    }
+                }
+                is ApiResult.Unauthorized -> {
+                    _state.update { it.copy(isExcelMetadataLoading = false) }
+                    onUnauthorized()
+                }
+                is ApiResult.HttpError -> {
+                    _state.update {
+                        it.copy(
+                            isExcelMetadataLoading = false,
+                            excelMetadataError = res.message
+                        )
+                    }
+                }
+                is ApiResult.NetworkError -> {
+                    _state.update {
+                        it.copy(
+                            isExcelMetadataLoading = false,
+                            excelMetadataError = res.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun setExcelFormat(format: String) {
+        _state.update { it.copy(excelFormat = ExcelTransferRules.normalizeFormat(format)) }
+    }
+
+    fun setExcelExportAllSheets(all: Boolean) {
+        _state.update { cur ->
+            cur.copy(
+                excelExportAllSheets = all,
+                excelExportSelectedSheets = if (all) emptySet() else cur.excelExportSelectedSheets
+            )
+        }
+    }
+
+    fun toggleExcelExportSheet(sheetName: String) {
+        _state.update { cur ->
+            val next = cur.excelExportSelectedSheets.toMutableSet()
+            if (!next.add(sheetName)) next.remove(sheetName)
+            cur.copy(
+                excelExportAllSheets = false,
+                excelExportSelectedSheets = next
+            )
+        }
+    }
+
+    fun setExcelIncludeInactive(include: Boolean) {
+        _state.update { it.copy(excelIncludeInactive = include) }
+    }
+
+    fun downloadExcel(context: Context, kind: ExcelTransferKind) {
+        val cur = _state.value
+        if (cur.isExcelDownloading) return
+        val allNames = cur.excelMetadata.sheets.map { it.name }
+        val sheetsParam = if (cur.excelExportAllSheets) {
+            "all"
+        } else {
+            ExcelTransferRules.buildSheetsQueryParam(cur.excelExportSelectedSheets, allNames)
+        }
+        if (sheetsParam.isBlank()) {
+            onToast("Pilih minimal satu sheet sebelum mengunduh.", true)
+            return
+        }
+        scope.launch {
+            _state.update {
+                it.copy(
+                    isExcelDownloading = true,
+                    excelDownloadingKind = kind,
+                    excelDownloadError = null
+                )
+            }
+            val appCtx = context.applicationContext
+            when (
+                val res = repo.downloadAdminExcel(
+                    kind = kind,
+                    sheets = sheetsParam,
+                    format = cur.excelFormat,
+                    includeInactive = if (kind == ExcelTransferKind.EXPORT) cur.excelIncludeInactive else false,
+                    targetDir = ExcelFileHelper.reportsCacheDir(appCtx)
+                )
+            ) {
+                is ApiResult.Success -> {
+                    val saved = ExcelFileHelper.saveToDownloadsAndBuildMeta(
+                        context = appCtx,
+                        kind = kind,
+                        cacheFile = res.data.file,
+                        fileName = res.data.fileName,
+                        mimeType = res.data.mimeType
+                    )
+                    _state.update {
+                        it.copy(
+                            isExcelDownloading = false,
+                            excelDownloadingKind = null,
+                            excelLastSavedFile = saved,
+                            excelDownloadError = null
+                        )
+                    }
+                    onToast("${kind.label} tersimpan di Downloads: ${saved.fileName}", false)
+                }
+                is ApiResult.Unauthorized -> {
+                    _state.update { it.copy(isExcelDownloading = false, excelDownloadingKind = null) }
+                    onUnauthorized()
+                }
+                is ApiResult.HttpError -> {
+                    _state.update {
+                        it.copy(
+                            isExcelDownloading = false,
+                            excelDownloadingKind = null,
+                            excelDownloadError = res.message
+                        )
+                    }
+                    onToast(res.message, true)
+                }
+                is ApiResult.NetworkError -> {
+                    _state.update {
+                        it.copy(
+                            isExcelDownloading = false,
+                            excelDownloadingKind = null,
+                            excelDownloadError = res.message
+                        )
+                    }
+                    onToast(res.message, true)
+                }
+            }
+        }
+    }
+
+    fun selectExcelImportFile(context: Context, uri: Uri) {
+        scope.launch {
+            _state.update {
+                it.copy(
+                    excelImportError = null,
+                    excelImportPreview = null,
+                    excelLastCommittedResult = null
+                )
+            }
+            val result = ExcelFileHelper.copySelectedImportFile(context.applicationContext, uri)
+            result.onSuccess { selected ->
+                _state.update {
+                    it.copy(
+                        excelSelectedImportFile = selected,
+                        excelImportError = null,
+                        excelImportPreview = null,
+                        excelLastCommittedResult = null
+                    )
+                }
+                onToast("File siap divalidasi: ${selected.fileName}", false)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "File Excel tidak valid."
+                _state.update {
+                    it.copy(
+                        excelSelectedImportFile = null,
+                        excelImportError = msg,
+                        excelImportPreview = null
+                    )
+                }
+                onToast(msg, true)
+            }
+        }
+    }
+
+    fun clearExcelImportFile(context: Context) {
+        ExcelFileHelper.clearImportCache(context.applicationContext)
+        _state.update {
+            it.copy(
+                excelSelectedImportFile = null,
+                excelImportPreview = null,
+                excelLastCommittedResult = null,
+                excelImportError = null
+            )
+        }
+    }
+
+    fun setExcelImportAllSheets(all: Boolean) {
+        _state.update { cur ->
+            cur.copy(
+                excelImportAllSheets = all,
+                excelImportSelectedSheets = if (all) emptySet() else cur.excelImportSelectedSheets,
+                excelImportPreview = null,
+                excelLastCommittedResult = null
+            )
+        }
+    }
+
+    fun toggleExcelImportSheet(sheetName: String) {
+        _state.update { cur ->
+            val next = cur.excelImportSelectedSheets.toMutableSet()
+            if (!next.add(sheetName)) next.remove(sheetName)
+            cur.copy(
+                excelImportAllSheets = false,
+                excelImportSelectedSheets = next,
+                excelImportPreview = null,
+                excelLastCommittedResult = null
+            )
+        }
+    }
+
+    fun setExcelUpdateExisting(enabled: Boolean) {
+        _state.update {
+            it.copy(
+                excelUpdateExisting = enabled,
+                excelImportPreview = null,
+                excelLastCommittedResult = null
+            )
+        }
+    }
+
+    fun setExcelUpdateStock(enabled: Boolean) {
+        _state.update {
+            it.copy(
+                excelUpdateStock = enabled,
+                excelImportPreview = null,
+                excelLastCommittedResult = null
+            )
+        }
+    }
+
+    private fun resolveImportSheetsParam(cur: OperationalUiState): String {
+        val allNames = cur.excelMetadata.sheets.map { it.name }
+        return if (cur.excelImportAllSheets) {
+            "all"
+        } else {
+            ExcelTransferRules.buildSheetsQueryParam(cur.excelImportSelectedSheets, allNames)
+        }
+    }
+
+    fun runExcelDryRunImport() {
+        val cur = _state.value
+        val selected = cur.excelSelectedImportFile
+        if (selected == null) {
+            onToast("Pilih file Excel (.xlsx / .xls) terlebih dahulu.", true)
+            return
+        }
+        val sheetsParam = resolveImportSheetsParam(cur)
+        if (sheetsParam.isBlank()) {
+            onToast("Pilih minimal satu sheet untuk divalidasi.", true)
+            return
+        }
+        val cacheFile = File(selected.cacheFilePath)
+        if (!cacheFile.exists()) {
+            _state.update {
+                it.copy(
+                    excelSelectedImportFile = null,
+                    excelImportPreview = null,
+                    excelImportError = "File sementara sudah tidak tersedia. Pilih ulang file Excel."
+                )
+            }
+            return
+        }
+        scope.launch {
+            _state.update {
+                it.copy(
+                    isExcelImporting = true,
+                    excelImportPhaseLabel = "Memvalidasi isi workbook (dry-run)...",
+                    excelImportError = null,
+                    excelLastCommittedResult = null
+                )
+            }
+            when (
+                val res = repo.importAdminExcel(
+                    file = cacheFile,
+                    fileName = selected.fileName,
+                    format = selected.extension,
+                    dryRun = true,
+                    sheets = sheetsParam,
+                    updateExisting = cur.excelUpdateExisting,
+                    updateStock = cur.excelUpdateStock
+                )
+            ) {
+                is ApiResult.Success -> {
+                    _state.update {
+                        it.copy(
+                            isExcelImporting = false,
+                            excelImportPhaseLabel = null,
+                            excelImportPreview = res.data,
+                            excelImportError = null
+                        )
+                    }
+                    if (res.data.totalErrors > 0) {
+                        onToast("Ditemukan ${res.data.totalErrors} error. Impor diblokir sampai error nol.", true)
+                    } else if (res.data.totalRows == 0) {
+                        onToast("Workbook tidak berisi baris data yang dapat diimpor.", true)
+                    } else {
+                        onToast("Validasi lolos tanpa error. Siap diterapkan ke server.", false)
+                    }
+                }
+                is ApiResult.Unauthorized -> {
+                    _state.update { it.copy(isExcelImporting = false, excelImportPhaseLabel = null) }
+                    onUnauthorized()
+                }
+                is ApiResult.HttpError -> {
+                    _state.update {
+                        it.copy(
+                            isExcelImporting = false,
+                            excelImportPhaseLabel = null,
+                            excelImportPreview = null,
+                            excelImportError = res.message
+                        )
+                    }
+                    onToast(res.message, true)
+                }
+                is ApiResult.NetworkError -> {
+                    _state.update {
+                        it.copy(
+                            isExcelImporting = false,
+                            excelImportPhaseLabel = null,
+                            excelImportPreview = null,
+                            excelImportError = res.message
+                        )
+                    }
+                    onToast(res.message, true)
+                }
+            }
+        }
+    }
+
+    fun commitExcelImport(context: Context) {
+        val cur = _state.value
+        if (!ExcelTransferRules.canCommitImport(cur.excelImportPreview, cur.isExcelImporting)) {
+            onToast("Jalankan pratinjau tanpa error terlebih dahulu sebelum menerapkan impor.", true)
+            return
+        }
+        val selected = cur.excelSelectedImportFile ?: return
+        val sheetsParam = resolveImportSheetsParam(cur)
+        if (sheetsParam.isBlank()) return
+        val cacheFile = File(selected.cacheFilePath)
+        if (!cacheFile.exists()) {
+            _state.update {
+                it.copy(
+                    excelSelectedImportFile = null,
+                    excelImportPreview = null,
+                    excelImportError = "File sementara sudah tidak tersedia. Pilih ulang file Excel."
+                )
+            }
+            return
+        }
+        scope.launch {
+            _state.update {
+                it.copy(
+                    isExcelImporting = true,
+                    excelImportPhaseLabel = "Menyimpan data master ke database server...",
+                    excelImportError = null
+                )
+            }
+            when (
+                val res = repo.importAdminExcel(
+                    file = cacheFile,
+                    fileName = selected.fileName,
+                    format = selected.extension,
+                    dryRun = false,
+                    sheets = sheetsParam,
+                    updateExisting = cur.excelUpdateExisting,
+                    updateStock = cur.excelUpdateStock
+                )
+            ) {
+                is ApiResult.Success -> {
+                    ExcelFileHelper.clearImportCache(context.applicationContext)
+                    _state.update {
+                        it.copy(
+                            isExcelImporting = false,
+                            excelImportPhaseLabel = null,
+                            excelImportPreview = null,
+                            excelSelectedImportFile = null,
+                            excelLastCommittedResult = res.data,
+                            excelImportError = null
+                        )
+                    }
+                    val totalChanged = res.data.totalInserted + res.data.totalUpdated
+                    onToast("Impor selesai: $totalChanged data diproses. Menyinkronkan katalog...", false)
+                    onRefreshLookups()
+                }
+                is ApiResult.Unauthorized -> {
+                    _state.update { it.copy(isExcelImporting = false, excelImportPhaseLabel = null) }
+                    onUnauthorized()
+                }
+                is ApiResult.HttpError -> {
+                    _state.update {
+                        it.copy(
+                            isExcelImporting = false,
+                            excelImportPhaseLabel = null,
+                            excelImportError = res.message
+                        )
+                    }
+                    onToast(res.message, true)
+                }
+                is ApiResult.NetworkError -> {
+                    _state.update {
+                        it.copy(
+                            isExcelImporting = false,
+                            excelImportPhaseLabel = null,
+                            excelImportError = res.message
+                        )
+                    }
                     onToast(res.message, true)
                 }
             }

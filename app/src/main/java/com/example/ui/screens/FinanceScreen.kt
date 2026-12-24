@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.api.CashShiftRow
 import com.example.data.api.CloseShiftRequest
+import com.example.data.api.MasterLookupStore
 import com.example.data.api.PettyCashRequest
 import com.example.data.api.RbacPermissions
 import com.example.data.api.SetoranDenomItem
@@ -79,7 +80,8 @@ private enum class FinanceTab(val label: String) {
     DEPOSITS("Setoran Kasir")
 }
 
-private val CASH_GROUPS = listOf("Kantor", "Kasir", "Bank", "Operasional")
+private val DEFAULT_CASH_GROUPS = listOf("Kantor", "Kasir", "Bank", "Operasional")
+private val DEFAULT_CASH_TYPES = listOf("Masuk", "Keluar")
 
 private val IDR_DENOMS = listOf(
     Triple("KERTAS", 100_000L, "Rp 100.000"),
@@ -115,6 +117,9 @@ fun FinanceScreen(
     var showOpenShift by remember { mutableStateOf(false) }
     var shiftToClose by remember { mutableStateOf<CashShiftRow?>(null) }
     var showNewDeposit by remember { mutableStateOf(false) }
+    val cashGroups = remember {
+        MasterLookupStore.current.enums.pettyCashGroups.ifEmpty { DEFAULT_CASH_GROUPS }
+    }
 
     LaunchedEffect(activeTab) {
         when (activeTab) {
@@ -197,7 +202,7 @@ fun FinanceScreen(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                CASH_GROUPS.forEach { grp ->
+                                cashGroups.forEach { grp ->
                                     FluentPillButton(
                                         text = grp,
                                         selected = state.pettyCashGroup.equals(grp, ignoreCase = true),
@@ -436,8 +441,21 @@ private fun RecordPettyCashSheet(
     onDismiss: () -> Unit,
     onSubmit: (PettyCashRequest) -> Unit
 ) {
-    var kelompok by remember { mutableStateOf(defaultGroup) }
-    var jenis by remember { mutableStateOf("KELUAR") }
+    val cashGroups = remember {
+        MasterLookupStore.current.enums.pettyCashGroups.ifEmpty { DEFAULT_CASH_GROUPS }
+    }
+    val cashTypes = remember {
+        MasterLookupStore.current.enums.cashTypes.ifEmpty { DEFAULT_CASH_TYPES }
+    }
+    var kelompok by remember {
+        mutableStateOf(defaultGroup.takeIf { it.isNotBlank() } ?: cashGroups.first())
+    }
+    var jenis by remember {
+        mutableStateOf(
+            cashTypes.firstOrNull { it.equals("Keluar", ignoreCase = true) }
+                ?: cashTypes.first()
+        )
+    }
     var nominalText by remember { mutableStateOf("") }
     var keterangan by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -456,12 +474,18 @@ private fun RecordPettyCashSheet(
             Text("Catat Transaksi Petty Cash", style = MaterialTheme.typography.titleMedium)
             if (errorMsg != null) FluentInfoBar(errorMsg.orEmpty(), InfoBarSeverity.ERROR, onDismiss = { errorMsg = null })
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                FluentPillButton("KAS MASUK", selected = jenis == "MASUK", onClick = { jenis = "MASUK" }, modifier = Modifier.weight(1f))
-                FluentPillButton("KAS KELUAR", selected = jenis == "KELUAR", onClick = { jenis = "KELUAR" }, modifier = Modifier.weight(1f))
+                cashTypes.forEach { type ->
+                    FluentPillButton(
+                        text = "KAS ${type.uppercase()}",
+                        selected = jenis.equals(type, ignoreCase = true),
+                        onClick = { jenis = type },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
             FluentFormSection {
                 FluentFieldLabel("Kelompok Kas")
-                FluentDropdownChip(kelompok, CASH_GROUPS, { kelompok = it }, Modifier.fillMaxWidth())
+                FluentDropdownChip(kelompok, cashGroups, { kelompok = it }, Modifier.fillMaxWidth())
                 FluentFieldLabel("Nominal (Rp)", required = true)
                 FluentTextBox(
                     value = nominalText,
@@ -499,8 +523,19 @@ private fun TransferCashSheet(
     onDismiss: () -> Unit,
     onSubmit: (String, String, Double, String) -> Unit
 ) {
-    var fromGroup by remember { mutableStateOf("Kasir") }
-    var toGroup by remember { mutableStateOf("Kantor") }
+    val cashGroups = remember {
+        MasterLookupStore.current.enums.pettyCashGroups.ifEmpty { DEFAULT_CASH_GROUPS }
+    }
+    var fromGroup by remember {
+        mutableStateOf(cashGroups.firstOrNull { it.equals("Kasir", ignoreCase = true) } ?: cashGroups.first())
+    }
+    var toGroup by remember {
+        mutableStateOf(
+            cashGroups.firstOrNull { it.equals("Kantor", ignoreCase = true) }
+                ?: cashGroups.firstOrNull { !it.equals(fromGroup, ignoreCase = true) }
+                ?: cashGroups.first()
+        )
+    }
     var nominalText by remember { mutableStateOf("") }
     var keterangan by remember { mutableStateOf("Transfer kas harian") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -520,9 +555,9 @@ private fun TransferCashSheet(
             if (errorMsg != null) FluentInfoBar(errorMsg.orEmpty(), InfoBarSeverity.ERROR, onDismiss = { errorMsg = null })
             FluentFormSection {
                 FluentFieldLabel("Dari Kas")
-                FluentDropdownChip(fromGroup, CASH_GROUPS, { fromGroup = it }, Modifier.fillMaxWidth())
+                FluentDropdownChip(fromGroup, cashGroups, { fromGroup = it }, Modifier.fillMaxWidth())
                 FluentFieldLabel("Ke Kas")
-                FluentDropdownChip(toGroup, CASH_GROUPS, { toGroup = it }, Modifier.fillMaxWidth())
+                FluentDropdownChip(toGroup, cashGroups, { toGroup = it }, Modifier.fillMaxWidth())
                 FluentFieldLabel("Nominal Transfer (Rp)", required = true)
                 FluentTextBox(
                     value = nominalText,

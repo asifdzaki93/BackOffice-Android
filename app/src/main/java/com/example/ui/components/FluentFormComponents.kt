@@ -752,6 +752,7 @@ fun FluentStickySearchHeader(
     searchTestTag: String? = null,
     filterButtonTestTag: String? = null,
     selectionHeaderTestTag: String? = null,
+    trailingAction: (@Composable () -> Unit)? = null,
     horizontalPadding: Dp = 14.dp,
     modifier: Modifier = Modifier
 ) {
@@ -793,6 +794,7 @@ fun FluentStickySearchHeader(
                     onClick = onOpenFilterDrawer,
                     modifier = if (filterButtonTestTag != null) Modifier.testTag(filterButtonTestTag) else Modifier
                 )
+                trailingAction?.invoke()
             }
 
             AnimatedVisibility(visible = isSelectionMode) {

@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CustomerEntity
+import com.example.data.DraftBannerSummary
 import com.example.data.EmployeeEntity
 import com.example.data.MasterItemEntity
 import com.example.data.SupplierEntity
@@ -49,6 +50,7 @@ import com.example.ui.ItemSortOption
 import com.example.ui.MainUiState
 import com.example.ui.MasterTab
 import com.example.ui.SupplierSortOption
+import com.example.ui.components.DraftResumeBanner
 import com.example.ui.components.FluentListShimmer
 import com.example.ui.theme.FluentTheme
 
@@ -87,6 +89,9 @@ fun MasterScreen(
     onEmployeeCommission: (String) -> Unit,
     onResetEmployeeFilters: () -> Unit,
     onEditEmployee: (EmployeeEntity) -> Unit,
+    masterDraftSummary: DraftBannerSummary? = null,
+    onResumeMasterDraft: () -> Unit = {},
+    onDiscardMasterDraft: () -> Unit = {},
     isSyncing: Boolean = false
 ) {
     val colors = FluentTheme.colors
@@ -104,7 +109,7 @@ fun MasterScreen(
         )
     }
 
-    BackHandler(enabled = uiState.isMasterSelectionMode) {
+    BackHandler(enabled = uiState.isMasterSelectionMode || uiState.isPickingItemsForPurchaseDraft) {
         onClearSelection()
     }
 
@@ -294,6 +299,19 @@ fun MasterScreen(
         contentPadding = PaddingValues(top = 14.dp, bottom = 140.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (masterDraftSummary != null && !uiState.isPickingItemsForPurchaseDraft) {
+            item(key = "master_draft_resume_banner") {
+                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    DraftResumeBanner(
+                        summary = masterDraftSummary,
+                        onResume = onResumeMasterDraft,
+                        onDiscard = onDiscardMasterDraft,
+                        tagPrefix = "master_draft_banner"
+                    )
+                }
+            }
+        }
+
         // Fluent 2 Pivot / Segmented Control (ikut scroll hilang bersama KPI)
         item(key = "master_pivot_tabs") {
             Row(

@@ -40,11 +40,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CustomerEntity
 import com.example.data.EmployeeEntity
+import com.example.data.MasterDraftKind
+import com.example.data.MasterDraftPayload
 import com.example.data.MasterItemEntity
 import com.example.data.SupplierEntity
 import com.example.data.api.BundleComponentRequest
 import com.example.data.api.ItemAdvancedDetail
 import com.example.data.api.ItemPricingRequest
+import com.example.data.api.MasterLookupStore
 import com.example.data.api.UnitConversionRequest
 import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
@@ -96,6 +99,9 @@ fun ItemEditorSheetContent(
     onUploadPhoto: ((Context, String, String, Uri, (Boolean) -> Unit) -> Unit)? = null,
     onDeletePhoto: ((String, String, (Boolean) -> Unit) -> Unit)? = null,
     onViewKartuStok: ((String) -> Unit)? = null,
+    onOpenBundleEditor: ((ItemAdvancedDetail?) -> Unit)? = null,
+    initialDraft: MasterDraftPayload? = null,
+    onDraftSnapshot: ((MasterDraftPayload, Boolean) -> Unit)? = null,
     onCancel: () -> Unit,
     onSave: (MasterItemEntity, Boolean) -> Unit
 ) {
@@ -156,13 +162,14 @@ fun ItemEditorSheetContent(
         } else base
     }
     val itemTypeChoices = remember(lookups, item?.itemType) {
-        val dbTypes = lookups.itemTypes.allNames()
-        val base = dbTypes.ifEmpty { listOf("Barang", "BHP", "Barang Gabungan", "Jasa") }
+        val base = lookups.enums.itemTypes
+            .ifEmpty { lookups.itemTypes.allNames() }
+            .ifEmpty { listOf("Barang", "BHP", "Barang Gabungan", "Jasa") }
         val cur = item?.itemType?.trim().orEmpty()
-        if (cur.isNotBlank() && cur !in base) listOf(cur) + base else base
+        if (cur.isNotBlank() && base.none { it.equals(cur, ignoreCase = true) }) listOf(cur) + base else base
     }
 
-    var code by remember(item) { mutableStateOf(item?.id.orEmpty()) }
+    var code by remember(item, initialDraft) { mutableStateOf(item?.id ?: initialDraft?.code.orEmpty()) }
     var userEditedCode by remember(item) { mutableStateOf(!isNew) }
     var isFetchingPlu by remember(item) { mutableStateOf(false) }
     var pluStatusMessage by remember(item) { mutableStateOf<String?>(null) }
@@ -171,7 +178,7 @@ fun ItemEditorSheetContent(
     var userEditedSku by remember(item) { mutableStateOf(!isNew && !item?.sku.equals(item?.id, ignoreCase = true)) }
     var factoryBarcode by remember(item) { mutableStateOf(item?.factoryBarcode.orEmpty()) }
 
-    var name by remember(item) { mutableStateOf(item?.name.orEmpty()) }
+    var name by remember(item, initialDraft) { mutableStateOf(item?.name ?: initialDraft?.name.orEmpty()) }
     var alias by remember(item) { mutableStateOf(item?.alias.orEmpty()) }
     var unit by remember(item) { mutableStateOf(item?.unit?.takeIf { it.isNotBlank() } ?: unitChoices.firstOrNull().orEmpty()) }
     var itemType by remember(item) { mutableStateOf(item?.itemType?.takeIf { it.isNotBlank() } ?: itemTypeChoices.firstOrNull() ?: "Barang") }
@@ -189,6 +196,45 @@ fun ItemEditorSheetContent(
     var promoNote by remember(item) { mutableStateOf(item?.promoQtyNote.orEmpty()) }
     var showPromo by remember(item) { mutableStateOf(item?.promoQtyNote?.isNotBlank() == true) }
     var errorMessage by remember(item) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(
+        code, name, sku, factoryBarcode, category, groupName, unit, itemType,
+        supplier, costText, priceText, stockText, isActive
+    ) {
+        val dirty = if (isNew) {
+            name.isNotBlank() ||
+                sku.isNotBlank() ||
+                factoryBarcode.isNotBlank() ||
+                priceText.isNotBlank() ||
+                (costText.isNotBlank() && costText != "0") ||
+                (stockText.isNotBlank() && stockText != "0")
+        } else {
+            val orig = item!!
+            name != orig.name ||
+                code != orig.id ||
+                sku != orig.sku ||
+                factoryBarcode != orig.factoryBarcode ||
+                category != orig.category ||
+                groupName != orig.groupName ||
+                unit != orig.unit ||
+                itemType != orig.itemType ||
+                supplier != orig.supplier ||
+                costText != orig.cost.toString() ||
+                priceText != orig.price.toString() ||
+                stockText != orig.stock.toString() ||
+                isActive != orig.isActive
+        }
+        onDraftSnapshot?.invoke(
+            MasterDraftPayload(
+                kind = MasterDraftKind.ITEM,
+                editingId = item?.id,
+                code = code.trim(),
+                name = name.trim(),
+                subtitle = category.ifBlank { itemType }
+            ),
+            dirty
+        )
+    }
 
     // Helper: Ambil Auto PLU dari server (wajib online agar urutan nomor aman & sinkron desktop)
     suspend fun requestOnlinePlu(div: String, grp: String) {
@@ -632,6 +678,15 @@ fun ItemEditorSheetContent(
                     }
                 }
             }
+            if (!isNew && onOpenBundleEditor != null && com.example.data.api.BundleAndReturnRules.isBundleType(itemType)) {
+                val count = advancedDetail?.bundleComponents?.size ?: 0
+                FluentSecondaryButton(
+                    text = if (count > 0) "Kelola Komponen Paket ($count)" else "Tambah Komponen Paket",
+                    leadingIcon = FluentIcons.BoxRegular,
+                    onClick = { onOpenBundleEditor(advancedDetail) },
+                    modifier = Modifier.fillMaxWidth().testTag("item_editor_manage_bundle_button")
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.weight(0.9f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Kode Rak")
@@ -816,28 +871,50 @@ fun CustomerEditorSheetContent(
     onUploadPhoto: ((Context, String, String, Uri, (Boolean) -> Unit) -> Unit)? = null,
     onDeletePhoto: ((String, String, (Boolean) -> Unit) -> Unit)? = null,
     onOpenLoyalty: ((CustomerEntity) -> Unit)? = null,
+    initialDraft: MasterDraftPayload? = null,
+    onDraftSnapshot: ((MasterDraftPayload, Boolean) -> Unit)? = null,
     onCancel: () -> Unit,
     onSave: (CustomerEntity) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var code by remember(customer) { mutableStateOf(customer?.id ?: suggestedCode) }
+    var code by remember(customer, initialDraft) { mutableStateOf(customer?.id ?: initialDraft?.code?.ifBlank { suggestedCode } ?: suggestedCode) }
     var barcode by remember(customer) { mutableStateOf(customer?.cardBarcode.orEmpty()) }
-    var name by remember(customer) { mutableStateOf(customer?.name.orEmpty()) }
+    var name by remember(customer, initialDraft) { mutableStateOf(customer?.name ?: initialDraft?.name.orEmpty()) }
     var address by remember(customer) { mutableStateOf(customer?.address.orEmpty()) }
-    var city by remember(customer) { mutableStateOf(customer?.city ?: "Semarang") }
+    var city by remember(customer, initialDraft) { mutableStateOf(customer?.city ?: initialDraft?.subtitle.orEmpty()) }
     var email by remember(customer) { mutableStateOf(customer?.email.orEmpty()) }
     var phone by remember(customer) { mutableStateOf(customer?.phone.orEmpty()) }
     var whatsapp by remember(customer) { mutableStateOf(customer?.whatsapp.orEmpty()) }
     var tier by remember(customer) { mutableStateOf(customer?.tier ?: "Level 1") }
     var pointsText by remember(customer) { mutableStateOf((customer?.points ?: 0).toString()) }
     var creditLimitText by remember(customer) { mutableStateOf((customer?.creditLimit ?: 0L).toString()) }
-    var joinDate by remember(customer) { mutableStateOf(customer?.joinDate ?: "2026-12-20") }
-    var expiryDate by remember(customer) { mutableStateOf(customer?.expiryDate ?: "2027-12-20") }
+    var joinDate by remember(customer) { mutableStateOf(customer?.joinDate?.takeIf { it.isNotBlank() } ?: FilterDateUtils.REFERENCE_TODAY_ISO) }
+    var expiryDate by remember(customer) { mutableStateOf(customer?.expiryDate?.takeIf { it.isNotBlank() } ?: FilterDateUtils.plusMonthsIso(months = 12)) }
     var birthDate by remember(customer) { mutableStateOf(customer?.birthDate.orEmpty()) }
     var isActive by remember(customer) { mutableStateOf(customer?.isActive ?: true) }
     var discountEnabled by remember(customer) { mutableStateOf(customer?.discountEnabled ?: true) }
     var pointsEnabled by remember(customer) { mutableStateOf(customer?.pointsEnabled ?: false) }
     var errorMessage by remember(customer) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(code, name, phone, whatsapp, city, address, email, tier, isActive) {
+        val dirty = if (customer == null) {
+            name.isNotBlank() || phone.isNotBlank() || whatsapp.isNotBlank() || address.isNotBlank() || city.isNotBlank()
+        } else {
+            name != customer.name || code != customer.id || phone != customer.phone ||
+                whatsapp != customer.whatsapp || city != customer.city || address != customer.address ||
+                email != customer.email || tier != customer.tier || isActive != customer.isActive
+        }
+        onDraftSnapshot?.invoke(
+            MasterDraftPayload(
+                kind = MasterDraftKind.CUSTOMER,
+                editingId = customer?.id,
+                code = code.trim(),
+                name = name.trim(),
+                subtitle = city.trim().ifBlank { tier }
+            ),
+            dirty
+        )
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -916,7 +993,7 @@ fun CustomerEditorSheetContent(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Kota")
-                    FluentTextBox(value = city, onValueChange = { city = it }, placeholder = "Semarang")
+                    FluentTextBox(value = city, onValueChange = { city = it }, placeholder = "Kota")
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Email")
@@ -937,9 +1014,14 @@ fun CustomerEditorSheetContent(
 
         FluentFormSection(title = "Membership, Kredit & Tanggal") {
             FluentFieldLabel("Level Harga Member")
+            val memberLevelOptions = remember(tier) {
+                val base = MasterLookupStore.current.enums.memberLevels
+                    .ifEmpty { listOf("Level 1", "Level 2", "Level 3", "Level 4", "Level 5") }
+                if (tier.isNotBlank() && base.none { it.equals(tier, ignoreCase = true) }) listOf(tier) + base else base
+            }
             FluentDropdownChip(
                 selectedLabel = tier,
-                options = listOf("Level 1", "Level 2", "Level 3", "Level 4", "Level 5"),
+                options = memberLevelOptions,
                 onSelect = { tier = it },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1037,7 +1119,7 @@ fun CustomerEditorSheetContent(
                                     cardBarcode = barcode.trim(),
                                     name = name.trim(),
                                     address = address.trim(),
-                                    city = city.trim().ifBlank { "Semarang" },
+                                    city = city.trim(),
                                     email = email.trim(),
                                     phone = phone.trim(),
                                     whatsapp = whatsapp.trim().ifBlank { phone.trim() },
@@ -1067,14 +1149,16 @@ fun SupplierEditorSheetContent(
     supplier: SupplierEntity?,
     suggestedCode: String,
     onGenerateCode: suspend () -> String,
+    initialDraft: MasterDraftPayload? = null,
+    onDraftSnapshot: ((MasterDraftPayload, Boolean) -> Unit)? = null,
     onCancel: () -> Unit,
     onSave: (SupplierEntity) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var code by remember(supplier) { mutableStateOf(supplier?.id ?: suggestedCode) }
-    var name by remember(supplier) { mutableStateOf(supplier?.name.orEmpty()) }
+    var code by remember(supplier, initialDraft) { mutableStateOf(supplier?.id ?: initialDraft?.code?.ifBlank { suggestedCode } ?: suggestedCode) }
+    var name by remember(supplier, initialDraft) { mutableStateOf(supplier?.name ?: initialDraft?.name.orEmpty()) }
     var address by remember(supplier) { mutableStateOf(supplier?.address.orEmpty()) }
-    var city by remember(supplier) { mutableStateOf(supplier?.city ?: "Semarang") }
+    var city by remember(supplier, initialDraft) { mutableStateOf(supplier?.city ?: initialDraft?.subtitle.orEmpty()) }
     var contact by remember(supplier) { mutableStateOf(supplier?.contact.orEmpty()) }
     var whatsapp by remember(supplier) { mutableStateOf(supplier?.whatsapp.orEmpty()) }
     var email by remember(supplier) { mutableStateOf(supplier?.email.orEmpty()) }
@@ -1084,6 +1168,26 @@ fun SupplierEditorSheetContent(
     var debtText by remember(supplier) { mutableStateOf((supplier?.debt ?: 0L).toString()) }
     var isActive by remember(supplier) { mutableStateOf(supplier?.isActive ?: true) }
     var errorMessage by remember(supplier) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(code, name, contact, whatsapp, city, address, email, terms, isActive) {
+        val dirty = if (supplier == null) {
+            name.isNotBlank() || contact.isNotBlank() || whatsapp.isNotBlank() || address.isNotBlank() || city.isNotBlank()
+        } else {
+            name != supplier.name || code != supplier.id || contact != supplier.contact ||
+                whatsapp != supplier.whatsapp || city != supplier.city || address != supplier.address ||
+                email != supplier.email || terms != supplier.terms || isActive != supplier.isActive
+        }
+        onDraftSnapshot?.invoke(
+            MasterDraftPayload(
+                kind = MasterDraftKind.SUPPLIER,
+                editingId = supplier?.id,
+                code = code.trim(),
+                name = name.trim(),
+                subtitle = city.trim().ifBlank { terms }
+            ),
+            dirty
+        )
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -1127,7 +1231,7 @@ fun SupplierEditorSheetContent(
             FluentFieldLabel("Alamat")
             FluentTextBox(value = address, onValueChange = { address = it }, placeholder = "Jalan, kelurahan, kecamatan...", leadingIcon = FluentIcons.Location)
             FluentFieldLabel("Kota")
-            FluentTextBox(value = city, onValueChange = { city = it }, placeholder = "Semarang")
+            FluentTextBox(value = city, onValueChange = { city = it }, placeholder = "Kota")
         }
 
         FluentFormSection(title = "Kontak, Termin & Kredit") {
@@ -1146,9 +1250,14 @@ fun SupplierEditorSheetContent(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Termin Bayar")
+                    val termOptions = remember(terms) {
+                        val base = MasterLookupStore.current.enums.purchaseTerms
+                            .ifEmpty { listOf("Tunai", "Tempo 7 Hari", "Tempo 14 Hari", "Tempo 30 Hari", "Kredit") }
+                        if (terms.isNotBlank() && base.none { it.equals(terms, ignoreCase = true) }) listOf(terms) + base else base
+                    }
                     FluentDropdownChip(
                         selectedLabel = terms,
-                        options = listOf("Cash", "Tempo 7 Hari", "Tempo 14 Hari", "Tempo 30 Hari"),
+                        options = termOptions,
                         onSelect = { terms = it },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1190,7 +1299,7 @@ fun SupplierEditorSheetContent(
                                     id = code.trim().ifBlank { suggestedCode },
                                     name = name.trim(),
                                     address = address.trim(),
-                                    city = city.trim().ifBlank { "Semarang" },
+                                    city = city.trim(),
                                     contact = contact.trim(),
                                     whatsapp = whatsapp.trim(),
                                     email = email.trim(),
@@ -1220,16 +1329,18 @@ fun EmployeeEditorSheetContent(
     onUploadPhoto: ((Context, String, String, Uri, (Boolean) -> Unit) -> Unit)? = null,
     onDeletePhoto: ((String, String, (Boolean) -> Unit) -> Unit)? = null,
     onAdjustPoints: ((EmployeeEntity) -> Unit)? = null,
+    initialDraft: MasterDraftPayload? = null,
+    onDraftSnapshot: ((MasterDraftPayload, Boolean) -> Unit)? = null,
     onCancel: () -> Unit,
     onSave: (EmployeeEntity) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var code by remember(employee) { mutableStateOf(employee?.id ?: suggestedCode) }
-    var name by remember(employee) { mutableStateOf(employee?.name.orEmpty()) }
-    var role by remember(employee) { mutableStateOf(employee?.role ?: "Kasir") }
+    var code by remember(employee, initialDraft) { mutableStateOf(employee?.id ?: initialDraft?.code?.ifBlank { suggestedCode } ?: suggestedCode) }
+    var name by remember(employee, initialDraft) { mutableStateOf(employee?.name ?: initialDraft?.name.orEmpty()) }
+    var role by remember(employee, initialDraft) { mutableStateOf(employee?.role ?: initialDraft?.subtitle?.ifBlank { "Kasir" } ?: "Kasir") }
     var shift by remember(employee) { mutableStateOf(employee?.shift ?: "Shift Pagi") }
     var address by remember(employee) { mutableStateOf(employee?.address.orEmpty()) }
-    var city by remember(employee) { mutableStateOf(employee?.city ?: "Semarang") }
+    var city by remember(employee) { mutableStateOf(employee?.city.orEmpty()) }
     var phone by remember(employee) { mutableStateOf(employee?.phone.orEmpty()) }
     var whatsapp by remember(employee) { mutableStateOf(employee?.whatsapp.orEmpty()) }
     var email by remember(employee) { mutableStateOf(employee?.email.orEmpty()) }
@@ -1239,6 +1350,26 @@ fun EmployeeEditorSheetContent(
     var commissionBasis by remember(employee) { mutableStateOf(employee?.commissionBasis ?: "Per Faktur Jual") }
     var commissionPctText by remember(employee) { mutableStateOf((employee?.commissionPct ?: 0.0).toString()) }
     var errorMessage by remember(employee) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(code, name, role, shift, phone, whatsapp, address, city, isActive) {
+        val dirty = if (employee == null) {
+            name.isNotBlank() || phone.isNotBlank() || whatsapp.isNotBlank() || address.isNotBlank()
+        } else {
+            name != employee.name || code != employee.id || role != employee.role ||
+                shift != employee.shift || phone != employee.phone || whatsapp != employee.whatsapp ||
+                address != employee.address || city != employee.city || isActive != employee.isActive
+        }
+        onDraftSnapshot?.invoke(
+            MasterDraftPayload(
+                kind = MasterDraftKind.EMPLOYEE,
+                editingId = employee?.id,
+                code = code.trim(),
+                name = name.trim(),
+                subtitle = role.trim()
+            ),
+            dirty
+        )
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -1287,18 +1418,28 @@ fun EmployeeEditorSheetContent(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Jabatan")
+                    val positionOptions = remember(role) {
+                        val base = MasterLookupStore.current.enums.positions
+                            .ifEmpty { listOf("Kasir", "Admin", "Gudang", "Supervisor") }
+                        if (role.isNotBlank() && base.none { it.equals(role, ignoreCase = true) }) listOf(role) + base else base
+                    }
                     FluentDropdownChip(
                         selectedLabel = role,
-                        options = listOf("Kasir", "Gudang", "Manager Toko", "Super Admin"),
+                        options = positionOptions,
                         onSelect = { role = it },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Shift")
+                    val shiftOptions = remember(shift) {
+                        val base = MasterLookupStore.current.enums.shifts
+                            .ifEmpty { listOf("Shift 1", "Shift 2", "Shift 3") }
+                        if (shift.isNotBlank() && base.none { it.equals(shift, ignoreCase = true) }) listOf(shift) + base else base
+                    }
                     FluentDropdownChip(
                         selectedLabel = shift,
-                        options = listOf("Shift Pagi", "Shift Sore", "Full Time"),
+                        options = shiftOptions,
                         onSelect = { shift = it },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1309,7 +1450,7 @@ fun EmployeeEditorSheetContent(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Kota")
-                    FluentTextBox(value = city, onValueChange = { city = it }, placeholder = "Semarang")
+                    FluentTextBox(value = city, onValueChange = { city = it }, placeholder = "Kota")
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Tgl. Lahir")
@@ -1406,7 +1547,7 @@ fun EmployeeEditorSheetContent(
                                     role = role,
                                     shift = shift,
                                     address = address.trim(),
-                                    city = city.trim().ifBlank { "Semarang" },
+                                    city = city.trim(),
                                     phone = phone.trim(),
                                     whatsapp = whatsapp.trim(),
                                     email = email.trim(),

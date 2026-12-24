@@ -448,7 +448,10 @@ fun UnifiedBulkEditSheetContent(
     var selectedSupplier by remember { mutableStateOf(noChange) }
 
     val itemTypeChoices = remember(lookups) {
-        listOf(noChange) + lookups.itemTypes.allNames().ifEmpty { listOf("Barang", "BHP", "Barang Gabungan", "Jasa") }
+        val types = lookups.enums.itemTypes
+            .ifEmpty { lookups.itemTypes.allNames() }
+            .ifEmpty { listOf("Barang", "BHP", "Barang Gabungan", "Jasa") }
+        listOf(noChange) + types
     }
     var selectedType by remember { mutableStateOf(noChange) }
     var consignmentChoice by remember { mutableStateOf(noChange) }

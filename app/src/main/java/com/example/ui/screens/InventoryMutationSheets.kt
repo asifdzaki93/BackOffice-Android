@@ -68,8 +68,8 @@ internal fun WarehouseMutationSheet(
     onDismiss: () -> Unit,
     onSubmit: (WarehouseMutationRequest) -> Unit
 ) {
-    var fromWh by remember { mutableStateOf(warehouses.first()) }
-    var toWh by remember { mutableStateOf(warehouses.getOrElse(1) { warehouses.first() }) }
+    var fromWh by remember(warehouses) { mutableStateOf(warehouses.firstOrNull().orEmpty()) }
+    var toWh by remember(warehouses) { mutableStateOf(warehouses.getOrElse(1) { warehouses.firstOrNull().orEmpty() }) }
     val cartLines = remember { mutableStateListOf<DraftMutationLine>() }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
@@ -104,11 +104,19 @@ internal fun WarehouseMutationSheet(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         FluentFieldLabel("Dari Gudang", required = true)
-                        FluentDropdownChip(fromWh, warehouses, { fromWh = it }, Modifier.fillMaxWidth())
+                        if (warehouses.isNotEmpty()) {
+                            FluentDropdownChip(fromWh.ifBlank { warehouses.first() }, warehouses, { fromWh = it }, Modifier.fillMaxWidth())
+                        } else {
+                            FluentTextBox(value = fromWh, onValueChange = { fromWh = it }, placeholder = "Kode gudang")
+                        }
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         FluentFieldLabel("Ke Gudang", required = true)
-                        FluentDropdownChip(toWh, warehouses, { toWh = it }, Modifier.fillMaxWidth())
+                        if (warehouses.isNotEmpty()) {
+                            FluentDropdownChip(toWh.ifBlank { warehouses.first() }, warehouses, { toWh = it }, Modifier.fillMaxWidth())
+                        } else {
+                            FluentTextBox(value = toWh, onValueChange = { toWh = it }, placeholder = "Kode gudang")
+                        }
                     }
                 }
             }
@@ -129,7 +137,8 @@ internal fun WarehouseMutationSheet(
                         val fCode = fromWh.substringBefore(" - ").trim()
                         val tCode = toWh.substringBefore(" - ").trim()
                         when {
-                            fCode == tCode -> errorMsg = "Gudang asal dan tujuan tidak boleh sama."
+                            fCode.isBlank() || tCode.isBlank() -> errorMsg = "Kode gudang asal dan tujuan wajib diisi."
+                            fCode.equals(tCode, true) -> errorMsg = "Gudang asal dan tujuan tidak boleh sama."
                             cartLines.isEmpty() -> errorMsg = "Tambahkan minimal 1 barang ke daftar mutasi."
                             else -> onSubmit(
                                 WarehouseMutationRequest(
@@ -162,12 +171,12 @@ internal fun BranchMutationSheet(
             .distinct()
     }
     var jenis by remember { mutableStateOf("KIRIM") }
-    var gudang by remember { mutableStateOf(warehouses.first()) }
+    var gudang by remember(warehouses) { mutableStateOf(warehouses.firstOrNull().orEmpty()) }
     var cabangAsal by remember(branchOptions) {
-        mutableStateOf(branchOptions.firstOrNull() ?: "PUSAT")
+        mutableStateOf(branchOptions.firstOrNull().orEmpty())
     }
     var cabangTujuan by remember(branchOptions) {
-        mutableStateOf(branchOptions.getOrElse(1) { branchOptions.firstOrNull() ?: "CABANG-01" })
+        mutableStateOf(branchOptions.getOrElse(1) { branchOptions.firstOrNull().orEmpty() })
     }
     val cartLines = remember { mutableStateListOf<DraftMutationLine>() }
     var catatan by remember { mutableStateOf("") }
@@ -216,22 +225,26 @@ internal fun BranchMutationSheet(
             }
             FluentFormSection(title = "Rute Cabang & Gudang") {
                 FluentFieldLabel("Gudang Lokal")
-                FluentDropdownChip(gudang, warehouses, { gudang = it }, Modifier.fillMaxWidth())
+                if (warehouses.isNotEmpty()) {
+                    FluentDropdownChip(gudang.ifBlank { warehouses.first() }, warehouses, { gudang = it }, Modifier.fillMaxWidth())
+                } else {
+                    FluentTextBox(value = gudang, onValueChange = { gudang = it }, placeholder = "Kode gudang")
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         FluentFieldLabel("Cabang Asal", required = true)
                         if (branchOptions.size >= 2) {
-                            FluentDropdownChip(cabangAsal, branchOptions, { cabangAsal = it }, Modifier.fillMaxWidth())
+                            FluentDropdownChip(cabangAsal.ifBlank { branchOptions.first() }, branchOptions, { cabangAsal = it }, Modifier.fillMaxWidth())
                         } else {
-                            FluentTextBox(value = cabangAsal, onValueChange = { cabangAsal = it }, placeholder = "PUSAT")
+                            FluentTextBox(value = cabangAsal, onValueChange = { cabangAsal = it }, placeholder = "Kode cabang asal")
                         }
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         FluentFieldLabel("Cabang Tujuan", required = true)
                         if (branchOptions.size >= 2) {
-                            FluentDropdownChip(cabangTujuan, branchOptions, { cabangTujuan = it }, Modifier.fillMaxWidth())
+                            FluentDropdownChip(cabangTujuan.ifBlank { branchOptions.first() }, branchOptions, { cabangTujuan = it }, Modifier.fillMaxWidth())
                         } else {
-                            FluentTextBox(value = cabangTujuan, onValueChange = { cabangTujuan = it }, placeholder = "CABANG-01")
+                            FluentTextBox(value = cabangTujuan, onValueChange = { cabangTujuan = it }, placeholder = "Kode cabang tujuan")
                         }
                     }
                 }

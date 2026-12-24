@@ -14,11 +14,29 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.DraftBannerSummary
 import com.example.data.PurchaseOrderEntity
 import com.example.data.TransactionReturnEntity
 import com.example.ui.FilterDateUtils
@@ -33,9 +52,11 @@ import com.example.ui.FormatUtils
 import com.example.ui.MainUiState
 import com.example.ui.PurchasingTab
 import com.example.ui.TxSortOption
+import com.example.ui.components.DraftResumeBanner
 import com.example.ui.components.FluentCard
 import com.example.ui.components.FluentIcons
 import com.example.ui.components.FluentListShimmer
+import com.example.ui.components.FluentSecondaryButton
 import com.example.ui.components.FluentSelectableAvatar
 import com.example.ui.components.FluentStickySearchHeader
 import com.example.ui.components.HorizontalKpiStrip
@@ -64,6 +85,15 @@ fun PurchasingScreen(
     onToggleSelection: (String) -> Unit,
     onSelectAllVisible: (List<String>) -> Unit,
     onClearSelection: () -> Unit,
+    onLoadMorePurchases: () -> Unit = {},
+    onContinueSearchScan: () -> Unit = {},
+    onOpenAiReceipt: () -> Unit = {},
+    purchaseDraftSummary: DraftBannerSummary? = null,
+    onResumePurchaseDraft: () -> Unit = {},
+    onDiscardPurchaseDraft: () -> Unit = {},
+    goodsReceiptDraftSummary: DraftBannerSummary? = null,
+    onResumeGoodsReceiptDraft: () -> Unit = {},
+    onDiscardGoodsReceiptDraft: () -> Unit = {},
     isSyncing: Boolean = false
 ) {
     BackHandler(enabled = uiState.isPoSelectionMode) {
@@ -72,13 +102,26 @@ fun PurchasingScreen(
     val colors = FluentTheme.colors
     val q = uiState.poSearch.trim().lowercase()
 
-    // Filter Tab 1: Pembelian & PO
+    val periodLabel = remember(uiState.poPeriodFilter, uiState.poCustomFromIso, uiState.poCustomToIso) {
+        FilterDateUtils.periodDisplayLabel(
+            uiState.poPeriodFilter,
+            uiState.poCustomFromIso,
+            uiState.poCustomToIso
+        )
+    }
+
+    // Filter Tab 1: Pembelian & PO (PO Menunggu tetap tampil lintas periode)
     val filteredPos = remember(
-        purchaseOrders, q, uiState.poPeriodFilter, uiState.poSupplierFilter,
-        uiState.poStatusFilter, uiState.poPaymentMethodFilter, uiState.poSortOption
+        purchaseOrders, q, uiState.poPeriodFilter, uiState.poCustomFromIso, uiState.poCustomToIso,
+        uiState.poSupplierFilter, uiState.poStatusFilter, uiState.poPaymentMethodFilter, uiState.poSortOption
     ) {
         val base = purchaseOrders.filter { p ->
-            FilterDateUtils.matchesPeriod(p.dateIso, uiState.poPeriodFilter) &&
+            (p.status != "Diterima" || FilterDateUtils.matchesPeriod(
+                p.dateIso,
+                uiState.poPeriodFilter,
+                uiState.poCustomFromIso,
+                uiState.poCustomToIso
+            )) &&
                 (uiState.poSupplierFilter == "Semua" || p.supplier == uiState.poSupplierFilter) &&
                 (uiState.poStatusFilter == "Semua" || p.status == uiState.poStatusFilter) &&
                 (uiState.poPaymentMethodFilter == "Semua" || p.paymentMethod.contains(uiState.poPaymentMethodFilter, ignoreCase = true)) &&
@@ -114,21 +157,28 @@ fun PurchasingScreen(
     }
 
     // Filter Tab 3: Retur Beli
-    val filteredReturns = remember(purchaseReturns, q, uiState.poPeriodFilter, uiState.poSupplierFilter) {
+    val filteredReturns = remember(
+        purchaseReturns, q, uiState.poPeriodFilter, uiState.poCustomFromIso, uiState.poCustomToIso, uiState.poSupplierFilter
+    ) {
         purchaseReturns.filter { r ->
-            FilterDateUtils.matchesPeriod(r.dateIso, uiState.poPeriodFilter) &&
+            FilterDateUtils.matchesPeriod(
+                r.dateIso,
+                uiState.poPeriodFilter,
+                uiState.poCustomFromIso,
+                uiState.poCustomToIso
+            ) &&
                 (uiState.poSupplierFilter == "Semua" || r.partyName == uiState.poSupplierFilter) &&
                 (q.isEmpty() || r.id.lowercase().contains(q) || r.refNumber.lowercase().contains(q) || r.partyName.lowercase().contains(q))
         }
     }
 
-    // 4 Kartu KPI Pembelian memakai ringkasan meta resmi server (status=all) saat online
+    // 4 Kartu KPI Pembelian: GRN/Total ikut periode aktif, PO Menunggu & Hutang lintas periode
     val serverMeta = uiState.purchasingMeta
     val totalPurchaseDocs = if (serverMeta.isFromServer) serverMeta.total else purchaseOrders.size
-    val kpiCards = remember(purchaseOrders, serverMeta, uiState.purchasingTab, uiState.poStatusFilter, colors) {
+    val kpiCards = remember(purchaseOrders, serverMeta, periodLabel, uiState.purchasingTab, uiState.poStatusFilter, colors) {
         val waitingPos = purchaseOrders.filter { it.status != "Diterima" }
         val receivedPos = purchaseOrders.filter { it.status == "Diterima" }
-        val openDebtCount = receivedPos.count { it.remainingDebt > 0L }
+        val openDebtCount = maxOf(receivedPos.count { it.remainingDebt > 0L }, purchaseOrders.count { it.remainingDebt > 0L })
 
         val poCount = if (serverMeta.isFromServer) serverMeta.poCount else waitingPos.size
         val poTotal = if (serverMeta.isFromServer) serverMeta.poTotal else waitingPos.sumOf { it.total }
@@ -142,7 +192,7 @@ fun PurchasingScreen(
             TxKpiCardSpec(
                 title = "PO Menunggu",
                 value = "${FormatUtils.formatNumber(poCount)} PO",
-                subtitle = FormatUtils.formatRupiahCompact(poTotal),
+                subtitle = "${FormatUtils.formatRupiahCompact(poTotal)} • Lintas periode",
                 iconRes = FluentIcons.CartRegular,
                 iconTint = colors.amberText,
                 iconBg = colors.amberBg,
@@ -154,7 +204,7 @@ fun PurchasingScreen(
             TxKpiCardSpec(
                 title = "Sudah Diterima",
                 value = "${FormatUtils.formatNumber(receivedCount)} GRN",
-                subtitle = FormatUtils.formatRupiahCompact(receivedTotal),
+                subtitle = "${FormatUtils.formatRupiahCompact(receivedTotal)} • $periodLabel",
                 iconRes = FluentIcons.CheckmarkCircleFilled,
                 iconTint = colors.emeraldText,
                 iconBg = colors.emeraldBg,
@@ -166,7 +216,7 @@ fun PurchasingScreen(
             TxKpiCardSpec(
                 title = "Total Pembelian",
                 value = FormatUtils.formatRupiahCompact(totalBeli),
-                subtitle = "${FormatUtils.formatNumber(totalDocs)} trx belanja",
+                subtitle = "${FormatUtils.formatNumber(totalDocs)} trx ($periodLabel)",
                 iconRes = FluentIcons.DataTrending,
                 iconTint = colors.accentBlue,
                 iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
@@ -216,6 +266,23 @@ fun PurchasingScreen(
         }
     }
 
+    // Infinite scroll otomatis saat mendekati akhir daftar Pembelian & PO
+    LaunchedEffect(listState, uiState.purchasingTab, uiState.poHasMore, uiState.isPoLoadingMore, uiState.isPoExhaustingSearch, filteredPos.size) {
+        if (uiState.purchasingTab != PurchasingTab.RECEIPTS_PO || !uiState.poHasMore || uiState.isPoLoadingMore || uiState.isPoExhaustingSearch) return@LaunchedEffect
+        snapshotFlow {
+            val layoutInfo = listState.layoutInfo
+            val total = layoutInfo.totalItemsCount
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && lastVisible >= (total - 6).coerceAtLeast(0)
+        }
+            .distinctUntilChanged()
+            .collect { nearEnd ->
+                if (nearEnd && uiState.poHasMore && !uiState.isPoLoadingMore && !uiState.isPoExhaustingSearch) {
+                    onLoadMorePurchases()
+                }
+            }
+    }
+
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -234,6 +301,32 @@ fun PurchasingScreen(
             }
         }
 
+        if (purchaseDraftSummary != null) {
+            item(key = "purchase_draft_resume_banner") {
+                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    DraftResumeBanner(
+                        summary = purchaseDraftSummary,
+                        onResume = onResumePurchaseDraft,
+                        onDiscard = onDiscardPurchaseDraft,
+                        tagPrefix = "purchase_draft_banner"
+                    )
+                }
+            }
+        }
+
+        if (goodsReceiptDraftSummary != null) {
+            item(key = "grn_draft_resume_banner") {
+                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    DraftResumeBanner(
+                        summary = goodsReceiptDraftSummary,
+                        onResume = onResumeGoodsReceiptDraft,
+                        onDiscard = onDiscardGoodsReceiptDraft,
+                        tagPrefix = "grn_draft_banner"
+                    )
+                }
+            }
+        }
+
         // KPI Strip Pembelian (ikut scroll hilang ke atas saat scroll daftar)
         item(key = "po_kpi_actions") {
             Box(modifier = Modifier.padding(horizontal = 14.dp)) {
@@ -241,34 +334,94 @@ fun PurchasingScreen(
             }
         }
 
-        // Sticky Search + Filter + Bilah Mode Pilih
+        // Sticky Search + Filter + Ikon Sparkling AI Struk + Bilah Mode Pilih
         stickyHeader(key = "po_sticky_search") {
+            val alias = FluentTheme.alias
             val placeholder = when (uiState.purchasingTab) {
                 PurchasingTab.RECEIPTS_PO -> "Cari no. PO, pemasok, gudang..."
                 PurchasingTab.PAYABLES -> "Cari no. faktur / pemasok hutang..."
                 PurchasingTab.RETURNS -> "Cari no. retur / PO asal..."
             }
+            val totalKnownPo = maxOf(totalPurchaseDocs, purchaseOrders.size, uiState.poTotalCount)
             val countText = when (uiState.purchasingTab) {
-                PurchasingTab.RECEIPTS_PO -> "Menampilkan ${FormatUtils.formatNumber(filteredPos.size)} dari ${FormatUtils.formatNumber(totalPurchaseDocs)} trx belanja (${uiState.poPeriodFilter}) • Tahan untuk GRN/CSV"
+                PurchasingTab.RECEIPTS_PO -> "Menampilkan ${FormatUtils.formatNumber(filteredPos.size)} dari ${FormatUtils.formatNumber(totalKnownPo)} trx belanja ($periodLabel) • Tahan untuk GRN/CSV"
                 PurchasingTab.PAYABLES -> "Menampilkan ${FormatUtils.formatNumber(filteredPayables.size)} faktur pembelian • Ketuk faktur untuk bayar / lunasi hutang"
                 PurchasingTab.RETURNS -> "Menampilkan ${FormatUtils.formatNumber(filteredReturns.size)} retur pembelian • Tahan untuk ekspor CSV"
             }
-            FluentStickySearchHeader(
-                searchValue = uiState.poSearch,
-                onSearchChange = onSearchChange,
-                searchPlaceholder = placeholder,
-                activeFilterCount = uiState.activePoFilterCount,
-                onOpenFilterDrawer = onOpenFilterDrawer,
-                isSelectionMode = uiState.isPoSelectionMode,
-                selectedCount = uiState.selectedPoIds.size,
-                allVisibleSelected = allVisibleSelected,
-                onToggleSelectAll = { onSelectAllVisible(visibleSelectableIds) },
-                onClearSelection = onClearSelection,
-                onViewSelected = onViewSelected,
-                countSubtitle = countText,
-                filterButtonTestTag = "po_filter_drawer_button",
-                selectionHeaderTestTag = "po_selection_header"
-            )
+            Column {
+                FluentStickySearchHeader(
+                    searchValue = uiState.poSearch,
+                    onSearchChange = onSearchChange,
+                    searchPlaceholder = placeholder,
+                    activeFilterCount = uiState.activePoFilterCount,
+                    onOpenFilterDrawer = onOpenFilterDrawer,
+                    isSelectionMode = uiState.isPoSelectionMode,
+                    selectedCount = uiState.selectedPoIds.size,
+                    allVisibleSelected = allVisibleSelected,
+                    onToggleSelectAll = { onSelectAllVisible(visibleSelectableIds) },
+                    onClearSelection = onClearSelection,
+                    onViewSelected = onViewSelected,
+                    countSubtitle = countText,
+                    filterButtonTestTag = "po_filter_drawer_button",
+                    selectionHeaderTestTag = "po_selection_header",
+                    trailingAction = if (uiState.purchasingTab == PurchasingTab.RECEIPTS_PO && !uiState.isPoSelectionMode) {
+                        {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.navPillActiveBg.copy(alpha = if (alias.isHighContrast) 1f else 0.72f),
+                                border = BorderStroke(
+                                    width = if (alias.isHighContrast) 1.5.dp else 1.dp,
+                                    color = alias.brandForeground1.copy(alpha = if (alias.isHighContrast) 1f else 0.45f)
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(FluentTheme.controls.button.height)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(role = Role.Button, onClick = onOpenAiReceipt)
+                                    .semantics {
+                                        contentDescription = "Beli langsung via foto struk AI"
+                                    }
+                                    .testTag("purchasing_ai_receipt_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = alias.brandForeground1,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else null
+                )
+                AnimatedVisibility(visible = uiState.isPurchasingRefreshing || uiState.isPoExhaustingSearch) {
+                    val statusMsg = if (uiState.isPoExhaustingSearch) {
+                        "Memindai halaman berikutnya (${FormatUtils.formatNumber(purchaseOrders.size)}/${FormatUtils.formatNumber(totalKnownPo)}) untuk pencarian menyeluruh..."
+                    } else {
+                        "Menyegarkan pembelian ($periodLabel)..."
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = statusMsg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accentBlue,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
 
         if (isSyncing) {
@@ -303,6 +456,77 @@ fun PurchasingScreen(
                                 .padding(horizontal = 14.dp)
                                 .animateItem()
                         )
+                    }
+                    if (uiState.isPoLoadingMore || uiState.isPoExhaustingSearch) {
+                        item(key = "po_loading_more") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 14.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.padding(horizontal = 5.dp))
+                                Text(
+                                    text = if (uiState.isPoExhaustingSearch) {
+                                        "Memindai pembelian berikutnya..."
+                                    } else {
+                                        "Memuat pembelian berikutnya..."
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else if (uiState.poSearchAutoCapReached && uiState.poHasMore) {
+                        item(key = "po_continue_scan_btn") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                FluentSecondaryButton(
+                                    text = "Lanjutkan Pindai Halaman Berikutnya",
+                                    onClick = onContinueSearchScan,
+                                    modifier = Modifier.testTag("po_continue_scan_button")
+                                )
+                            }
+                        }
+                    } else if (uiState.poHasMore && purchaseOrders.isNotEmpty()) {
+                        item(key = "po_load_more_btn") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                FluentSecondaryButton(
+                                    text = "Muat Halaman Berikutnya",
+                                    onClick = onLoadMorePurchases,
+                                    modifier = Modifier.testTag("po_load_more_button")
+                                )
+                            }
+                        }
+                    } else if (purchaseOrders.isNotEmpty()) {
+                        item(key = "po_end_footer") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Semua ${FormatUtils.formatNumber(purchaseOrders.size)} transaksi pembelian ($periodLabel) telah dimuat",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
 

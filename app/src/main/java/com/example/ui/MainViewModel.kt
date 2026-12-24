@@ -19,12 +19,16 @@ import com.example.data.EmployeeBulkPatch
 import com.example.data.EmployeeEntity
 import com.example.data.GeneratedPdfInfo
 import com.example.data.InstallmentPaymentEntity
+import com.example.data.LocalDraftCodec
 import com.example.data.LoyaltySettings
+import com.example.data.MasterDraftKind
+import com.example.data.MasterDraftPayload
 import com.example.data.MasterItemEntity
 import com.example.data.MutationResult
 import com.example.data.PrinterLabelSettings
 import com.example.data.ProductAuditDetail
 import com.example.data.PurchaseOrderEntity
+import com.example.data.PurchasePriceHistoryEntity
 import com.example.data.ReportFilterState
 import com.example.data.ReportSnapshot
 import com.example.data.SaleEntity
@@ -36,6 +40,23 @@ import com.example.data.LabelPdfExporter
 import com.example.data.OperationalRepository
 import com.example.data.ReportExporter
 import com.example.data.TransactionExporter
+import com.example.BuildConfig
+import com.example.data.ai.AiProviderConfig
+import com.example.data.ai.GoodsReceiptDraft
+import com.example.data.ai.ReceiptImageHelper
+import com.example.data.ai.ReceiptParseOutcome
+import com.example.data.ai.SumopodBalanceInfo
+import com.example.data.ai.resolveEffectiveSumopodApiKey
+import com.example.data.ai.analyst.AnalystChatMessage
+import com.example.data.ai.analyst.AnalystChatRole
+import com.example.data.ai.analyst.AnalystContextFilter
+import com.example.data.ai.analyst.AnalystStructuredCard
+import com.example.data.ai.analyst.DataAnalystOrchestrator
+import com.example.data.ai.analyst.DataAnalystSkillLoader
+import com.example.data.ai.analyst.DataAnalystSkillManifest
+import com.example.data.ai.analyst.OperationalDataSnapshot
+import com.example.data.ai.analyst.ReadOnlyOperationalQueryExecutor
+import com.example.data.ai.analyst.SyncFreshnessMeta
 import com.example.data.api.ApiResult
 import com.example.data.api.BarcodePdfRequest
 import com.example.data.api.BatchPayItem
@@ -60,6 +81,7 @@ import com.example.ui.components.PluLookupResult
 import com.example.ui.theme.BackdropSurface
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -90,10 +112,15 @@ enum class AppDestination(
     REFERENCES("Referensi Master", "Divisi, Kelompok, Satuan, Gudang, Rak & Lainnya", isSubView = true),
     FINANCE("Keuangan", "Petty Cash, Shift & Setoran Kasir", isSubView = true),
     REPORTS("Laporan & Analisis", "14 Laporan Analitik", isSubView = true),
+    AI_ASSISTANT("Asisten AI", "Analis Data Operasional", isSubView = true),
     PDF_REPORTS("Cetak PDF", "15 Laporan A4 Portrait", isSubView = true),
     DOCUMENT_PDF_PREVIEW("Pratinjau Dokumen PDF", "Cetak & Bagikan Dokumen A4", isSubView = true),
+    MASTER_EDITOR("Editor Master", "Barang, Pelanggan, Pemasok & Karyawan", isSubView = true),
+    PURCHASE_EDITOR("Editor Pembelian", "Pesanan PO & Pembelian Langsung", isSubView = true),
+    GOODS_RECEIPT_EDITOR("Terima Barang & Struk AI", "GRN & Rekonsiliasi Struk", isSubView = true),
     ADMIN("Admin", "User, Hak Akses, Toko, Log & Backup", isSubView = true),
-    SETTINGS("Pengaturan", "Tampilan, Printer, Loyalitas & Tentang", isSubView = true)
+    SETTINGS("Pengaturan", "Tampilan, Printer & Loyalitas", isSubView = true),
+    ABOUT("Tentang", "Versi, tautan & info aplikasi", isSubView = true)
 }
 
 enum class MasterTab(val label: String) {
@@ -167,6 +194,11 @@ sealed interface ActiveSheet {
     data object ChangePassword : ActiveSheet
     data class ItemDetail(val item: MasterItemEntity) : ActiveSheet
     data class ItemEditor(val item: MasterItemEntity?) : ActiveSheet
+    data class BundleEditor(
+        val item: MasterItemEntity,
+        val initialDetail: ItemAdvancedDetail? = null,
+        val returnToItemEditor: Boolean = false
+    ) : ActiveSheet
     data class CustomerDetail(val customer: CustomerEntity) : ActiveSheet
     data class CustomerEditor(val customer: CustomerEntity?) : ActiveSheet
     data object CustomerBulkOptions : ActiveSheet
@@ -194,21 +226,60 @@ sealed interface ActiveSheet {
     data class BulkDeletePoConfirm(val pendingCount: Int) : ActiveSheet
     data class SaleDetail(val sale: SaleEntity) : ActiveSheet
     data class SaleReturnForm(val sale: SaleEntity) : ActiveSheet
-    data class ReceivablePaymentForm(val sale: SaleEntity) : ActiveSheet
+    data class ReceivablePaymentForm(
+        val sale: SaleEntity,
+        val selectedSetoranKe: Int? = null,
+        val scheduleRows: List<com.example.data.api.InstallmentScheduleRow> = emptyList(),
+        val creditSummary: com.example.data.api.SaleCreditSummary? = null
+    ) : ActiveSheet
     data class ReturnDetail(val ret: TransactionReturnEntity) : ActiveSheet
     data class NewPo(
         val prefillSupplier: String? = null,
         val prefillItems: Map<String, Int> = emptyMap(),
-        val defaultReceiveImmediately: Boolean = true
+        val defaultReceiveImmediately: Boolean = true,
+        val initialDraftSession: ActivePurchaseDraftSession? = null
     ) : ActiveSheet
     data class PoDetail(val po: PurchaseOrderEntity) : ActiveSheet
     data class ReceivePoDetail(val po: PurchaseOrderEntity) : ActiveSheet
+    data class GoodsReceipt(val draft: GoodsReceiptDraft) : ActiveSheet
     data class PurchaseReturnForm(val po: PurchaseOrderEntity) : ActiveSheet
     data class PayablePaymentForm(val po: PurchaseOrderEntity) : ActiveSheet
     data object ResetCacheConfirm : ActiveSheet
 }
 
 enum class BulkActionType { PRICING, ATTRIBUTES, BARCODE, PRICETAG }
+
+data class ActivePurchaseDraftSession(
+    val receiveImmediately: Boolean = true,
+    val supplier: String = "",
+    val warehouse: String = "",
+    val paymentMethod: String = "Tempo 14 Hari",
+    val assignedBuyer: String = "",
+    val eta: String = "27 Des 2026",
+    val notes: String = "",
+    val noFaktur: String = "",
+    val potonganText: String = "",
+    val biayaLainText: String = "",
+    val jmlBayarText: String = "",
+    val jmlCicilanText: String = "",
+    val dueDateIso: String = "",
+    val manualTotalText: String = "",
+    val openPdfAfterSave: Boolean = true,
+    val draftLines: Map<String, Int> = emptyMap(),
+    val lineUnits: Map<String, String> = emptyMap(),
+    val linePrices: Map<String, Long> = emptyMap()
+)
+
+data class MasterEditorSession(
+    val kind: MasterDraftKind,
+    val item: MasterItemEntity? = null,
+    val customer: CustomerEntity? = null,
+    val supplier: SupplierEntity? = null,
+    val employee: EmployeeEntity? = null,
+    val draftPrefill: MasterDraftPayload? = null,
+    val originDestination: AppDestination = AppDestination.MASTER,
+    val sessionKey: Long = System.currentTimeMillis()
+)
 
 data class SnackbarState(
     val id: Long = System.currentTimeMillis(),
@@ -301,7 +372,9 @@ data class MainUiState(
     // Filter & Sort: Penjualan (3 sub-tab)
     val salesTab: SalesTab = SalesTab.HISTORY,
     val salesSearch: String = "",
-    val salesPeriodFilter: String = "Semua", // Semua, Hari Ini, 7 Hari, Bulan Ini
+    val salesPeriodFilter: String = "Bulan Ini", // Semua, Hari Ini, 7 Hari, Bulan Ini, Kustom
+    val salesCustomFromIso: String = FilterDateUtils.currentMonthRange().first,
+    val salesCustomToIso: String = FilterDateUtils.currentMonthRange().second,
     val salesCustomerFilter: String = "Semua",
     val salesCashierFilter: String = "Semua",
     val salesMethodFilter: String = "Semua",
@@ -309,16 +382,25 @@ data class MainUiState(
     val salesReceivableFilter: String = "Semua", // Semua, Belum Lunas, Jatuh Tempo, Lunas
     val salesSortOption: TxSortOption = TxSortOption.NEWEST,
     val selectedSalesIds: Set<String> = emptySet(),
+    val salesMeta: KasirDtoMappers.SalesSummaryMeta = KasirDtoMappers.SalesSummaryMeta(),
+    val saleCreditSummaries: Map<String, com.example.data.api.SaleCreditSummary> = emptyMap(),
+    val saleInstallmentSchedules: Map<String, List<com.example.data.api.InstallmentScheduleRow>> = emptyMap(),
+    val receivableMetaById: Map<String, com.example.data.api.ReceivableCreditMeta> = emptyMap(),
     val isSalesLoading: Boolean = false,
+    val isSalesRefreshing: Boolean = false,
     val salesPage: Int = 1,
     val salesHasMore: Boolean = false,
     val salesTotalCount: Int = 0,
     val isSalesLoadingMore: Boolean = false,
+    val isSalesExhaustingSearch: Boolean = false,
+    val salesSearchAutoCapReached: Boolean = false,
 
     // Filter & Sort: Pembelian (3 sub-tab)
     val purchasingTab: PurchasingTab = PurchasingTab.RECEIPTS_PO,
     val poSearch: String = "",
-    val poPeriodFilter: String = "Semua",
+    val poPeriodFilter: String = "Bulan Ini", // Semua, Hari Ini, 7 Hari, Bulan Ini, Kustom
+    val poCustomFromIso: String = FilterDateUtils.currentMonthRange().first,
+    val poCustomToIso: String = FilterDateUtils.currentMonthRange().second,
     val poSupplierFilter: String = "Semua",
     val poStatusFilter: String = "Semua", // Semua, Menunggu, Dikirim, Diterima
     val poPaymentMethodFilter: String = "Semua",
@@ -327,13 +409,38 @@ data class MainUiState(
     val selectedPoIds: Set<String> = emptySet(),
     val purchasingMeta: KasirDtoMappers.PurchasingSummaryMeta = KasirDtoMappers.PurchasingSummaryMeta(),
     val isPurchasingLoading: Boolean = false,
+    val isPurchasingRefreshing: Boolean = false,
+    val poPage: Int = 1,
+    val poHasMore: Boolean = false,
+    val poTotalCount: Int = 0,
+    val isPoLoadingMore: Boolean = false,
+    val isPoExhaustingSearch: Boolean = false,
+    val poSearchAutoCapReached: Boolean = false,
 
     val reportFilter: ReportFilterState = ReportFilterState(),
     val documentPdfPayload: DocumentPdfPreviewPayload? = null,
     val previousDestinationBeforePdf: AppDestination = AppDestination.PURCHASING,
     val activeFilterDrawer: FilterDrawerType? = null,
     val activeSheet: ActiveSheet? = null,
-    val snackbar: SnackbarState? = null
+    val snackbar: SnackbarState? = null,
+    val isAiScanningReceipt: Boolean = false,
+    val aiScanStatusBanner: String? = null,
+    val aiScanNeedsConfig: Boolean = false,
+    val goodsReceiptSubmitStep: String? = null,
+    val goodsReceiptSubmitError: String? = null,
+    val activeMasterEditor: MasterEditorSession? = null,
+    val activeGoodsReceiptDraft: GoodsReceiptDraft? = null,
+    val goodsReceiptOriginDestination: AppDestination = AppDestination.PURCHASING,
+    val purchaseDraftSession: ActivePurchaseDraftSession? = null,
+    val purchaseEditorLineNotes: Map<String, String> = emptyMap(),
+    val purchaseEditorOriginDestination: AppDestination = AppDestination.PURCHASING,
+    val purchaseEditorSessionKey: Long = 0L,
+    val isPickingItemsForPurchaseDraft: Boolean = false,
+    val analystMessages: List<AnalystChatMessage> = emptyList(),
+    val isAnalystBusy: Boolean = false,
+    val analystProgressLabel: String? = null,
+    val analystFilter: AnalystContextFilter = AnalystContextFilter(),
+    val aiAssistantOriginDestination: AppDestination = AppDestination.MORE
 ) {
     val activeItemFilterCount: Int
         get() = listOf(
@@ -376,7 +483,7 @@ data class MainUiState(
 
     val activeSalesFilterCount: Int
         get() = listOf(
-            salesPeriodFilter != "Semua",
+            salesPeriodFilter != "Bulan Ini",
             salesCustomerFilter != "Semua",
             salesCashierFilter != "Semua",
             salesMethodFilter != "Semua",
@@ -387,7 +494,7 @@ data class MainUiState(
 
     val activePoFilterCount: Int
         get() = listOf(
-            poPeriodFilter != "Semua",
+            poPeriodFilter != "Bulan Ini",
             poSupplierFilter != "Semua",
             poStatusFilter != "Semua",
             poPaymentMethodFilter != "Semua",
@@ -485,11 +592,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val bilyetGiros: StateFlow<List<BilyetGiroEntity>> = repository.bilyetGiros
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val purchasePriceHistory: StateFlow<List<PurchasePriceHistoryEntity>> = repository.purchasePriceHistory
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     private var snackbarJob: Job? = null
+    private var detailLoadJob: Job? = null
+    private var detailLoadVersion: Long = 0L
     private var syncJob: Job? = null
     private var homeJob: Job? = null
     private var salesJob: Job? = null
     private var purchasingJob: Job? = null
+    private var salesLoadMoreJob: Job? = null
+    private var poLoadMoreJob: Job? = null
+    private var salesSearchExhaustJob: Job? = null
+    private var poSearchExhaustJob: Job? = null
+    private var analystJob: Job? = null
+    private val analystOrchestrator = DataAnalystOrchestrator()
+    private var cachedAnalystManifest: DataAnalystSkillManifest? = null
+
+    private var lastSalesSyncAtMs: Long = 0L
+    private var lastPurchasingSyncAtMs: Long = 0L
+    private var salesDirty: Boolean = false
+    private var purchasingDirty: Boolean = false
+
+    private companion object {
+        const val TAB_REFRESH_TTL_MS = 45_000L
+        const val MAX_AUTO_SEARCH_PAGES = 10
+        const val SEARCH_DEBOUNCE_MS = 350L
+    }
 
     init {
         viewModelScope.launch {
@@ -530,8 +660,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleSessionExpired() {
         viewModelScope.launch {
             if (!_uiState.value.isAuthenticated) return@launch
+            syncJob?.cancel()
             homeJob?.cancel()
+            salesJob?.cancel()
             purchasingJob?.cancel()
+            salesLoadMoreJob?.cancel()
+            poLoadMoreJob?.cancel()
+            salesSearchExhaustJob?.cancel()
+            poSearchExhaustJob?.cancel()
+            lastSalesSyncAtMs = 0L
+            lastPurchasingSyncAtMs = 0L
+            salesDirty = false
+            purchasingDirty = false
             apiClient.updateToken(null)
             operational.resetOnLogout()
             prefsStore.clearAuthSession()
@@ -541,7 +681,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isLoggingIn = false,
                     isSyncing = false,
                     isHomeLoading = false,
+                    isSalesLoading = false,
+                    isSalesRefreshing = false,
+                    isSalesLoadingMore = false,
+                    isSalesExhaustingSearch = false,
+                    salesSearchAutoCapReached = false,
+                    salesPage = 1,
+                    salesHasMore = false,
+                    salesTotalCount = 0,
+                    salesMeta = KasirDtoMappers.SalesSummaryMeta(),
                     isPurchasingLoading = false,
+                    isPurchasingRefreshing = false,
+                    isPoLoadingMore = false,
+                    isPoExhaustingSearch = false,
+                    poSearchAutoCapReached = false,
+                    poPage = 1,
+                    poHasMore = false,
+                    poTotalCount = 0,
                     isServerOnline = false,
                     homeDashboard = HomeDashboardSnapshot.empty(it.homePeriod, it.homeCustomFromIso, it.homeCustomToIso),
                     homeReminders = emptyList(),
@@ -615,8 +771,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun logout() {
         syncJob?.cancel()
         homeJob?.cancel()
+        salesJob?.cancel()
         purchasingJob?.cancel()
+        salesLoadMoreJob?.cancel()
+        poLoadMoreJob?.cancel()
+        salesSearchExhaustJob?.cancel()
+        poSearchExhaustJob?.cancel()
+        lastSalesSyncAtMs = 0L
+        lastPurchasingSyncAtMs = 0L
+        salesDirty = false
+        purchasingDirty = false
         apiClient.updateToken(null)
+        com.example.data.api.SyncCacheState.clear()
+        com.example.data.api.IdempotencyKeys.clearAll()
         operational.resetOnLogout()
         viewModelScope.launch { prefsStore.clearAuthSession() }
         _uiState.update {
@@ -625,7 +792,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isLoggingIn = false,
                 isSyncing = false,
                 isHomeLoading = false,
+                isSalesLoading = false,
+                isSalesRefreshing = false,
+                isSalesLoadingMore = false,
+                isSalesExhaustingSearch = false,
+                salesSearchAutoCapReached = false,
+                salesPage = 1,
+                salesHasMore = false,
+                salesTotalCount = 0,
+                salesMeta = KasirDtoMappers.SalesSummaryMeta(),
                 isPurchasingLoading = false,
+                isPurchasingRefreshing = false,
+                isPoLoadingMore = false,
+                isPoExhaustingSearch = false,
+                poSearchAutoCapReached = false,
+                poPage = 1,
+                poHasMore = false,
+                poTotalCount = 0,
                 isServerOnline = false,
                 authUsrId = "",
                 homeDashboard = HomeDashboardSnapshot.empty(it.homePeriod, it.homeCustomFromIso, it.homeCustomToIso),
@@ -754,6 +937,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 destination = destination,
+                aiAssistantOriginDestination = if (destination == AppDestination.AI_ASSISTANT && it.destination != AppDestination.AI_ASSISTANT) {
+                    it.destination
+                } else {
+                    it.aiAssistantOriginDestination
+                },
                 activeFilterDrawer = null,
                 selectedItemIds = if (destination == AppDestination.MASTER) it.selectedItemIds else emptySet(),
                 selectedCustomerIds = if (destination == AppDestination.MASTER) it.selectedCustomerIds else emptySet(),
@@ -762,6 +950,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedSalesIds = if (destination == AppDestination.SALES) it.selectedSalesIds else emptySet(),
                 selectedPoIds = if (destination == AppDestination.PURCHASING) it.selectedPoIds else emptySet()
             )
+        }
+        val state = _uiState.value
+        if (!state.isAuthenticated || state.isSyncing) return
+        val now = System.currentTimeMillis()
+        when (destination) {
+            AppDestination.SALES -> {
+                val isStale = salesDirty || lastSalesSyncAtMs == 0L || (now - lastSalesSyncAtMs) >= TAB_REFRESH_TTL_MS
+                if (isStale && !state.isSalesLoading) {
+                    val hasCache = sales.value.isNotEmpty()
+                    refreshSalesData(
+                        periodFilter = state.salesPeriodFilter,
+                        customFromIso = state.salesCustomFromIso,
+                        customToIso = state.salesCustomToIso,
+                        showLoading = !hasCache,
+                        isBackgroundRefresh = hasCache
+                    )
+                }
+            }
+            AppDestination.PURCHASING -> {
+                val isStale = purchasingDirty || lastPurchasingSyncAtMs == 0L || (now - lastPurchasingSyncAtMs) >= TAB_REFRESH_TTL_MS
+                if (isStale && !state.isPurchasingLoading) {
+                    val hasCache = purchaseOrders.value.isNotEmpty()
+                    refreshPurchasingData(
+                        periodFilter = state.poPeriodFilter,
+                        customFromIso = state.poCustomFromIso,
+                        customToIso = state.poCustomToIso,
+                        showLoading = !hasCache,
+                        isBackgroundRefresh = hasCache
+                    )
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -782,15 +1002,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showConnectionBanner = false) }
     }
 
-    fun triggerSync(silent: Boolean = false) {
+    fun triggerSync(silent: Boolean = false, forceRefresh: Boolean = false) {
         syncJob?.cancel()
         refreshHomeDashboard(showLoading = !silent)
         refreshRbacPermissions()
         syncJob = viewModelScope.launch {
             _uiState.update { it.copy(isSyncing = true, showConnectionBanner = true) }
-            when (val res = repository.syncAllFromServer(poPeriodFilter = _uiState.value.poPeriodFilter)) {
+            val stateSnapshot = _uiState.value
+            when (
+                val res = repository.syncAllFromServer(
+                    salesPeriodFilter = stateSnapshot.salesPeriodFilter,
+                    salesCustomFromIso = stateSnapshot.salesCustomFromIso,
+                    salesCustomToIso = stateSnapshot.salesCustomToIso,
+                    poPeriodFilter = stateSnapshot.poPeriodFilter,
+                    poCustomFromIso = stateSnapshot.poCustomFromIso,
+                    poCustomToIso = stateSnapshot.poCustomToIso,
+                    forceRefresh = forceRefresh
+                )
+            ) {
                 is ApiResult.Success -> {
                     val summary = res.data
+                    val now = System.currentTimeMillis()
+                    lastSalesSyncAtMs = now
+                    lastPurchasingSyncAtMs = now
+                    salesDirty = false
+                    purchasingDirty = false
                     val timeLabel = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
                     val label = "Sinkron $timeLabel"
                     prefsStore.setLastSyncLabel(label)
@@ -804,7 +1040,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             salesPage = 1,
                             salesTotalCount = summary.salesTotalCount,
                             salesHasMore = summary.salesHasMore,
+                            salesMeta = summary.salesMeta ?: it.salesMeta,
+                            receivableMetaById = if (summary.receivableMeta.isNotEmpty()) summary.receivableMeta else it.receivableMetaById,
                             isSalesLoadingMore = false,
+                            isSalesRefreshing = false,
+                            salesSearchAutoCapReached = false,
+                            poPage = 1,
+                            poTotalCount = summary.poTotalCount,
+                            poHasMore = summary.poHasMore,
+                            isPoLoadingMore = false,
+                            isPurchasingRefreshing = false,
+                            poSearchAutoCapReached = false,
                             purchasingMeta = summary.purchasingMeta ?: it.purchasingMeta
                         )
                     }
@@ -852,26 +1098,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // Sheets & Filter Drawer
     fun openSheet(sheet: ActiveSheet) {
+        detailLoadVersion += 1L
+        val currentVersion = detailLoadVersion
+        detailLoadJob?.cancel()
+        detailLoadJob = null
         _uiState.update { it.copy(activeSheet = sheet, activeFilterDrawer = null) }
         when (sheet) {
             is ActiveSheet.SaleDetail -> {
-                viewModelScope.launch {
-                    val refreshed = repository.refreshSaleDetail(sheet.sale)
-                    if (refreshed != null) {
-                        _uiState.update { state ->
-                            if (state.activeSheet is ActiveSheet.SaleDetail && state.activeSheet.sale.id == refreshed.id) {
-                                state.copy(activeSheet = ActiveSheet.SaleDetail(refreshed))
-                            } else state
+                detailLoadJob = viewModelScope.launch {
+                    val outcome = repository.refreshSaleDetailFull(sheet.sale)
+                    if (currentVersion != detailLoadVersion || outcome == null) return@launch
+                    _uiState.update { state ->
+                        if (currentVersion != detailLoadVersion) return@update state
+                        val nextSummaries = if (outcome.creditSummary != null) {
+                            state.saleCreditSummaries + (sheet.sale.id to outcome.creditSummary)
+                        } else state.saleCreditSummaries
+                        val nextSchedules = if (outcome.scheduleRows.isNotEmpty()) {
+                            state.saleInstallmentSchedules + (sheet.sale.id to outcome.scheduleRows)
+                        } else state.saleInstallmentSchedules
+                        val nextSheet = if (
+                            outcome.updatedSale != null &&
+                            state.activeSheet is ActiveSheet.SaleDetail &&
+                            state.activeSheet.sale.id == outcome.updatedSale.id
+                        ) {
+                            ActiveSheet.SaleDetail(outcome.updatedSale)
+                        } else {
+                            state.activeSheet
                         }
+                        state.copy(
+                            activeSheet = nextSheet,
+                            saleCreditSummaries = nextSummaries,
+                            saleInstallmentSchedules = nextSchedules
+                        )
                     }
                 }
             }
             is ActiveSheet.PoDetail -> {
-                viewModelScope.launch {
+                detailLoadJob = viewModelScope.launch {
                     val refreshed = repository.refreshPurchaseDetail(sheet.po)
+                    if (currentVersion != detailLoadVersion) return@launch
                     if (refreshed != null) {
                         _uiState.update { state ->
-                            if (state.activeSheet is ActiveSheet.PoDetail && state.activeSheet.po.poNumber == refreshed.poNumber) {
+                            if (currentVersion == detailLoadVersion &&
+                                state.activeSheet is ActiveSheet.PoDetail &&
+                                state.activeSheet.po.poNumber == refreshed.poNumber
+                            ) {
                                 state.copy(activeSheet = ActiveSheet.PoDetail(refreshed))
                             } else state
                         }
@@ -881,7 +1152,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> Unit
         }
     }
-    fun closeSheet() = _uiState.update { it.copy(activeSheet = null) }
+    fun closeSheet() {
+        detailLoadVersion += 1L
+        detailLoadJob?.cancel()
+        detailLoadJob = null
+        _uiState.update { it.copy(activeSheet = null) }
+    }
     fun openFilterDrawer(type: FilterDrawerType) = _uiState.update { it.copy(activeFilterDrawer = type, activeSheet = null) }
     fun closeFilterDrawer() = _uiState.update { it.copy(activeFilterDrawer = null) }
 
@@ -949,6 +1225,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = repository.pushLoyaltySettings(settings)
             notifyMutation(res, "Aturan loyalitas, poin & voucher disimpan.")
         }
+    }
+
+    fun saveAiProviderConfig(baseUrl: String, apiKey: String, model: String) {
+        viewModelScope.launch {
+            prefsStore.saveAiProviderConfig(baseUrl, apiKey, model)
+            _uiState.update { it.copy(aiScanNeedsConfig = false, aiScanStatusBanner = null) }
+            showToast("Konfigurasi AI SumoPod disimpan.")
+        }
+    }
+
+    suspend fun checkSumopodBalance(
+        overrideBaseUrl: String? = null,
+        overrideApiKey: String? = null,
+        overrideModel: String? = null
+    ): Result<SumopodBalanceInfo> {
+        val prefs = preferences.value
+        val candidateOverride = overrideApiKey?.trim()?.ifBlank { prefs.aiApiKey } ?: prefs.aiApiKey
+        val config = AiProviderConfig(
+            baseUrl = overrideBaseUrl?.trim()?.ifBlank { prefs.aiBaseUrl } ?: prefs.aiBaseUrl,
+            apiKey = resolveEffectiveSumopodApiKey(candidateOverride, BuildConfig.SUMOPOD_API_KEY),
+            model = overrideModel?.trim()?.ifBlank { prefs.aiModel } ?: prefs.aiModel
+        )
+        return repository.checkSumopodBalance(config)
     }
 
     // Auto-Code Generator khas BackOffice
@@ -1101,66 +1400,148 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun clearSalesSelection() = _uiState.update { it.copy(selectedSalesIds = emptySet()) }
 
-    fun updateSalesSearch(q: String) = _uiState.update { it.copy(salesSearch = q) }
-    fun updateSalesPeriodFilter(p: String) {
-        _uiState.update { it.copy(salesPeriodFilter = p) }
-        refreshSalesData(periodFilter = p, showLoading = true)
+    fun updateSalesSearch(q: String) {
+        _uiState.update { it.copy(salesSearch = q, salesSearchAutoCapReached = false) }
+        scheduleSalesSearchExhaustion()
     }
-    fun updateSalesCustomerFilter(c: String) = _uiState.update { it.copy(salesCustomerFilter = c) }
-    fun updateSalesCashierFilter(c: String) = _uiState.update { it.copy(salesCashierFilter = c) }
-    fun updateSalesMethodFilter(m: String) = _uiState.update { it.copy(salesMethodFilter = m) }
-    fun updateSalesStatusFilter(s: String) = _uiState.update { it.copy(salesStatusFilter = s) }
-    fun updateSalesReceivableFilter(r: String) = _uiState.update { it.copy(salesReceivableFilter = r) }
-    fun updateSalesSort(sort: TxSortOption) = _uiState.update { it.copy(salesSortOption = sort) }
-    fun resetSalesFilters() {
-        val periodChanged = _uiState.value.salesPeriodFilter != "Semua"
+
+    fun updateSalesPeriodFilter(p: String) {
+        val state = _uiState.value
+        val (normFrom, normTo) = FilterDateUtils.normalizeCustomRange(state.salesCustomFromIso, state.salesCustomToIso)
         _uiState.update {
             it.copy(
-                salesSearch = "", salesPeriodFilter = "Semua", salesCustomerFilter = "Semua",
+                salesPeriodFilter = p,
+                salesCustomFromIso = normFrom,
+                salesCustomToIso = normTo,
+                salesSearchAutoCapReached = false
+            )
+        }
+        refreshSalesData(
+            periodFilter = p,
+            customFromIso = normFrom,
+            customToIso = normTo,
+            showLoading = true
+        )
+    }
+
+    fun applySalesCustomPeriod(fromIso: String, toIso: String) {
+        val (normFrom, normTo) = FilterDateUtils.normalizeCustomRange(fromIso, toIso)
+        _uiState.update {
+            it.copy(
+                salesPeriodFilter = "Kustom",
+                salesCustomFromIso = normFrom,
+                salesCustomToIso = normTo,
+                salesSearchAutoCapReached = false
+            )
+        }
+        refreshSalesData(
+            periodFilter = "Kustom",
+            customFromIso = normFrom,
+            customToIso = normTo,
+            showLoading = true
+        )
+    }
+
+    fun updateSalesCustomerFilter(c: String) {
+        _uiState.update { it.copy(salesCustomerFilter = c, salesSearchAutoCapReached = false) }
+        scheduleSalesSearchExhaustion()
+    }
+
+    fun updateSalesCashierFilter(c: String) {
+        _uiState.update { it.copy(salesCashierFilter = c, salesSearchAutoCapReached = false) }
+        scheduleSalesSearchExhaustion()
+    }
+
+    fun updateSalesMethodFilter(m: String) {
+        _uiState.update { it.copy(salesMethodFilter = m, salesSearchAutoCapReached = false) }
+        scheduleSalesSearchExhaustion()
+    }
+
+    fun updateSalesStatusFilter(s: String) {
+        _uiState.update { it.copy(salesStatusFilter = s, salesSearchAutoCapReached = false) }
+        scheduleSalesSearchExhaustion()
+    }
+
+    fun updateSalesReceivableFilter(r: String) = _uiState.update { it.copy(salesReceivableFilter = r) }
+    fun updateSalesSort(sort: TxSortOption) = _uiState.update { it.copy(salesSortOption = sort) }
+
+    fun resetSalesFilters() {
+        salesSearchExhaustJob?.cancel()
+        val periodChanged = _uiState.value.salesPeriodFilter != "Bulan Ini"
+        _uiState.update {
+            it.copy(
+                salesSearch = "", salesPeriodFilter = "Bulan Ini", salesCustomerFilter = "Semua",
                 salesCashierFilter = "Semua", salesMethodFilter = "Semua", salesStatusFilter = "Semua",
-                salesReceivableFilter = "Semua", salesSortOption = TxSortOption.NEWEST
+                salesReceivableFilter = "Semua", salesSortOption = TxSortOption.NEWEST,
+                isSalesExhaustingSearch = false, salesSearchAutoCapReached = false
             )
         }
         if (periodChanged) {
-            refreshSalesData(periodFilter = "Semua", showLoading = true)
+            refreshSalesData(periodFilter = "Bulan Ini", showLoading = true)
         }
     }
 
     fun refreshSalesData(
         periodFilter: String = _uiState.value.salesPeriodFilter,
-        showLoading: Boolean = true
+        customFromIso: String = _uiState.value.salesCustomFromIso,
+        customToIso: String = _uiState.value.salesCustomToIso,
+        showLoading: Boolean = true,
+        isBackgroundRefresh: Boolean = false
     ) {
         if (!_uiState.value.isAuthenticated) return
         salesJob?.cancel()
+        salesLoadMoreJob?.cancel()
+        salesSearchExhaustJob?.cancel()
         salesJob = viewModelScope.launch {
-            if (showLoading) {
-                _uiState.update {
-                    it.copy(
-                        isSalesLoading = true,
-                        isSalesLoadingMore = false,
-                        salesPage = 1
-                    )
-                }
+            _uiState.update {
+                it.copy(
+                    isSalesLoading = showLoading,
+                    isSalesRefreshing = isBackgroundRefresh,
+                    isSalesLoadingMore = false,
+                    isSalesExhaustingSearch = false,
+                    salesSearchAutoCapReached = false,
+                    salesPage = 1
+                )
             }
-            when (val res = repository.fetchSalesForPeriod(periodFilter, page = 1, limit = 100)) {
+            when (
+                val res = repository.fetchSalesForPeriod(
+                    periodFilter = periodFilter,
+                    page = 1,
+                    limit = 100,
+                    customFromIso = customFromIso,
+                    customToIso = customToIso
+                )
+            ) {
                 is ApiResult.Success -> {
+                    lastSalesSyncAtMs = System.currentTimeMillis()
+                    salesDirty = false
                     _uiState.update {
                         it.copy(
                             isSalesLoading = false,
+                            isSalesRefreshing = false,
                             isSalesLoadingMore = false,
                             isServerOnline = true,
                             salesPage = res.data.page,
                             salesTotalCount = res.data.totalCount,
-                            salesHasMore = res.data.hasMore
+                            salesHasMore = res.data.hasMore,
+                            salesMeta = res.data.meta ?: it.salesMeta,
+                            receivableMetaById = if (res.data.page == 1 && res.data.receivableMeta.isNotEmpty()) {
+                                res.data.receivableMeta
+                            } else {
+                                it.receivableMetaById
+                            }
                         )
+                    }
+                    if (shouldAutoScanSales(_uiState.value)) {
+                        scheduleSalesSearchExhaustion(skipDebounce = true)
                     }
                 }
                 is ApiResult.Unauthorized -> {
-                    _uiState.update { it.copy(isSalesLoading = false, isSalesLoadingMore = false) }
+                    _uiState.update { it.copy(isSalesLoading = false, isSalesRefreshing = false, isSalesLoadingMore = false) }
                     handleSessionExpired()
                 }
                 is ApiResult.HttpError, is ApiResult.NetworkError -> {
-                    _uiState.update { it.copy(isSalesLoading = false, isSalesLoadingMore = false) }
+                    _uiState.update { it.copy(isSalesLoading = false, isSalesRefreshing = false, isSalesLoadingMore = false) }
                 }
             }
         }
@@ -1168,11 +1549,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadMoreSales() {
         val state = _uiState.value
-        if (!state.isAuthenticated || state.isSalesLoading || state.isSalesLoadingMore || !state.salesHasMore) return
+        if (!state.isAuthenticated || state.isSalesLoading || state.isSalesLoadingMore || state.isSalesExhaustingSearch || !state.salesHasMore) return
         val nextPage = state.salesPage + 1
-        viewModelScope.launch {
+        salesLoadMoreJob?.cancel()
+        salesLoadMoreJob = viewModelScope.launch {
             _uiState.update { it.copy(isSalesLoadingMore = true) }
-            when (val res = repository.fetchSalesForPeriod(state.salesPeriodFilter, page = nextPage, limit = 100)) {
+            when (
+                val res = repository.fetchSalesForPeriod(
+                    periodFilter = state.salesPeriodFilter,
+                    page = nextPage,
+                    limit = 100,
+                    customFromIso = state.salesCustomFromIso,
+                    customToIso = state.salesCustomToIso
+                )
+            ) {
                 is ApiResult.Success -> {
                     _uiState.update {
                         it.copy(
@@ -1195,9 +1585,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun quickFilterSalesMethod(method: String) = _uiState.update {
-        val next = if (it.salesTab == SalesTab.HISTORY && it.salesMethodFilter == method) "Semua" else method
-        it.copy(salesTab = SalesTab.HISTORY, salesMethodFilter = next, selectedSalesIds = emptySet())
+    fun continueSalesSearchScan() {
+        scheduleSalesSearchExhaustion(maxPages = MAX_AUTO_SEARCH_PAGES, skipDebounce = true)
+    }
+
+    private fun shouldAutoScanSales(state: MainUiState): Boolean {
+        if (!state.isAuthenticated || !state.salesHasMore || state.salesTab != SalesTab.HISTORY) return false
+        return state.salesSearch.trim().length >= 2 ||
+            state.salesCustomerFilter != "Semua" ||
+            state.salesCashierFilter != "Semua" ||
+            state.salesMethodFilter != "Semua" ||
+            state.salesStatusFilter != "Semua"
+    }
+
+    private fun scheduleSalesSearchExhaustion(
+        maxPages: Int = MAX_AUTO_SEARCH_PAGES,
+        skipDebounce: Boolean = false
+    ) {
+        salesSearchExhaustJob?.cancel()
+        val initial = _uiState.value
+        if (!shouldAutoScanSales(initial)) {
+            _uiState.update { it.copy(isSalesExhaustingSearch = false, salesSearchAutoCapReached = false) }
+            return
+        }
+        salesSearchExhaustJob = viewModelScope.launch {
+            if (!skipDebounce) delay(SEARCH_DEBOUNCE_MS)
+            while (isActive && (_uiState.value.isSalesLoading || _uiState.value.isSyncing)) {
+                delay(120)
+            }
+            var fetched = 0
+            while (isActive && fetched < maxPages && shouldAutoScanSales(_uiState.value)) {
+                val snap = _uiState.value
+                val nextPage = snap.salesPage + 1
+                _uiState.update { it.copy(isSalesExhaustingSearch = true, salesSearchAutoCapReached = false) }
+                when (
+                    val res = repository.fetchSalesForPeriod(
+                        periodFilter = snap.salesPeriodFilter,
+                        page = nextPage,
+                        limit = 100,
+                        customFromIso = snap.salesCustomFromIso,
+                        customToIso = snap.salesCustomToIso
+                    )
+                ) {
+                    is ApiResult.Success -> {
+                        fetched++
+                        val stillHasMore = res.data.hasMore && res.data.loadedCount > 0
+                        _uiState.update {
+                            it.copy(
+                                isServerOnline = true,
+                                salesPage = res.data.page,
+                                salesTotalCount = maxOf(it.salesTotalCount, res.data.totalCount),
+                                salesHasMore = stillHasMore
+                            )
+                        }
+                        if (!stillHasMore) break
+                    }
+                    is ApiResult.Unauthorized -> {
+                        _uiState.update { it.copy(isSalesExhaustingSearch = false) }
+                        handleSessionExpired()
+                        return@launch
+                    }
+                    is ApiResult.HttpError, is ApiResult.NetworkError -> {
+                        break
+                    }
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isSalesExhaustingSearch = false,
+                    salesSearchAutoCapReached = fetched >= maxPages && it.salesHasMore && shouldAutoScanSales(it)
+                )
+            }
+        }
+    }
+
+    fun quickFilterSalesMethod(method: String) {
+        _uiState.update {
+            val next = if (it.salesTab == SalesTab.HISTORY && it.salesMethodFilter == method) "Semua" else method
+            it.copy(salesTab = SalesTab.HISTORY, salesMethodFilter = next, selectedSalesIds = emptySet(), salesSearchAutoCapReached = false)
+        }
+        scheduleSalesSearchExhaustion()
     }
 
     // Sub-Tab, Multi-Select & Filters — Pembelian
@@ -1211,62 +1678,260 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun clearPoSelection() = _uiState.update { it.copy(selectedPoIds = emptySet()) }
 
-    fun updatePoSearch(q: String) = _uiState.update { it.copy(poSearch = q) }
-    fun updatePoPeriodFilter(p: String) {
-        _uiState.update { it.copy(poPeriodFilter = p) }
-        refreshPurchasingData(periodFilter = p, showLoading = true)
+    fun updatePoSearch(q: String) {
+        _uiState.update { it.copy(poSearch = q, poSearchAutoCapReached = false) }
+        schedulePoSearchExhaustion()
     }
-    fun updatePoSupplierFilter(sup: String) = _uiState.update { it.copy(poSupplierFilter = sup) }
-    fun updatePoStatusFilter(s: String) = _uiState.update { it.copy(poStatusFilter = s) }
-    fun updatePoPaymentMethodFilter(m: String) = _uiState.update { it.copy(poPaymentMethodFilter = m) }
-    fun updatePoPayableStatusFilter(s: String) = _uiState.update { it.copy(poPayableStatusFilter = s) }
-    fun updatePoSort(sort: TxSortOption) = _uiState.update { it.copy(poSortOption = sort) }
-    fun resetPoFilters() {
-        val periodChanged = _uiState.value.poPeriodFilter != "Semua"
+
+    fun updatePoPeriodFilter(p: String) {
+        val state = _uiState.value
+        val (normFrom, normTo) = FilterDateUtils.normalizeCustomRange(state.poCustomFromIso, state.poCustomToIso)
         _uiState.update {
             it.copy(
-                poSearch = "", poPeriodFilter = "Semua", poSupplierFilter = "Semua",
+                poPeriodFilter = p,
+                poCustomFromIso = normFrom,
+                poCustomToIso = normTo,
+                poSearchAutoCapReached = false
+            )
+        }
+        refreshPurchasingData(
+            periodFilter = p,
+            customFromIso = normFrom,
+            customToIso = normTo,
+            showLoading = true
+        )
+    }
+
+    fun applyPoCustomPeriod(fromIso: String, toIso: String) {
+        val (normFrom, normTo) = FilterDateUtils.normalizeCustomRange(fromIso, toIso)
+        _uiState.update {
+            it.copy(
+                poPeriodFilter = "Kustom",
+                poCustomFromIso = normFrom,
+                poCustomToIso = normTo,
+                poSearchAutoCapReached = false
+            )
+        }
+        refreshPurchasingData(
+            periodFilter = "Kustom",
+            customFromIso = normFrom,
+            customToIso = normTo,
+            showLoading = true
+        )
+    }
+
+    fun updatePoSupplierFilter(sup: String) {
+        _uiState.update { it.copy(poSupplierFilter = sup, poSearchAutoCapReached = false) }
+        schedulePoSearchExhaustion()
+    }
+
+    fun updatePoStatusFilter(s: String) {
+        _uiState.update { it.copy(poStatusFilter = s, poSearchAutoCapReached = false) }
+        schedulePoSearchExhaustion()
+    }
+
+    fun updatePoPaymentMethodFilter(m: String) {
+        _uiState.update { it.copy(poPaymentMethodFilter = m, poSearchAutoCapReached = false) }
+        schedulePoSearchExhaustion()
+    }
+
+    fun updatePoPayableStatusFilter(s: String) = _uiState.update { it.copy(poPayableStatusFilter = s) }
+    fun updatePoSort(sort: TxSortOption) = _uiState.update { it.copy(poSortOption = sort) }
+
+    fun resetPoFilters() {
+        poSearchExhaustJob?.cancel()
+        val periodChanged = _uiState.value.poPeriodFilter != "Bulan Ini"
+        _uiState.update {
+            it.copy(
+                poSearch = "", poPeriodFilter = "Bulan Ini", poSupplierFilter = "Semua",
                 poStatusFilter = "Semua", poPaymentMethodFilter = "Semua",
-                poPayableStatusFilter = "Semua", poSortOption = TxSortOption.NEWEST
+                poPayableStatusFilter = "Semua", poSortOption = TxSortOption.NEWEST,
+                isPoExhaustingSearch = false, poSearchAutoCapReached = false
             )
         }
         if (periodChanged) {
-            refreshPurchasingData(periodFilter = "Semua", showLoading = true)
+            refreshPurchasingData(periodFilter = "Bulan Ini", showLoading = true)
         }
     }
 
     fun refreshPurchasingData(
         periodFilter: String = _uiState.value.poPeriodFilter,
-        showLoading: Boolean = true
+        customFromIso: String = _uiState.value.poCustomFromIso,
+        customToIso: String = _uiState.value.poCustomToIso,
+        showLoading: Boolean = true,
+        isBackgroundRefresh: Boolean = false
     ) {
         if (!_uiState.value.isAuthenticated) return
         purchasingJob?.cancel()
+        poLoadMoreJob?.cancel()
+        poSearchExhaustJob?.cancel()
         purchasingJob = viewModelScope.launch {
-            if (showLoading) _uiState.update { it.copy(isPurchasingLoading = true) }
-            when (val res = repository.fetchPurchasingForPeriod(periodFilter)) {
+            _uiState.update {
+                it.copy(
+                    isPurchasingLoading = showLoading,
+                    isPurchasingRefreshing = isBackgroundRefresh,
+                    isPoLoadingMore = false,
+                    isPoExhaustingSearch = false,
+                    poSearchAutoCapReached = false,
+                    poPage = 1
+                )
+            }
+            when (
+                val res = repository.fetchPurchasingForPeriod(
+                    periodFilter = periodFilter,
+                    page = 1,
+                    limit = 100,
+                    customFromIso = customFromIso,
+                    customToIso = customToIso
+                )
+            ) {
                 is ApiResult.Success -> {
+                    lastPurchasingSyncAtMs = System.currentTimeMillis()
+                    purchasingDirty = false
                     _uiState.update {
                         it.copy(
                             isPurchasingLoading = false,
+                            isPurchasingRefreshing = false,
+                            isPoLoadingMore = false,
                             isServerOnline = true,
-                            purchasingMeta = res.data
+                            poPage = res.data.page,
+                            poTotalCount = res.data.totalCount,
+                            poHasMore = res.data.hasMore,
+                            purchasingMeta = res.data.meta
                         )
+                    }
+                    if (shouldAutoScanPo(_uiState.value)) {
+                        schedulePoSearchExhaustion(skipDebounce = true)
                     }
                 }
                 is ApiResult.Unauthorized -> {
-                    _uiState.update { it.copy(isPurchasingLoading = false) }
+                    _uiState.update { it.copy(isPurchasingLoading = false, isPurchasingRefreshing = false, isPoLoadingMore = false) }
                     handleSessionExpired()
                 }
                 is ApiResult.HttpError, is ApiResult.NetworkError -> {
-                    _uiState.update { it.copy(isPurchasingLoading = false) }
+                    _uiState.update { it.copy(isPurchasingLoading = false, isPurchasingRefreshing = false, isPoLoadingMore = false) }
                 }
             }
         }
     }
 
-    fun quickFilterPoStatus(status: String) = _uiState.update {
-        val next = if (it.purchasingTab == PurchasingTab.RECEIPTS_PO && it.poStatusFilter == status) "Semua" else status
-        it.copy(purchasingTab = PurchasingTab.RECEIPTS_PO, poStatusFilter = next, selectedPoIds = emptySet())
+    fun loadMorePurchases() {
+        val state = _uiState.value
+        if (!state.isAuthenticated || state.isPurchasingLoading || state.isPoLoadingMore || state.isPoExhaustingSearch || !state.poHasMore) return
+        val nextPage = state.poPage + 1
+        poLoadMoreJob?.cancel()
+        poLoadMoreJob = viewModelScope.launch {
+            _uiState.update { it.copy(isPoLoadingMore = true) }
+            when (
+                val res = repository.fetchPurchasingForPeriod(
+                    periodFilter = state.poPeriodFilter,
+                    page = nextPage,
+                    limit = 100,
+                    customFromIso = state.poCustomFromIso,
+                    customToIso = state.poCustomToIso
+                )
+            ) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isPoLoadingMore = false,
+                            isServerOnline = true,
+                            poPage = res.data.page,
+                            poTotalCount = maxOf(it.poTotalCount, res.data.totalCount),
+                            poHasMore = res.data.hasMore && res.data.loadedCount > 0
+                        )
+                    }
+                }
+                is ApiResult.Unauthorized -> {
+                    _uiState.update { it.copy(isPoLoadingMore = false) }
+                    handleSessionExpired()
+                }
+                is ApiResult.HttpError, is ApiResult.NetworkError -> {
+                    _uiState.update { it.copy(isPoLoadingMore = false) }
+                }
+            }
+        }
+    }
+
+    fun continuePoSearchScan() {
+        schedulePoSearchExhaustion(maxPages = MAX_AUTO_SEARCH_PAGES, skipDebounce = true)
+    }
+
+    private fun shouldAutoScanPo(state: MainUiState): Boolean {
+        if (!state.isAuthenticated || !state.poHasMore || state.purchasingTab != PurchasingTab.RECEIPTS_PO) return false
+        return state.poSearch.trim().length >= 2 ||
+            state.poSupplierFilter != "Semua" ||
+            state.poStatusFilter != "Semua" ||
+            state.poPaymentMethodFilter != "Semua"
+    }
+
+    private fun schedulePoSearchExhaustion(
+        maxPages: Int = MAX_AUTO_SEARCH_PAGES,
+        skipDebounce: Boolean = false
+    ) {
+        poSearchExhaustJob?.cancel()
+        val initial = _uiState.value
+        if (!shouldAutoScanPo(initial)) {
+            _uiState.update { it.copy(isPoExhaustingSearch = false, poSearchAutoCapReached = false) }
+            return
+        }
+        poSearchExhaustJob = viewModelScope.launch {
+            if (!skipDebounce) delay(SEARCH_DEBOUNCE_MS)
+            while (isActive && (_uiState.value.isPurchasingLoading || _uiState.value.isSyncing)) {
+                delay(120)
+            }
+            var fetched = 0
+            while (isActive && fetched < maxPages && shouldAutoScanPo(_uiState.value)) {
+                val snap = _uiState.value
+                val nextPage = snap.poPage + 1
+                _uiState.update { it.copy(isPoExhaustingSearch = true, poSearchAutoCapReached = false) }
+                when (
+                    val res = repository.fetchPurchasingForPeriod(
+                        periodFilter = snap.poPeriodFilter,
+                        page = nextPage,
+                        limit = 100,
+                        customFromIso = snap.poCustomFromIso,
+                        customToIso = snap.poCustomToIso
+                    )
+                ) {
+                    is ApiResult.Success -> {
+                        fetched++
+                        val stillHasMore = res.data.hasMore && res.data.loadedCount > 0
+                        _uiState.update {
+                            it.copy(
+                                isServerOnline = true,
+                                poPage = res.data.page,
+                                poTotalCount = maxOf(it.poTotalCount, res.data.totalCount),
+                                poHasMore = stillHasMore
+                            )
+                        }
+                        if (!stillHasMore) break
+                    }
+                    is ApiResult.Unauthorized -> {
+                        _uiState.update { it.copy(isPoExhaustingSearch = false) }
+                        handleSessionExpired()
+                        return@launch
+                    }
+                    is ApiResult.HttpError, is ApiResult.NetworkError -> {
+                        break
+                    }
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isPoExhaustingSearch = false,
+                    poSearchAutoCapReached = fetched >= maxPages && it.poHasMore && shouldAutoScanPo(it)
+                )
+            }
+        }
+    }
+
+    fun quickFilterPoStatus(status: String) {
+        _uiState.update {
+            val next = if (it.purchasingTab == PurchasingTab.RECEIPTS_PO && it.poStatusFilter == status) "Semua" else status
+            it.copy(purchasingTab = PurchasingTab.RECEIPTS_PO, poStatusFilter = next, selectedPoIds = emptySet(), poSearchAutoCapReached = false)
+        }
+        schedulePoSearchExhaustion()
     }
 
     fun updateReportFilter(filter: ReportFilterState) {
@@ -1298,11 +1963,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 notifyMutation(res, "")
                 return@launch
             }
+            prefsStore.saveMasterDraftJson("")
             if (saveAndNew) {
-                openSheet(ActiveSheet.ItemEditor(null))
+                val origin = _uiState.value.activeMasterEditor?.originDestination ?: AppDestination.MASTER
+                _uiState.update {
+                    it.copy(
+                        activeSheet = null,
+                        destination = AppDestination.MASTER_EDITOR,
+                        masterTab = MasterTab.ITEMS,
+                        activeMasterEditor = MasterEditorSession(
+                            kind = MasterDraftKind.ITEM,
+                            item = null,
+                            originDestination = origin
+                        )
+                    )
+                }
                 notifyMutation(res, "Barang disimpan. Silakan input barang berikutnya.")
             } else {
-                closeSheet()
+                val origin = _uiState.value.activeMasterEditor?.originDestination ?: AppDestination.MASTER
+                _uiState.update {
+                    it.copy(
+                        activeSheet = null,
+                        activeMasterEditor = null,
+                        destination = if (it.destination == AppDestination.MASTER_EDITOR) origin else it.destination
+                    )
+                }
                 notifyMutation(res, if (isEdit) "Perubahan barang disimpan." else "Barang baru ditambahkan.")
             }
         }
@@ -1344,7 +2029,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 notifyMutation(res, "")
                 return@launch
             }
-            closeSheet()
+            prefsStore.saveMasterDraftJson("")
+            val origin = _uiState.value.activeMasterEditor?.originDestination ?: AppDestination.MASTER
+            _uiState.update {
+                it.copy(
+                    activeSheet = null,
+                    activeMasterEditor = null,
+                    destination = if (it.destination == AppDestination.MASTER_EDITOR) origin else it.destination
+                )
+            }
             notifyMutation(res, "Data pelanggan disimpan.")
         }
     }
@@ -1371,7 +2064,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 notifyMutation(res, "")
                 return@launch
             }
-            closeSheet()
+            prefsStore.saveMasterDraftJson("")
+            val origin = _uiState.value.activeMasterEditor?.originDestination ?: AppDestination.MASTER
+            _uiState.update {
+                it.copy(
+                    activeSheet = null,
+                    activeMasterEditor = null,
+                    destination = if (it.destination == AppDestination.MASTER_EDITOR) origin else it.destination
+                )
+            }
             notifyMutation(res, "Data pemasok disimpan.")
         }
     }
@@ -1398,7 +2099,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 notifyMutation(res, "")
                 return@launch
             }
-            closeSheet()
+            prefsStore.saveMasterDraftJson("")
+            val origin = _uiState.value.activeMasterEditor?.originDestination ?: AppDestination.MASTER
+            _uiState.update {
+                it.copy(
+                    activeSheet = null,
+                    activeMasterEditor = null,
+                    destination = if (it.destination == AppDestination.MASTER_EDITOR) origin else it.destination
+                )
+            }
             notifyMutation(res, "Data karyawan disimpan.")
         }
     }
@@ -1472,7 +2181,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         openPdfAfterSave: Boolean = false
     ) {
         val prefix = if (receiveImmediately) "BL" else "PO"
-        val poNo = noFaktur.trim().ifBlank { "$prefix-2026-${Random.nextInt(100, 999)}" }
+        val currentYear = FilterDateUtils.REFERENCE_TODAY_ISO.take(4)
+        val poNo = noFaktur.trim().ifBlank { "$prefix-$currentYear-${Random.nextInt(100, 999)}" }
         val initialStatus = if (receiveImmediately) "Diterima" else "Menunggu"
         val resolvedPaid = when {
             jmlBayar != null -> jmlBayar.coerceIn(0L, total.coerceAtLeast(0L))
@@ -1480,9 +2190,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> 0L
         }
         val resolvedDueDate = dueDateIso.trim().ifBlank {
-            if (paymentMethod.contains("30")) "2027-01-19"
-            else if (paymentMethod.contains("14")) "2027-01-03"
-            else FilterDateUtils.REFERENCE_TODAY_ISO
+            when {
+                paymentMethod.contains("30") -> FilterDateUtils.plusDaysIso(days = 30)
+                paymentMethod.contains("14") -> FilterDateUtils.plusDaysIso(days = 14)
+                paymentMethod.contains("7") -> FilterDateUtils.plusDaysIso(days = 7)
+                else -> FilterDateUtils.REFERENCE_TODAY_ISO
+            }
         }
         val formattedNotes = buildString {
             if (!receiveImmediately && assignedBuyer.isNotBlank()) {
@@ -1505,8 +2218,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val po = PurchaseOrderEntity(
             poNumber = poNo,
             supplier = supplier,
-            warehouse = warehouse.ifBlank { "Gudang Utama" },
-            eta = if (receiveImmediately) "Diterima langsung" else eta.ifBlank { "25 Des 2026" },
+            warehouse = warehouse.ifBlank { com.example.data.api.MasterLookupStore.current.defaultWarehouseName() },
+            eta = if (receiveImmediately) "Diterima langsung" else eta.ifBlank { "Menunggu GRN" },
             dateIso = FilterDateUtils.REFERENCE_TODAY_ISO,
             dueDateIso = resolvedDueDate,
             paymentMethod = paymentMethod,
@@ -1532,7 +2245,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 notifyMutation(res, "")
                 return@launch
             }
-            closeSheet()
+            prefsStore.savePurchaseDraftJson("")
+            clearPurchaseDraftSession()
+            val returnDest = _uiState.value.purchaseEditorOriginDestination
+            _uiState.update {
+                it.copy(
+                    activeSheet = null,
+                    purchasingTab = PurchasingTab.RECEIPTS_PO,
+                    destination = if (!openPdfAfterSave && it.destination == AppDestination.PURCHASE_EDITOR) {
+                        returnDest
+                    } else {
+                        it.destination
+                    }
+                )
+            }
             if (receiveImmediately) {
                 notifyMutation(res, "$poNo langsung diterima (GRN) & stok bertambah.")
             } else {
@@ -1541,8 +2267,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (openPdfAfterSave) {
                 openPurchasePdfPreview(po)
             }
+            purchasingDirty = true
             if (res.syncedRemote) {
-                refreshPurchasingData(showLoading = false)
+                refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
                 triggerSync(silent = true)
             }
         }
@@ -1559,8 +2286,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             closeSheet()
             if (count > 0) {
                 notifyMutation(res, "$poNumber diterima (GRN) & stok katalog diperbarui.")
+                purchasingDirty = true
                 if (res.syncedRemote) {
-                    refreshPurchasingData(showLoading = false)
+                    refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
                     refreshHomeDashboard(showLoading = false)
                 }
             }
@@ -1593,8 +2321,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             closeSheet()
             clearPoSelection()
             notifyMutation(res, "$count PO berhasil diterima (GRN) & stok diperbarui.")
+            purchasingDirty = true
             if (res.syncedRemote) {
-                refreshPurchasingData(showLoading = false)
+                refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
                 refreshHomeDashboard(showLoading = false)
             }
         }
@@ -1610,8 +2339,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             closeSheet()
             if (removed > 0) {
                 notifyMutation(res, "$poNumber berhasil dihapus.")
+                purchasingDirty = true
                 if (res.syncedRemote) {
-                    refreshPurchasingData(showLoading = false)
+                    refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
                     refreshHomeDashboard(showLoading = false)
                 }
             } else {
@@ -1642,8 +2372,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             clearPoSelection()
             if (removed > 0) {
                 notifyMutation(res, "$removed PO menunggu berhasil dihapus.")
+                purchasingDirty = true
                 if (res.syncedRemote) {
-                    refreshPurchasingData(showLoading = false)
+                    refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
                     refreshHomeDashboard(showLoading = false)
                 }
             } else {
@@ -1984,31 +2715,139 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         method: String,
         notes: String,
         potongan: Long = 0L,
-        denda: Long = 0L
+        denda: Long = 0L,
+        setoranKe: Int = 1,
+        dateIso: String = FilterDateUtils.REFERENCE_TODAY_ISO,
+        kodeBank: String? = null,
+        noRef: String? = null,
+        maxAllowedAmount: Long? = null
     ) {
-        if (amount <= 0L && potongan <= 0L) {
-            showToast("Nominal cicilan harus lebih dari Rp 0.", isWarning = true)
+        val scheduleRows = _uiState.value.saleInstallmentSchedules[sale.id].orEmpty()
+        val matchedRow = scheduleRows.firstOrNull { it.setoranKe == setoranKe }
+        val resolvedMax = maxAllowedAmount
+            ?: matchedRow?.effectiveRemaining?.takeIf { it > 0L }
+            ?: _uiState.value.saleCreditSummaries[sale.id]?.sisaPiutang?.takeIf { it > 0L }
+            ?: sale.remainingBalance
+        val validationError = com.example.data.api.ReceivablePaymentRules.validateSingleTermin(
+            amount = amount,
+            potongan = potongan,
+            maxAllowed = resolvedMax,
+            label = if (matchedRow != null) "Termin #$setoranKe" else "nota ${sale.id}"
+        )
+        if (validationError != null) {
+            showToast(validationError, isWarning = true)
             return
         }
         val payId = "PIU-${Random.nextInt(1000, 9999)}"
         viewModelScope.launch {
-            val res = repository.recordReceivableInstallment(
+            val outcome = repository.recordReceivableInstallmentWithResponse(
                 sale = sale,
                 amount = amount,
                 method = method,
                 notes = notes,
                 paymentId = payId,
-                dateIso = FilterDateUtils.REFERENCE_TODAY_ISO,
+                dateIso = dateIso.ifBlank { FilterDateUtils.REFERENCE_TODAY_ISO },
                 potongan = potongan,
-                denda = denda
+                denda = denda,
+                setoranKe = setoranKe,
+                kodeBank = kodeBank,
+                noRef = noRef,
+                maxAllowedAmount = resolvedMax
+            )
+            val res = outcome.mutation
+            if (res.rejected) {
+                notifyMutation(res, "")
+                return@launch
+            }
+            closeSheet()
+            val resp = outcome.response
+            val successMsg = when {
+                resp != null && resp.lunas ->
+                    "Piutang ${sale.id} LUNAS (Cicilan #${resp.setoranKe} • ${FormatUtils.formatRupiah(amount)})."
+                resp != null && resp.terminLunas ->
+                    "Cicilan #${resp.setoranKe} ${sale.id} lunas. Sisa piutang ${FormatUtils.formatRupiah(resp.sisaPiutang)}."
+                resp != null ->
+                    "Cicilan #${resp.setoranKe} dibayar sebagian. Sisa termin ${FormatUtils.formatRupiah(resp.sisaTermin)}."
+                else ->
+                    "Cicilan #$setoranKe piutang ${sale.id} sebesar ${FormatUtils.formatRupiah(amount)} dicatat."
+            }
+            notifyMutation(res, successMsg)
+            salesDirty = true
+            if (res.syncedRemote) {
+                val detail = repository.refreshSaleDetailFull(sale)
+                if (detail != null) {
+                    _uiState.update { state ->
+                        state.copy(
+                            saleCreditSummaries = if (detail.creditSummary != null) {
+                                state.saleCreditSummaries + (sale.id to detail.creditSummary)
+                            } else state.saleCreditSummaries,
+                            saleInstallmentSchedules = if (detail.scheduleRows.isNotEmpty()) {
+                                state.saleInstallmentSchedules + (sale.id to detail.scheduleRows)
+                            } else state.saleInstallmentSchedules
+                        )
+                    }
+                }
+                refreshSalesData(showLoading = false, isBackgroundRefresh = true)
+            }
+        }
+    }
+
+    fun payAllReceivableTermins(
+        sale: SaleEntity,
+        unpaidRows: List<com.example.data.api.InstallmentScheduleRow>,
+        method: String,
+        notes: String,
+        potongan: Long = 0L,
+        denda: Long = 0L,
+        dateIso: String = FilterDateUtils.REFERENCE_TODAY_ISO,
+        kodeBank: String? = null,
+        noRef: String? = null
+    ) {
+        val validationError = com.example.data.api.ReceivablePaymentRules.validateAllTermins(
+            unpaidRows = unpaidRows,
+            potongan = potongan
+        )
+        if (validationError != null) {
+            showToast(validationError, isWarning = true)
+            return
+        }
+        val batchId = "BPIU-${Random.nextInt(1000, 9999)}"
+        viewModelScope.launch {
+            val res = repository.batchPayReceivableTermins(
+                sale = sale,
+                unpaidRows = unpaidRows,
+                method = method,
+                notes = notes,
+                batchId = batchId,
+                dateIso = dateIso.ifBlank { FilterDateUtils.REFERENCE_TODAY_ISO },
+                potongan = potongan,
+                denda = denda,
+                kodeBank = kodeBank,
+                noRef = noRef
             )
             if (res.rejected) {
                 notifyMutation(res, "")
                 return@launch
             }
             closeSheet()
-            notifyMutation(res, "Cicilan piutang ${sale.id} sebesar ${FormatUtils.formatRupiah(amount)} dicatat.")
-            if (res.syncedRemote) refreshSalesData(showLoading = false)
+            notifyMutation(res, "Seluruh ${unpaidRows.size} termin piutang ${sale.id} dilunasi.")
+            salesDirty = true
+            if (res.syncedRemote) {
+                val detail = repository.refreshSaleDetailFull(sale)
+                if (detail != null) {
+                    _uiState.update { state ->
+                        state.copy(
+                            saleCreditSummaries = if (detail.creditSummary != null) {
+                                state.saleCreditSummaries + (sale.id to detail.creditSummary)
+                            } else state.saleCreditSummaries,
+                            saleInstallmentSchedules = if (detail.scheduleRows.isNotEmpty()) {
+                                state.saleInstallmentSchedules + (sale.id to detail.scheduleRows)
+                            } else state.saleInstallmentSchedules
+                        )
+                    }
+                }
+                refreshSalesData(showLoading = false, isBackgroundRefresh = true)
+            }
         }
     }
 
@@ -2042,7 +2881,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             closeSheet()
             notifyMutation(res, "Cicilan hutang ${po.poNumber} sebesar ${FormatUtils.formatRupiah(amount)} dicatat.")
-            if (res.syncedRemote) refreshPurchasingData(showLoading = false)
+            purchasingDirty = true
+            if (res.syncedRemote) refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
         }
     }
 
@@ -2067,11 +2907,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             closeSheet()
             notifyMutation(res, "Pelunasan $count faktur pemasok berhasil dicatat.")
-            if (res.syncedRemote) refreshPurchasingData(showLoading = false)
+            purchasingDirty = true
+            if (res.syncedRemote) refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
         }
     }
 
-    fun submitSaleReturn(sale: SaleEntity, returnedQtys: Map<String, Int>, totalReturn: Long, reason: String) {
+    fun submitSaleReturn(
+        sale: SaleEntity,
+        returnedQtys: Map<String, Int>,
+        totalReturn: Long,
+        reason: String,
+        metodeRefund: String? = null,
+        tglRetur: String? = null
+    ) {
         val validItems = returnedQtys.filterValues { it > 0 }
         if (validItems.isEmpty()) {
             showToast("Pilih minimal 1 barang untuk diretur.", isWarning = true)
@@ -2079,29 +2927,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val retId = "RJ-20261220-${Random.nextInt(10, 99)}"
         val summary = validItems.entries.joinToString("||") { "${it.value}x ${it.key}" }
+        val cleanReason = reason.ifBlank { "Retur pelanggan" }
+        val displayReason = if (!metodeRefund.isNullOrBlank()) "[$metodeRefund] $cleanReason" else cleanReason
         val entity = TransactionReturnEntity(
             id = retId,
             returnType = "SALE",
             refNumber = sale.id,
             partyName = sale.customer,
-            dateIso = FilterDateUtils.REFERENCE_TODAY_ISO,
-            reason = reason.ifBlank { "Retur pelanggan" },
+            dateIso = tglRetur?.takeIf { it.isNotBlank() } ?: FilterDateUtils.REFERENCE_TODAY_ISO,
+            reason = displayReason,
             itemsSummary = summary,
             total = totalReturn.coerceAtLeast(0L),
             status = "Selesai"
         )
         viewModelScope.launch {
-            val res = repository.recordTransactionReturn(entity, validItems, items.value)
+            val res = repository.recordTransactionReturn(
+                ret = entity,
+                returnedQtyByItemName = validItems,
+                catalogItems = items.value,
+                metodeSettlement = metodeRefund,
+                tglRetur = tglRetur
+            )
             if (res.rejected) {
                 notifyMutation(res, "")
                 return@launch
             }
             closeSheet()
-            notifyMutation(res, "$retId dicatat & stok dikembalikan ke katalog.")
+            notifyMutation(res, "Retur penjualan dicatat & stok diperbarui.")
+            salesDirty = true
+            if (res.syncedRemote) refreshSalesData(showLoading = false, isBackgroundRefresh = true)
         }
     }
 
-    fun submitPurchaseReturn(po: PurchaseOrderEntity, returnedQtys: Map<String, Int>, totalReturn: Long, reason: String) {
+    fun submitPurchaseReturn(
+        po: PurchaseOrderEntity,
+        returnedQtys: Map<String, Int>,
+        totalReturn: Long,
+        reason: String,
+        metodePenyelesaian: String? = null,
+        tglRetur: String? = null
+    ) {
         val validItems = returnedQtys.filterValues { it > 0 }
         if (validItems.isEmpty()) {
             showToast("Pilih minimal 1 barang untuk diretur ke pemasok.", isWarning = true)
@@ -2109,25 +2974,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val retId = "RB-20261220-${Random.nextInt(10, 99)}"
         val summary = validItems.entries.joinToString("||") { "${it.value}x ${it.key}" }
+        val cleanReason = reason.ifBlank { "Retur barang ke pemasok" }
+        val displayReason = if (!metodePenyelesaian.isNullOrBlank()) "[$metodePenyelesaian] $cleanReason" else cleanReason
         val entity = TransactionReturnEntity(
             id = retId,
             returnType = "PURCHASE",
             refNumber = po.poNumber,
             partyName = po.supplier,
-            dateIso = FilterDateUtils.REFERENCE_TODAY_ISO,
-            reason = reason.ifBlank { "Retur barang ke pemasok" },
+            dateIso = tglRetur?.takeIf { it.isNotBlank() } ?: FilterDateUtils.REFERENCE_TODAY_ISO,
+            reason = displayReason,
             itemsSummary = summary,
             total = totalReturn.coerceAtLeast(0L),
             status = "Diterima Pemasok"
         )
         viewModelScope.launch {
-            val res = repository.recordTransactionReturn(entity, validItems, items.value)
+            val res = repository.recordTransactionReturn(
+                ret = entity,
+                returnedQtyByItemName = validItems,
+                catalogItems = items.value,
+                metodeSettlement = metodePenyelesaian,
+                tglRetur = tglRetur
+            )
             if (res.rejected) {
                 notifyMutation(res, "")
                 return@launch
             }
             closeSheet()
             notifyMutation(res, "$retId dicatat & stok disesuaikan.")
+            purchasingDirty = true
+            if (res.syncedRemote) refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
         }
     }
 
@@ -2146,11 +3021,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val giro = BilyetGiroEntity(
             giroNumber = giroNumber.trim().uppercase(),
-            bankName = bankName.ifBlank { "Bank BCA" },
+            bankName = bankName.trim(),
             supplier = supplier,
             refPoNumber = refPoNumber,
             issueDateIso = FilterDateUtils.REFERENCE_TODAY_ISO,
-            dueDateIso = dueDateIso.ifBlank { "2027-01-15" },
+            dueDateIso = dueDateIso.ifBlank { FilterDateUtils.plusDaysIso(days = 30) },
             amount = amount,
             status = "Menunggu Cair",
             notes = notes.trim()
@@ -2223,8 +3098,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             closeSheet()
             if (apiClient.hasToken()) {
                 repository.clearAllLocalTables()
+                com.example.data.api.SyncCacheState.clear()
+                com.example.data.api.IdempotencyKeys.clearAll()
                 showToast("Cache lokal dibersihkan, menyinkronkan ulang dari server...")
-                triggerSync(silent = false)
+                triggerSync(silent = false, forceRefresh = true)
             } else {
                 repository.resetToSeed()
                 showToast("Cache lokal berhasil direset.")
@@ -2370,14 +3247,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .let { it ?: 1 }
             }
             clearAllMasterSelections()
-            navigateTo(AppDestination.PURCHASING)
-            selectPurchasingTab(PurchasingTab.RECEIPTS_PO)
-            openSheet(
-                ActiveSheet.NewPo(
-                    prefillSupplier = targetSupplier,
-                    prefillItems = prefillLines,
-                    defaultReceiveImmediately = false
-                )
+            openPurchaseEditor(
+                prefillSupplier = targetSupplier,
+                prefillItems = prefillLines,
+                defaultReceiveImmediately = false
             )
         }
     }
@@ -2387,15 +3260,333 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             item.name to (item.reorderQty.takeIf { it > 0 }?.coerceAtMost(500) ?: 1)
         }
         clearAllMasterSelections()
-        navigateTo(AppDestination.PURCHASING)
-        selectPurchasingTab(PurchasingTab.RECEIPTS_PO)
-        openSheet(
-            ActiveSheet.NewPo(
-                prefillSupplier = targetSupplier.trim(),
-                prefillItems = prefillLines,
-                defaultReceiveImmediately = false
-            )
+        closeSheet()
+        openPurchaseEditor(
+            prefillSupplier = targetSupplier.trim(),
+            prefillItems = prefillLines,
+            defaultReceiveImmediately = false
         )
+    }
+
+    // ─── Full-Screen Master Editor & Auto-Save Draft ──────────────────────────
+
+    fun openMasterEditorForItem(
+        item: MasterItemEntity?,
+        draftPrefill: MasterDraftPayload? = null
+    ) {
+        val origin = _uiState.value.destination.takeIf { it != AppDestination.MASTER_EDITOR } ?: AppDestination.MASTER
+        _uiState.update {
+            it.copy(
+                activeSheet = null,
+                activeFilterDrawer = null,
+                masterTab = MasterTab.ITEMS,
+                destination = AppDestination.MASTER_EDITOR,
+                activeMasterEditor = MasterEditorSession(
+                    kind = MasterDraftKind.ITEM,
+                    item = item,
+                    draftPrefill = draftPrefill,
+                    originDestination = origin
+                )
+            )
+        }
+    }
+
+    fun openMasterEditorForCustomer(
+        customer: CustomerEntity?,
+        draftPrefill: MasterDraftPayload? = null
+    ) {
+        val origin = _uiState.value.destination.takeIf { it != AppDestination.MASTER_EDITOR } ?: AppDestination.MASTER
+        _uiState.update {
+            it.copy(
+                activeSheet = null,
+                activeFilterDrawer = null,
+                masterTab = MasterTab.CUSTOMERS,
+                destination = AppDestination.MASTER_EDITOR,
+                activeMasterEditor = MasterEditorSession(
+                    kind = MasterDraftKind.CUSTOMER,
+                    customer = customer,
+                    draftPrefill = draftPrefill,
+                    originDestination = origin
+                )
+            )
+        }
+    }
+
+    fun openMasterEditorForSupplier(
+        supplier: SupplierEntity?,
+        draftPrefill: MasterDraftPayload? = null
+    ) {
+        val origin = _uiState.value.destination.takeIf { it != AppDestination.MASTER_EDITOR } ?: AppDestination.MASTER
+        _uiState.update {
+            it.copy(
+                activeSheet = null,
+                activeFilterDrawer = null,
+                masterTab = MasterTab.SUPPLIERS,
+                destination = AppDestination.MASTER_EDITOR,
+                activeMasterEditor = MasterEditorSession(
+                    kind = MasterDraftKind.SUPPLIER,
+                    supplier = supplier,
+                    draftPrefill = draftPrefill,
+                    originDestination = origin
+                )
+            )
+        }
+    }
+
+    fun openMasterEditorForEmployee(
+        employee: EmployeeEntity?,
+        draftPrefill: MasterDraftPayload? = null
+    ) {
+        val origin = _uiState.value.destination.takeIf { it != AppDestination.MASTER_EDITOR } ?: AppDestination.MASTER
+        _uiState.update {
+            it.copy(
+                activeSheet = null,
+                activeFilterDrawer = null,
+                masterTab = MasterTab.EMPLOYEES,
+                destination = AppDestination.MASTER_EDITOR,
+                activeMasterEditor = MasterEditorSession(
+                    kind = MasterDraftKind.EMPLOYEE,
+                    employee = employee,
+                    draftPrefill = draftPrefill,
+                    originDestination = origin
+                )
+            )
+        }
+    }
+
+    fun resumeMasterDraft() {
+        val payload = LocalDraftCodec.decodeMasterDraft(preferences.value.masterDraftJson) ?: return
+        when (payload.kind) {
+            MasterDraftKind.ITEM -> {
+                val existing = payload.editingId?.let { id -> items.value.firstOrNull { it.id == id } }
+                openMasterEditorForItem(existing, draftPrefill = payload)
+            }
+            MasterDraftKind.CUSTOMER -> {
+                val existing = payload.editingId?.let { id -> customers.value.firstOrNull { it.id == id } }
+                openMasterEditorForCustomer(existing, draftPrefill = payload)
+            }
+            MasterDraftKind.SUPPLIER -> {
+                val existing = payload.editingId?.let { id -> suppliers.value.firstOrNull { it.id == id } }
+                openMasterEditorForSupplier(existing, draftPrefill = payload)
+            }
+            MasterDraftKind.EMPLOYEE -> {
+                val existing = payload.editingId?.let { id -> employees.value.firstOrNull { it.id == id } }
+                openMasterEditorForEmployee(existing, draftPrefill = payload)
+            }
+        }
+    }
+
+    fun autoSaveMasterDraft(payload: MasterDraftPayload) {
+        viewModelScope.launch {
+            prefsStore.saveMasterDraftJson(LocalDraftCodec.encodeMasterDraft(payload))
+        }
+    }
+
+    fun clearMasterDraft() {
+        viewModelScope.launch {
+            prefsStore.saveMasterDraftJson("")
+        }
+    }
+
+    fun closeMasterEditor(saveDraft: Boolean, draftPayload: MasterDraftPayload? = null) {
+        val origin = _uiState.value.activeMasterEditor?.originDestination ?: AppDestination.MASTER
+        viewModelScope.launch {
+            if (saveDraft && draftPayload != null) {
+                prefsStore.saveMasterDraftJson(LocalDraftCodec.encodeMasterDraft(draftPayload))
+                showToast("Draf ${draftPayload.kind.label} disimpan lokal.")
+            } else if (!saveDraft) {
+                prefsStore.saveMasterDraftJson("")
+            }
+        }
+        _uiState.update {
+            it.copy(
+                activeSheet = null,
+                activeMasterEditor = null,
+                destination = origin
+            )
+        }
+    }
+
+    // ─── Full-Screen Purchase / PO Editor & Auto-Save Draft ──────────────────
+
+    fun openPurchaseEditor(
+        prefillSupplier: String? = null,
+        prefillItems: Map<String, Int> = emptyMap(),
+        defaultReceiveImmediately: Boolean = true,
+        initialDraftSession: ActivePurchaseDraftSession? = null,
+        initialLineNotes: Map<String, String> = emptyMap()
+    ) {
+        val session = initialDraftSession ?: ActivePurchaseDraftSession(
+            receiveImmediately = defaultReceiveImmediately,
+            supplier = prefillSupplier.orEmpty(),
+            draftLines = prefillItems
+        )
+        val origin = _uiState.value.destination.takeIf {
+            it != AppDestination.PURCHASE_EDITOR && it != AppDestination.MASTER_EDITOR && it != AppDestination.GOODS_RECEIPT_EDITOR
+        } ?: AppDestination.PURCHASING
+        _uiState.update {
+            it.copy(
+                activeSheet = null,
+                activeFilterDrawer = null,
+                purchasingTab = PurchasingTab.RECEIPTS_PO,
+                purchaseDraftSession = session,
+                purchaseEditorLineNotes = initialLineNotes,
+                purchaseEditorOriginDestination = origin,
+                purchaseEditorSessionKey = System.currentTimeMillis(),
+                isPickingItemsForPurchaseDraft = false,
+                destination = AppDestination.PURCHASE_EDITOR
+            )
+        }
+    }
+
+    fun resumePurchaseDraft() {
+        val decoded = LocalDraftCodec.decodePurchaseDraft(preferences.value.purchaseDraftJson) ?: return
+        val (session, lineNotes) = decoded
+        openPurchaseEditor(
+            prefillSupplier = session.supplier.ifBlank { null },
+            prefillItems = session.draftLines,
+            defaultReceiveImmediately = session.receiveImmediately,
+            initialDraftSession = session,
+            initialLineNotes = lineNotes
+        )
+    }
+
+    fun autoSavePurchaseDraft(
+        session: ActivePurchaseDraftSession,
+        lineNotes: Map<String, String>
+    ) {
+        _uiState.update {
+            it.copy(
+                purchaseDraftSession = session,
+                purchaseEditorLineNotes = lineNotes
+            )
+        }
+        viewModelScope.launch {
+            prefsStore.savePurchaseDraftJson(LocalDraftCodec.encodePurchaseDraft(session, lineNotes))
+        }
+    }
+
+    fun clearPurchaseDraft() {
+        viewModelScope.launch {
+            prefsStore.savePurchaseDraftJson("")
+        }
+        clearPurchaseDraftSession()
+    }
+
+    fun closePurchaseEditor(
+        saveDraft: Boolean,
+        session: ActivePurchaseDraftSession? = null,
+        lineNotes: Map<String, String> = emptyMap()
+    ) {
+        val origin = _uiState.value.purchaseEditorOriginDestination
+        viewModelScope.launch {
+            if (saveDraft && session != null) {
+                prefsStore.savePurchaseDraftJson(LocalDraftCodec.encodePurchaseDraft(session, lineNotes))
+                showToast("Draf pembelian disimpan lokal.")
+            } else if (!saveDraft) {
+                prefsStore.savePurchaseDraftJson("")
+            }
+        }
+        _uiState.update {
+            it.copy(
+                activeSheet = null,
+                isPickingItemsForPurchaseDraft = false,
+                purchaseDraftSession = if (saveDraft) session else null,
+                purchaseEditorLineNotes = if (saveDraft) lineNotes else emptyMap(),
+                destination = origin
+            )
+        }
+    }
+
+    fun clearStockOpnameDraft() {
+        viewModelScope.launch {
+            prefsStore.saveStockOpnameDraftJson("")
+        }
+    }
+
+    fun startPickingItemsFromMasterForPurchaseDraft(
+        session: ActivePurchaseDraftSession,
+        lineNotes: Map<String, String> = _uiState.value.purchaseEditorLineNotes
+    ) {
+        viewModelScope.launch {
+            prefsStore.savePurchaseDraftJson(LocalDraftCodec.encodePurchaseDraft(session, lineNotes))
+        }
+        _uiState.update {
+            it.copy(
+                purchaseDraftSession = session,
+                purchaseEditorLineNotes = lineNotes,
+                isPickingItemsForPurchaseDraft = true,
+                activeSheet = null,
+                activeFilterDrawer = null,
+                destination = AppDestination.MASTER,
+                masterTab = MasterTab.ITEMS,
+                selectedItemIds = emptySet()
+            )
+        }
+        showToast("Centang produk di Master lalu ketuk 'Ke Draft Beli'.")
+    }
+
+    fun applyPickedMasterItemsToPurchaseDraft() {
+        val state = _uiState.value
+        val pickedIds = state.selectedItemIds
+        val savedSession = state.purchaseDraftSession ?: ActivePurchaseDraftSession(receiveImmediately = true)
+        if (pickedIds.isEmpty()) {
+            showToast("Centang minimal 1 produk terlebih dahulu.", isWarning = true)
+            return
+        }
+        val selected = items.value.filter { it.id in pickedIds }
+        val mergedLines = LinkedHashMap(savedSession.draftLines)
+        var addedCount = 0
+        selected.forEach { item ->
+            val defaultQty = com.example.data.StockPolicy.defaultPurchaseQty(item)
+            if (item.name !in mergedLines) {
+                mergedLines[item.name] = defaultQty
+                addedCount++
+            } else {
+                mergedLines[item.name] = (mergedLines[item.name] ?: 0).coerceAtLeast(defaultQty)
+            }
+        }
+        val updatedSession = savedSession.copy(draftLines = mergedLines)
+        val notes = state.purchaseEditorLineNotes
+        viewModelScope.launch {
+            prefsStore.savePurchaseDraftJson(LocalDraftCodec.encodePurchaseDraft(updatedSession, notes))
+        }
+        _uiState.update {
+            it.copy(
+                purchaseDraftSession = updatedSession,
+                purchaseEditorSessionKey = System.currentTimeMillis(),
+                isPickingItemsForPurchaseDraft = false,
+                selectedItemIds = emptySet(),
+                activeSheet = null,
+                destination = AppDestination.PURCHASE_EDITOR,
+                purchasingTab = PurchasingTab.RECEIPTS_PO
+            )
+        }
+        val msg = if (addedCount > 0) "$addedCount produk baru ditambahkan ke draft." else "${selected.size} produk diperbarui di draft."
+        showToast(msg)
+    }
+
+    fun cancelPickingItemsForPurchaseDraft() {
+        val savedSession = _uiState.value.purchaseDraftSession
+        _uiState.update {
+            it.copy(
+                isPickingItemsForPurchaseDraft = false,
+                selectedItemIds = emptySet(),
+                activeSheet = null,
+                destination = if (savedSession != null) AppDestination.PURCHASE_EDITOR else AppDestination.PURCHASING,
+                purchasingTab = PurchasingTab.RECEIPTS_PO
+            )
+        }
+    }
+
+    fun clearPurchaseDraftSession() {
+        _uiState.update {
+            it.copy(
+                purchaseDraftSession = null,
+                purchaseEditorLineNotes = emptyMap(),
+                isPickingItemsForPurchaseDraft = false
+            )
+        }
     }
 
     suspend fun fetchNextPartnerCode(entity: String, prefix: String, existingIds: List<String>): String {
@@ -2563,13 +3754,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveItemBundle(kodeBarang: String, components: List<BundleComponentRequest>, onDone: (Boolean) -> Unit) {
+    suspend fun fetchReturnDetail(ret: TransactionReturnEntity): com.example.data.api.ReturnDetailData? {
+        return when (val res = repository.fetchReturnDetail(ret.returnType, ret.id)) {
+            is ApiResult.Success -> res.data
+            is ApiResult.Unauthorized -> {
+                handleSessionExpired()
+                null
+            }
+            is ApiResult.HttpError, is ApiResult.NetworkError -> null
+        }
+    }
+
+    fun saveItemBundle(
+        kodeBarang: String,
+        components: List<BundleComponentRequest>,
+        syncHpp: Boolean = false,
+        onDone: (Boolean) -> Unit
+    ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isBulkBusy = true) }
-            when (val res = operationalRepo.saveItemBundle(kodeBarang, components)) {
+            when (val res = operationalRepo.saveItemBundle(kodeBarang, components, syncHpp = syncHpp)) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(isBulkBusy = false) }
-                    showToast("Komponen paket/bundle (${components.size} item) disimpan.")
+                    val msg = if (syncHpp) {
+                        "Komponen (${components.size} item) disimpan & HPP paket diperbarui."
+                    } else {
+                        "Komponen paket (${components.size} item) disimpan."
+                    }
+                    showToast(msg)
+                    triggerSync(silent = true)
                     onDone(true)
                 }
                 is ApiResult.Unauthorized -> {
@@ -2696,11 +3909,282 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             closeSheet()
             if (count > 0) {
                 notifyMutation(res, "$poNumber diterima (GRN detail) & stok diperbarui.")
+                purchasingDirty = true
                 if (res.syncedRemote) {
-                    refreshPurchasingData(showLoading = false)
+                    refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
                     refreshHomeDashboard(showLoading = false)
                     triggerSync(silent = true)
                 }
+            }
+        }
+    }
+
+    fun openPoGoodsReceipt(po: PurchaseOrderEntity) {
+        viewModelScope.launch {
+            val draft = repository.buildGoodsReceiptDraftFromPo(po, items.value, suppliers.value)
+            val origin = _uiState.value.destination.takeIf { it != AppDestination.GOODS_RECEIPT_EDITOR } ?: AppDestination.PURCHASING
+            prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(draft))
+            _uiState.update {
+                it.copy(
+                    isAiScanningReceipt = false,
+                    aiScanStatusBanner = null,
+                    aiScanNeedsConfig = false,
+                    goodsReceiptSubmitStep = null,
+                    goodsReceiptSubmitError = null,
+                    activeSheet = null,
+                    activeFilterDrawer = null,
+                    activeGoodsReceiptDraft = draft,
+                    goodsReceiptOriginDestination = origin,
+                    destination = AppDestination.GOODS_RECEIPT_EDITOR
+                )
+            }
+        }
+    }
+
+    fun openDirectReceiptAiDrawer() {
+        val draft = repository.buildEmptyDirectReceiptDraft(suppliers.value)
+        val origin = _uiState.value.destination.takeIf { it != AppDestination.GOODS_RECEIPT_EDITOR } ?: AppDestination.PURCHASING
+        _uiState.update {
+            it.copy(
+                isAiScanningReceipt = false,
+                aiScanStatusBanner = null,
+                aiScanNeedsConfig = false,
+                goodsReceiptSubmitStep = null,
+                goodsReceiptSubmitError = null,
+                activeSheet = null,
+                activeFilterDrawer = null,
+                activeGoodsReceiptDraft = draft,
+                goodsReceiptOriginDestination = origin,
+                destination = AppDestination.GOODS_RECEIPT_EDITOR
+            )
+        }
+    }
+
+    fun resumeGoodsReceiptDraft() {
+        val draft = LocalDraftCodec.decodeGoodsReceiptDraft(preferences.value.goodsReceiptDraftJson) ?: return
+        val origin = _uiState.value.destination.takeIf { it != AppDestination.GOODS_RECEIPT_EDITOR } ?: AppDestination.PURCHASING
+        _uiState.update {
+            it.copy(
+                isAiScanningReceipt = false,
+                aiScanStatusBanner = null,
+                aiScanNeedsConfig = false,
+                goodsReceiptSubmitStep = null,
+                goodsReceiptSubmitError = null,
+                activeSheet = null,
+                activeFilterDrawer = null,
+                activeGoodsReceiptDraft = draft,
+                goodsReceiptOriginDestination = origin,
+                destination = AppDestination.GOODS_RECEIPT_EDITOR
+            )
+        }
+    }
+
+    fun clearGoodsReceiptDraft() {
+        viewModelScope.launch {
+            prefsStore.saveGoodsReceiptDraftJson("")
+        }
+        _uiState.update { it.copy(activeGoodsReceiptDraft = null) }
+    }
+
+    fun closeGoodsReceiptEditor(saveDraft: Boolean) {
+        val currentDraft = _uiState.value.activeGoodsReceiptDraft
+        val origin = _uiState.value.goodsReceiptOriginDestination
+        viewModelScope.launch {
+            if (saveDraft && currentDraft != null) {
+                prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(currentDraft))
+                showToast("Draf terima barang disimpan lokal.")
+            } else if (!saveDraft) {
+                prefsStore.saveGoodsReceiptDraftJson("")
+            }
+        }
+        _uiState.update {
+            it.copy(
+                activeSheet = null,
+                goodsReceiptSubmitError = null,
+                goodsReceiptSubmitStep = null,
+                activeGoodsReceiptDraft = if (saveDraft) currentDraft else null,
+                destination = origin
+            )
+        }
+    }
+
+    fun updateActiveGoodsReceiptDraft(draft: GoodsReceiptDraft) {
+        _uiState.update { state ->
+            state.copy(
+                goodsReceiptSubmitError = null,
+                activeGoodsReceiptDraft = draft,
+                activeSheet = if (state.activeSheet is ActiveSheet.GoodsReceipt) {
+                    ActiveSheet.GoodsReceipt(draft)
+                } else {
+                    state.activeSheet
+                }
+            )
+        }
+        viewModelScope.launch {
+            prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(draft))
+        }
+    }
+
+    fun dismissAiScanBanner() {
+        _uiState.update {
+            it.copy(
+                aiScanStatusBanner = null,
+                aiScanNeedsConfig = false,
+                goodsReceiptSubmitError = null
+            )
+        }
+    }
+
+    fun scanReceiptPhotoForDraft(context: Context, uri: Uri, currentDraft: GoodsReceiptDraft) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAiScanningReceipt = true,
+                    aiScanStatusBanner = null,
+                    aiScanNeedsConfig = false
+                )
+            }
+            val compressed = ReceiptImageHelper.compressUriToBase64Jpeg(context, uri)
+            val base64 = compressed.getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        isAiScanningReceipt = false,
+                        aiScanStatusBanner = err.message ?: "Gagal membaca foto struk. Lanjutkan input manual."
+                    )
+                }
+                return@launch
+            }
+
+            val prefs = preferences.value
+            val config = AiProviderConfig(
+                baseUrl = prefs.aiBaseUrl,
+                apiKey = prefs.effectiveAiApiKey,
+                model = prefs.aiModel
+            )
+            when (
+                val outcome = repository.analyzeReceiptWithAi(
+                    config = config,
+                    imageBase64Jpeg = base64,
+                    suppliers = suppliers.value,
+                    catalogItems = items.value
+                )
+            ) {
+                is ReceiptParseOutcome.Success -> {
+                    val scannedDraft = repository.buildGoodsReceiptDraftFromParsedReceipt(
+                        parsed = outcome.result,
+                        catalogItems = items.value,
+                        suppliers = suppliers.value,
+                        warehouse = currentDraft.warehouse,
+                        aiConfig = config
+                    )
+                    prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(scannedDraft))
+                    _uiState.update {
+                        it.copy(
+                            isAiScanningReceipt = false,
+                            aiScanStatusBanner = null,
+                            aiScanNeedsConfig = false,
+                            activeGoodsReceiptDraft = scannedDraft,
+                            activeSheet = if (it.activeSheet is ActiveSheet.GoodsReceipt) {
+                                ActiveSheet.GoodsReceipt(scannedDraft)
+                            } else {
+                                it.activeSheet
+                            }
+                        )
+                    }
+                    showToast("Struk berhasil dibaca (${scannedDraft.lines.size} baris). Periksa lalu Submit Manual.")
+                }
+                is ReceiptParseOutcome.MissingApiKey -> {
+                    _uiState.update {
+                        it.copy(
+                            isAiScanningReceipt = false,
+                            aiScanStatusBanner = outcome.message,
+                            aiScanNeedsConfig = true
+                        )
+                    }
+                }
+                is ReceiptParseOutcome.InvalidJson -> {
+                    _uiState.update {
+                        it.copy(
+                            isAiScanningReceipt = false,
+                            aiScanStatusBanner = outcome.message,
+                            aiScanNeedsConfig = false
+                        )
+                    }
+                }
+                is ReceiptParseOutcome.NetworkOrTimeoutError -> {
+                    _uiState.update {
+                        it.copy(
+                            isAiScanningReceipt = false,
+                            aiScanStatusBanner = outcome.message,
+                            aiScanNeedsConfig = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun submitGoodsReceiptDraft(draft: GoodsReceiptDraft) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBulkBusy = true,
+                    goodsReceiptSubmitStep = "1/3 Menyiapkan pemasok...",
+                    goodsReceiptSubmitError = null
+                )
+            }
+            val detailed = repository.commitGoodsReceiptDraftDetailed(
+                draft = draft,
+                catalogItems = items.value,
+                suppliersList = suppliers.value,
+                onProgress = { stepLabel ->
+                    _uiState.update { it.copy(goodsReceiptSubmitStep = stepLabel) }
+                }
+            )
+            val res = detailed.mutation
+            if (res.rejected) {
+                prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(detailed.updatedDraft))
+                _uiState.update { state ->
+                    state.copy(
+                        isBulkBusy = false,
+                        goodsReceiptSubmitStep = null,
+                        goodsReceiptSubmitError = res.message ?: "Gagal menyimpan transaksi. Periksa data lalu coba ulang.",
+                        activeGoodsReceiptDraft = detailed.updatedDraft,
+                        activeSheet = if (state.activeSheet is ActiveSheet.GoodsReceipt) {
+                            ActiveSheet.GoodsReceipt(detailed.updatedDraft)
+                        } else {
+                            state.activeSheet
+                        }
+                    )
+                }
+                return@launch
+            }
+            prefsStore.saveGoodsReceiptDraftJson("")
+            val origin = _uiState.value.goodsReceiptOriginDestination
+            _uiState.update {
+                it.copy(
+                    isBulkBusy = false,
+                    goodsReceiptSubmitStep = null,
+                    goodsReceiptSubmitError = null,
+                    activeGoodsReceiptDraft = null,
+                    activeSheet = null,
+                    destination = if (it.destination == AppDestination.GOODS_RECEIPT_EDITOR) origin else it.destination
+                )
+            }
+            val docLabel = detailed.committedPoNumber.ifBlank {
+                draft.poNumber.ifBlank { draft.invoiceNumber.ifBlank { "Beli Langsung" } }
+            }
+            val extras = buildList {
+                if (detailed.createdSupplierCount > 0) add("+${detailed.createdSupplierCount} pemasok")
+                if (detailed.createdItemCount > 0) add("+${detailed.createdItemCount} produk baru")
+            }
+            val suffix = if (extras.isNotEmpty()) " (${extras.joinToString(", ")})" else ""
+            notifyMutation(res, "$docLabel tersimpan$suffix & stok diperbarui.")
+            purchasingDirty = true
+            if (res.syncedRemote) {
+                refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
+                refreshHomeDashboard(showLoading = false)
+                triggerSync(silent = true)
             }
         }
     }
@@ -2734,8 +4218,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             closeSheet()
             notifyMutation(res, "Pelunasan $count tagihan hutang $supplierName berhasil dicatat.")
+            purchasingDirty = true
             if (res.syncedRemote) {
-                refreshPurchasingData(showLoading = false)
+                refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
                 triggerSync(silent = true)
             }
         }
@@ -2836,10 +4321,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun openDocumentPdfPreview(payload: DocumentPdfPreviewPayload) {
         val currentDest = _uiState.value.destination
-        val backDest = if (currentDest == AppDestination.DOCUMENT_PDF_PREVIEW) {
-            _uiState.value.previousDestinationBeforePdf
-        } else {
-            currentDest
+        val backDest = when (currentDest) {
+            AppDestination.DOCUMENT_PDF_PREVIEW -> _uiState.value.previousDestinationBeforePdf
+            AppDestination.PURCHASE_EDITOR -> _uiState.value.purchaseEditorOriginDestination
+            AppDestination.GOODS_RECEIPT_EDITOR -> _uiState.value.goodsReceiptOriginDestination
+            AppDestination.MASTER_EDITOR -> _uiState.value.activeMasterEditor?.originDestination ?: AppDestination.MASTER
+            else -> currentDest
         }
         _uiState.update {
             it.copy(
@@ -2903,5 +4390,252 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val file = File(dir, "$safeName.pdf")
         file.writeBytes(bytes)
         return file
+    }
+
+    // ─── Asisten AI (Skill Tunggal Analis Data — Read-Only) ──────────────────
+
+    fun getAnalystManifest(): DataAnalystSkillManifest? {
+        cachedAnalystManifest?.let { return it }
+        val loaded = DataAnalystSkillLoader.loadFromAssets(getApplication())
+        return loaded.manifest?.also { cachedAnalystManifest = it }
+    }
+
+    fun currentAnalystSyncMeta(): SyncFreshnessMeta {
+        val state = _uiState.value
+        val lastLabel = state.lastSyncLabel.ifBlank { "Belum sinkron" }
+        val opnameSession = ReadOnlyOperationalQueryExecutor
+            .parseOpnameDraft(preferences.value.stockOpnameDraftJson)
+            ?.sessionId
+        val isStale = !state.isServerOnline ||
+            lastLabel.contains("Belum", ignoreCase = true) ||
+            lastLabel.contains("Offline", ignoreCase = true) ||
+            lastLabel.contains("Gagal", ignoreCase = true)
+        val nowIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date())
+        return SyncFreshnessMeta(
+            isOnline = state.isServerOnline,
+            lastSyncLabel = lastLabel,
+            generatedAtIso = nowIso,
+            isStale = isStale,
+            activeOpnameSessionId = opnameSession
+        )
+    }
+
+    fun openAiAssistant(initialPrompt: String? = null) {
+        val current = _uiState.value.destination
+        val origin = if (current == AppDestination.AI_ASSISTANT) {
+            _uiState.value.aiAssistantOriginDestination
+        } else {
+            current
+        }
+        _uiState.update {
+            it.copy(
+                activeSheet = null,
+                activeFilterDrawer = null,
+                aiAssistantOriginDestination = origin,
+                destination = AppDestination.AI_ASSISTANT
+            )
+        }
+        if (!initialPrompt.isNullOrBlank()) {
+            askAiAssistant(initialPrompt)
+        }
+    }
+
+    fun closeAiAssistant() {
+        val backDest = _uiState.value.aiAssistantOriginDestination
+        _uiState.update {
+            it.copy(
+                destination = if (backDest == AppDestination.AI_ASSISTANT) AppDestination.MORE else backDest,
+                activeFilterDrawer = null
+            )
+        }
+    }
+
+    fun updateAnalystFilter(filter: AnalystContextFilter) {
+        _uiState.update { it.copy(analystFilter = filter) }
+    }
+
+    fun clearAnalystChat() {
+        analystJob?.cancel()
+        _uiState.update {
+            it.copy(
+                analystMessages = emptyList(),
+                isAnalystBusy = false,
+                analystProgressLabel = null
+            )
+        }
+    }
+
+    fun askAiAssistant(rawQuestion: String) {
+        val question = rawQuestion.trim()
+        if (question.isBlank()) return
+        analystJob?.cancel()
+
+        val timeLabel = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+        val userMsg = AnalystChatMessage(
+            id = "u_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}",
+            role = AnalystChatRole.USER,
+            text = question,
+            timestampLabel = timeLabel
+        )
+        _uiState.update {
+            it.copy(
+                analystMessages = it.analystMessages + userMsg,
+                isAnalystBusy = true,
+                analystProgressLabel = "Memeriksa data operasional..."
+            )
+        }
+
+        analystJob = viewModelScope.launch {
+            val manifest = getAnalystManifest()
+            if (manifest == null) {
+                val errCard = AnalystStructuredCard(
+                    title = "Manifest Analis Data Tidak Tersedia",
+                    modeLabel = "Lokal",
+                    isOfflineFallback = true,
+                    dataQualityAlerts = listOf("Berkas definisi skill data_analyst_pro.json tidak dapat dimuat."),
+                    verifiedFacts = "Analisis tidak dapat dijalankan karena definisi skill gagal dibaca."
+                )
+                val assistantMsg = AnalystChatMessage(
+                    id = "a_${System.currentTimeMillis()}",
+                    role = AnalystChatRole.ASSISTANT,
+                    text = errCard.verifiedFacts,
+                    timestampLabel = SimpleDateFormat("HH:mm", Locale.US).format(Date()),
+                    card = errCard
+                )
+                _uiState.update {
+                    it.copy(
+                        analystMessages = it.analystMessages + assistantMsg,
+                        isAnalystBusy = false,
+                        analystProgressLabel = null
+                    )
+                }
+                return@launch
+            }
+
+            val prefs = preferences.value
+            val effectiveKey = resolveEffectiveSumopodApiKey(prefs.aiApiKey, BuildConfig.SUMOPOD_API_KEY)
+            val aiConfig = AiProviderConfig(
+                baseUrl = prefs.aiBaseUrl,
+                apiKey = effectiveKey,
+                model = prefs.aiModel
+            )
+            val snapshot = OperationalDataSnapshot(
+                items = items.value,
+                suppliers = suppliers.value,
+                purchaseOrders = purchaseOrders.value,
+                sales = sales.value,
+                returns = transactionReturns.value,
+                priceHistory = purchasePriceHistory.value,
+                opnameDraftJson = prefs.stockOpnameDraftJson,
+                lookups = MasterLookupStore.current,
+                syncMeta = currentAnalystSyncMeta()
+            )
+            val activeFilter = _uiState.value.analystFilter
+
+            val card = runCatching {
+                analystOrchestrator.analyzeQuestion(
+                    question = question,
+                    manifest = manifest,
+                    snapshot = snapshot,
+                    filter = activeFilter,
+                    aiConfig = aiConfig,
+                    onProgress = { label ->
+                        _uiState.update { it.copy(analystProgressLabel = label) }
+                    }
+                )
+            }.getOrElse { err ->
+                AnalystStructuredCard(
+                    title = "Kendala Analisis Data",
+                    modeLabel = "Lokal",
+                    isOfflineFallback = true,
+                    dataQualityAlerts = listOf("Terjadi gangguan saat membaca data: ${err.message ?: "Kesalahan tidak diketahui"}"),
+                    verifiedFacts = "Tidak ada perubahan data yang dilakukan."
+                )
+            }
+
+            val assistantMsg = AnalystChatMessage(
+                id = "a_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}",
+                role = AnalystChatRole.ASSISTANT,
+                text = card.verifiedFacts.ifBlank { card.title },
+                timestampLabel = SimpleDateFormat("HH:mm", Locale.US).format(Date()),
+                card = card
+            )
+            _uiState.update {
+                it.copy(
+                    analystMessages = it.analystMessages + assistantMsg,
+                    isAnalystBusy = false,
+                    analystProgressLabel = null
+                )
+            }
+        }
+    }
+
+    /**
+     * Membuka draf PO di Editor Pembelian berdasarkan saran Asisten AI.
+     * STRICT READ-ONLY POLICY: hanya menyiapkan draf (`receiveImmediately = false`),
+     * tidak pernah menyimpan atau mengirim PO otomatis tanpa konfirmasi pengguna.
+     */
+    fun openPoCartFromAnalystCard(card: AnalystStructuredCard) {
+        val suggested = card.suggestedPoLines.filter { it.itemId.isNotBlank() && it.qty > 0 }
+        if (suggested.isEmpty()) {
+            showToast("Belum ada saran SKU untuk dimasukkan ke draf PO.", isWarning = true)
+            return
+        }
+        val itemsById = items.value.associateBy { it.id }
+        val draftLines = linkedMapOf<String, Int>()
+        val lineUnits = linkedMapOf<String, String>()
+        val linePrices = linkedMapOf<String, Long>()
+        suggested.forEach { line ->
+            val master = itemsById[line.itemId]
+            val targetId = master?.id ?: line.itemId
+            draftLines[targetId] = (draftLines[targetId] ?: 0) + line.qty.coerceAtLeast(1)
+            lineUnits[targetId] = line.unit.ifBlank { master?.unit ?: "pcs" }
+            val unitCost = line.estimatedUnitCost.takeIf { it > 0L } ?: master?.cost ?: 0L
+            if (unitCost > 0L) {
+                linePrices[targetId] = unitCost
+            }
+        }
+        val chosenSupplier = card.suggestedPoSupplier.ifBlank {
+            suggested.firstNotNullOfOrNull { itemsById[it.itemId]?.supplier?.takeIf { s -> s.isNotBlank() } }
+                ?: suppliers.value.firstOrNull()?.name.orEmpty()
+        }
+        val session = ActivePurchaseDraftSession(
+            receiveImmediately = false,
+            supplier = chosenSupplier,
+            warehouse = _uiState.value.analystFilter.warehouse.ifBlank {
+                MasterLookupStore.current.defaultWarehouseName()
+            },
+            notes = "Draf PO dari Asisten AI (Analis Data) — harap tinjau sebelum simpan.",
+            draftLines = draftLines,
+            lineUnits = lineUnits,
+            linePrices = linePrices
+        )
+        autoSavePurchaseDraft(session, emptyMap())
+        openPurchaseEditor(
+            prefillSupplier = chosenSupplier.ifBlank { null },
+            prefillItems = draftLines,
+            defaultReceiveImmediately = false,
+            initialDraftSession = session
+        )
+        showToast("Draf PO (${draftLines.size} SKU) siap ditinjau sebelum disimpan.")
+    }
+
+    fun exportAnalystCardCsv(context: Context, card: AnalystStructuredCard) {
+        if (card.tableHeaders.isEmpty() || card.tableRows.isEmpty()) {
+            showToast("Tidak ada tabel data untuk diekspor ke CSV.", isWarning = true)
+            return
+        }
+        runCatching {
+            val file = ReportExporter.exportAnalystTableCsv(
+                context = context,
+                title = card.title,
+                headers = card.tableHeaders,
+                rows = card.tableRows.map { it.cells }
+            )
+            ReportExporter.shareFile(context, file, "text/csv", "Bagikan CSV Analis Data")
+            showToast("CSV ${file.name} siap dibagikan.")
+        }.onFailure { err ->
+            showToast("Gagal mengekspor CSV: ${err.message ?: "Kesalahan berkas"}", isWarning = true)
+        }
     }
 }

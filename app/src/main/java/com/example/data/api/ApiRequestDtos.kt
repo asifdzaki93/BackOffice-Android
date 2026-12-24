@@ -316,6 +316,10 @@ data class InstallmentPayRequest(
     val jmlBayar: Double,
     val potongan: Double = 0.0,
     val denda: Double = 0.0,
+    val caraBayar: String? = null,
+    val tglBayar: String? = null,
+    val kodeBank: String? = null,
+    val noRef: String? = null,
     val keterangan: String? = null
 )
 
@@ -325,6 +329,11 @@ data class BatchPayItem(
     val setoranKe: Int = 1,
     val jmlBayar: Double,
     val potongan: Double = 0.0,
+    val denda: Double = 0.0,
+    val caraBayar: String? = null,
+    val tglBayar: String? = null,
+    val kodeBank: String? = null,
+    val noRef: String? = null,
     val keterangan: String? = null
 )
 
@@ -343,6 +352,9 @@ data class SaleReturnItem(
 data class SaleReturnRequest(
     val noRefPenjualan: String,
     val kodeGudang: String? = null,
+    val keterangan: String? = null,
+    val metodeRefund: String? = null,
+    val tglRetur: String? = null,
     val items: List<SaleReturnItem>
 )
 
@@ -351,6 +363,8 @@ data class PurchaseReturnRequest(
     val noRefPembelian: String,
     val kodeGudang: String? = null,
     val keterangan: String? = null,
+    val metodePenyelesaian: String? = null,
+    val tglRetur: String? = null,
     val items: List<SaleReturnItem>
 )
 

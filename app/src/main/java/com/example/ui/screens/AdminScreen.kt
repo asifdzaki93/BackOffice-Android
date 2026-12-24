@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.EmployeeEntity
 import com.example.data.api.AdminMenuEntry
 import com.example.data.api.AdminUserRow
+import com.example.data.api.MasterLookupStore
 import com.example.data.api.RbacPermissions
 import com.example.data.api.ServerStoreSettings
 import com.example.data.api.UserCreateUpdateRequest
@@ -76,7 +77,8 @@ private enum class AdminTab(val label: String) {
     USERS("User & Akses"),
     STORE("Profil Toko"),
     LOGS("Audit Log"),
-    BACKUP("Periode & Backup")
+    BACKUP("Periode & Backup"),
+    EXCEL("Mutasi Data")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,6 +100,21 @@ fun AdminScreen(
     onClosePeriod: (kodePeriode: String, () -> Unit) -> Unit,
     onRecalcKartuStok: (() -> Unit) -> Unit,
     onRequestResetCache: () -> Unit,
+    onLoadExcelMetadata: (force: Boolean) -> Unit,
+    onSelectExcelFormat: (String) -> Unit,
+    onSetExcelExportAllSheets: (Boolean) -> Unit,
+    onToggleExcelExportSheet: (String) -> Unit,
+    onSetExcelIncludeInactive: (Boolean) -> Unit,
+    onDownloadExcel: (com.example.data.api.ExcelTransferKind) -> Unit,
+    onSelectExcelImportUri: (android.net.Uri) -> Unit,
+    onClearExcelImportFile: () -> Unit,
+    onSetExcelImportAllSheets: (Boolean) -> Unit,
+    onToggleExcelImportSheet: (String) -> Unit,
+    onSetExcelUpdateExisting: (Boolean) -> Unit,
+    onSetExcelUpdateStock: (Boolean) -> Unit,
+    onRunExcelDryRun: () -> Unit,
+    onCommitExcelImport: () -> Unit,
+    onNotify: (String, Boolean) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -117,6 +134,7 @@ fun AdminScreen(
             AdminTab.STORE -> onLoadStoreSettings()
             AdminTab.LOGS -> onLoadAuditLogs(state.auditLogsQuery, 1, state.auditLogsSortDesc)
             AdminTab.BACKUP -> onLoadBackups()
+            AdminTab.EXCEL -> onLoadExcelMetadata(false)
         }
     }
 
@@ -447,6 +465,25 @@ fun AdminScreen(
                     }
                 }
             }
+
+            AdminTab.EXCEL -> AdminExcelTab(
+                state = state,
+                onRefreshMetadata = { onLoadExcelMetadata(true) },
+                onSelectFormat = onSelectExcelFormat,
+                onSetExportAllSheets = onSetExcelExportAllSheets,
+                onToggleExportSheet = onToggleExcelExportSheet,
+                onSetIncludeInactive = onSetExcelIncludeInactive,
+                onDownloadExcel = onDownloadExcel,
+                onSelectImportUri = onSelectExcelImportUri,
+                onClearImportFile = onClearExcelImportFile,
+                onSetImportAllSheets = onSetExcelImportAllSheets,
+                onToggleImportSheet = onToggleExcelImportSheet,
+                onSetUpdateExisting = onSetExcelUpdateExisting,
+                onSetUpdateStock = onSetExcelUpdateStock,
+                onRunDryRun = onRunExcelDryRun,
+                onCommitImport = onCommitExcelImport,
+                onNotify = onNotify
+            )
         }
     }
 
@@ -614,7 +651,16 @@ private fun AdminUserEditorSheet(
                 FluentFieldLabel("Nama Lengkap", required = true)
                 FluentTextBox(value = nama, onValueChange = { nama = it }, placeholder = "Nama pengguna...")
                 FluentFieldLabel("Level Akses")
-                FluentDropdownChip(level, listOf("Administrator", "Supervisor", "Manager", "Kasir", "Gudang"), { level = it }, Modifier.fillMaxWidth())
+                val userLevelOptions = remember(level) {
+                    val base = MasterLookupStore.current.enums.userLevels
+                        .ifEmpty { listOf("Administrator", "Kasir", "Gudang", "Supervisor") }
+                    if (level.isNotBlank() && base.none { it.equals(level, ignoreCase = true) }) {
+                        listOf(level) + base
+                    } else {
+                        base
+                    }
+                }
+                FluentDropdownChip(level, userLevelOptions, { level = it }, Modifier.fillMaxWidth())
                 FluentFieldLabel(if (user != null) "Password Baru (Kosongkan jika tetap)" else "Password API", required = user == null)
                 FluentTextBox(value = password, onValueChange = { password = it }, placeholder = "••••••••")
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

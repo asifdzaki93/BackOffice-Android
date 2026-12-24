@@ -52,6 +52,7 @@ import com.example.data.MasterItemEntity
 import com.example.data.PurchaseOrderEntity
 import com.example.data.SaleEntity
 import com.example.data.SupplierBulkPatch
+import com.example.data.api.MasterLookupStore
 import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
 import com.example.ui.theme.FluentEmerald
@@ -281,29 +282,21 @@ fun BulkAttributesSheetContent(
     onApply: (BulkAttributePatch) -> Unit
 ) {
     val lookups = remember { com.example.data.api.MasterLookupStore.current }
-    val divisionOptions = remember(lookups) {
-        lookups.divisions.allNames().ifEmpty { listOf("Sembako", "Minuman", "Snack", "Operasional") }
-    }
-    val groupOptions = remember(lookups) {
-        lookups.groups.allNames().ifEmpty {
-            listOf("Beras & Biji", "Minyak & Bumbu", "Kopi & Susu", "Teh & Herbal", "Keripik & Biskuit", "Kemasan", "Umum")
-        }
-    }
-    val unitOptions = remember(lookups) {
-        lookups.units.allNames().ifEmpty { listOf("PCS", "BOX", "PACK", "KG", "LTR", "BTL", "SCT", "LSN") }
-    }
-    val rackOptions = remember(lookups) { lookups.racks.allNames() }
+    val divisionOptions = remember(lookups) { lookups.divisions.allNames().distinct() }
+    val groupOptions = remember(lookups) { lookups.groups.allNames().distinct() }
+    val unitOptions = remember(lookups) { lookups.units.allNames().distinct() }
+    val rackOptions = remember(lookups) { lookups.racks.allNames().distinct() }
 
     var chkCategory by remember { mutableStateOf(false) }
-    var category by remember(divisionOptions) { mutableStateOf(divisionOptions.first()) }
+    var category by remember(divisionOptions) { mutableStateOf(divisionOptions.firstOrNull().orEmpty()) }
     var chkGroup by remember { mutableStateOf(false) }
-    var groupName by remember(groupOptions) { mutableStateOf(groupOptions.first()) }
+    var groupName by remember(groupOptions) { mutableStateOf(groupOptions.firstOrNull().orEmpty()) }
     var chkRack by remember { mutableStateOf(false) }
-    var rack by remember(rackOptions) { mutableStateOf(rackOptions.firstOrNull() ?: "R-A1") }
+    var rack by remember(rackOptions) { mutableStateOf(rackOptions.firstOrNull().orEmpty()) }
     var chkSupplier by remember { mutableStateOf(false) }
-    var supplier by remember { mutableStateOf(supplierOptions.firstOrNull().orEmpty().ifBlank { "PT Sumber Pangan Jaya" }) }
+    var supplier by remember(supplierOptions) { mutableStateOf(supplierOptions.firstOrNull().orEmpty()) }
     var chkUnit by remember { mutableStateOf(false) }
-    var unit by remember(unitOptions) { mutableStateOf(unitOptions.first()) }
+    var unit by remember(unitOptions) { mutableStateOf(unitOptions.firstOrNull().orEmpty()) }
     var chkType by remember { mutableStateOf(false) }
     var itemType by remember { mutableStateOf("Barang") }
     var chkConsignment by remember { mutableStateOf(false) }
@@ -334,26 +327,47 @@ fun BulkAttributesSheetContent(
 
         FluentFormSection(title = "Kategori, Lokasi & Satuan") {
             FluentCheckboxGatedRow("Divisi", chkCategory, { chkCategory = it }) { enabled ->
-                FluentDropdownChip(category, divisionOptions, { category = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                if (divisionOptions.isNotEmpty()) {
+                    FluentDropdownChip(category.ifBlank { divisionOptions.first() }, divisionOptions, { category = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                } else {
+                    FluentTextBox(value = category, onValueChange = { if (chkCategory) category = it }, placeholder = "Kode/nama divisi")
+                }
             }
             FluentCheckboxGatedRow("Kelompok", chkGroup, { chkGroup = it }) { enabled ->
-                FluentDropdownChip(groupName, groupOptions, { groupName = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                if (groupOptions.isNotEmpty()) {
+                    FluentDropdownChip(groupName.ifBlank { groupOptions.first() }, groupOptions, { groupName = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                } else {
+                    FluentTextBox(value = groupName, onValueChange = { if (chkGroup) groupName = it }, placeholder = "Kode/nama kelompok")
+                }
             }
             FluentCheckboxGatedRow("Rak", chkRack, { chkRack = it }) { enabled ->
                 if (rackOptions.isNotEmpty()) {
-                    FluentDropdownChip(rack, rackOptions, { rack = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                    FluentDropdownChip(rack.ifBlank { rackOptions.first() }, rackOptions, { rack = it }, Modifier.fillMaxWidth(), enabled = enabled)
                 } else {
-                    FluentTextBox(value = rack, onValueChange = { if (chkRack) rack = it }, placeholder = "R-A1")
+                    FluentTextBox(value = rack, onValueChange = { if (chkRack) rack = it }, placeholder = "Kode rak")
                 }
             }
             FluentCheckboxGatedRow("Pemasok", chkSupplier, { chkSupplier = it }) { enabled ->
-                FluentDropdownChip(supplier, supplierOptions.ifEmpty { listOf("PT Sumber Pangan Jaya") }, { supplier = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                if (supplierOptions.isNotEmpty()) {
+                    FluentDropdownChip(supplier.ifBlank { supplierOptions.first() }, supplierOptions, { supplier = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                } else {
+                    FluentTextBox(value = supplier, onValueChange = { if (chkSupplier) supplier = it }, placeholder = "Nama pemasok")
+                }
             }
             FluentCheckboxGatedRow("Satuan", chkUnit, { chkUnit = it }) { enabled ->
-                FluentDropdownChip(unit, unitOptions, { unit = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                if (unitOptions.isNotEmpty()) {
+                    FluentDropdownChip(unit.ifBlank { unitOptions.first() }, unitOptions, { unit = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                } else {
+                    FluentTextBox(value = unit, onValueChange = { if (chkUnit) unit = it }, placeholder = "Kode satuan")
+                }
             }
             FluentCheckboxGatedRow("Jenis Barang", chkType, { chkType = it }) { enabled ->
-                FluentDropdownChip(itemType, listOf("Barang", "BHP", "Barang Gabungan", "Jasa"), { itemType = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                val typeChoices = remember(lookups) {
+                    lookups.enums.itemTypes
+                        .ifEmpty { lookups.itemTypes.allNames() }
+                        .ifEmpty { listOf("Barang", "BHP", "Barang Gabungan", "Jasa") }
+                }
+                FluentDropdownChip(itemType, typeChoices, { itemType = it }, Modifier.fillMaxWidth(), enabled = enabled)
             }
         }
 
@@ -441,7 +455,12 @@ fun CustomerBulkOptionsSheetContent(
 
         FluentFormSection {
             FluentCheckboxGatedRow("Level Member", chkLevel, { chkLevel = it }) { enabled ->
-                FluentDropdownChip(level, listOf("Level 1", "Level 2", "Level 3", "Level 4", "Level 5"), { level = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                val memberLevelOptions = remember(level) {
+                    val base = MasterLookupStore.current.enums.memberLevels
+                        .ifEmpty { listOf("Level 1", "Level 2", "Level 3", "Level 4", "Level 5") }
+                    if (level.isNotBlank() && base.none { it.equals(level, ignoreCase = true) }) listOf(level) + base else base
+                }
+                FluentDropdownChip(level, memberLevelOptions, { level = it }, Modifier.fillMaxWidth(), enabled = enabled)
             }
             FluentCheckboxGatedRow("Aktif Poin", chkPoin, { chkPoin = it }) { enabled ->
                 FluentDropdownChip(poinStatus, listOf("Aktif", "Nonaktif"), { poinStatus = it }, Modifier.fillMaxWidth(), enabled = enabled)
@@ -489,7 +508,7 @@ fun SupplierBulkOptionsSheetContent(
     var chkTerms by remember { mutableStateOf(false) }
     var terms by remember { mutableStateOf("Tempo 14 Hari") }
     var chkCity by remember { mutableStateOf(false) }
-    var city by remember { mutableStateOf("Semarang") }
+    var city by remember { mutableStateOf("") }
     var chkStatus by remember { mutableStateOf(false) }
     var statusLabel by remember { mutableStateOf("Aktif") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -509,10 +528,15 @@ fun SupplierBulkOptionsSheetContent(
 
         FluentFormSection {
             FluentCheckboxGatedRow("Termin Bayar", chkTerms, { chkTerms = it }) { enabled ->
-                FluentDropdownChip(terms, listOf("Cash", "Tempo 7 Hari", "Tempo 14 Hari", "Tempo 30 Hari"), { terms = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                val termOptions = remember(terms) {
+                    val base = MasterLookupStore.current.enums.purchaseTerms
+                        .ifEmpty { listOf("Tunai", "Tempo 7 Hari", "Tempo 14 Hari", "Tempo 30 Hari", "Kredit") }
+                    if (terms.isNotBlank() && base.none { it.equals(terms, ignoreCase = true) }) listOf(terms) + base else base
+                }
+                FluentDropdownChip(terms, termOptions, { terms = it }, Modifier.fillMaxWidth(), enabled = enabled)
             }
             FluentCheckboxGatedRow("Kota", chkCity, { chkCity = it }) { _ ->
-                FluentTextBox(value = city, onValueChange = { if (chkCity) city = it }, placeholder = "Semarang")
+                FluentTextBox(value = city, onValueChange = { if (chkCity) city = it }, placeholder = "Kota")
             }
             FluentCheckboxGatedRow("Status", chkStatus, { chkStatus = it }) { enabled ->
                 FluentDropdownChip(statusLabel, listOf("Aktif", "Nonaktif"), { statusLabel = it }, Modifier.fillMaxWidth(), enabled = enabled)
@@ -531,7 +555,7 @@ fun SupplierBulkOptionsSheetContent(
                         onApply(
                             SupplierBulkPatch(
                                 terms = if (chkTerms) terms else null,
-                                city = if (chkCity) city.trim().ifBlank { "Semarang" } else null,
+                                city = if (chkCity) city.trim().ifBlank { null } else null,
                                 isActive = if (chkStatus) statusLabel == "Aktif" else null
                             )
                         )
@@ -576,10 +600,20 @@ fun EmployeeBulkOptionsSheetContent(
 
         FluentFormSection {
             FluentCheckboxGatedRow("Jabatan", chkRole, { chkRole = it }) { enabled ->
-                FluentDropdownChip(role, listOf("Kasir", "Gudang", "Manager Toko", "Super Admin"), { role = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                val positionOptions = remember(role) {
+                    val base = MasterLookupStore.current.enums.positions
+                        .ifEmpty { listOf("Kasir", "Admin", "Gudang", "Supervisor") }
+                    if (role.isNotBlank() && base.none { it.equals(role, ignoreCase = true) }) listOf(role) + base else base
+                }
+                FluentDropdownChip(role, positionOptions, { role = it }, Modifier.fillMaxWidth(), enabled = enabled)
             }
             FluentCheckboxGatedRow("Shift", chkShift, { chkShift = it }) { enabled ->
-                FluentDropdownChip(shift, listOf("Shift Pagi", "Shift Sore", "Full Time"), { shift = it }, Modifier.fillMaxWidth(), enabled = enabled)
+                val shiftOptions = remember(shift) {
+                    val base = MasterLookupStore.current.enums.shifts
+                        .ifEmpty { listOf("Shift 1", "Shift 2", "Shift 3") }
+                    if (shift.isNotBlank() && base.none { it.equals(shift, ignoreCase = true) }) listOf(shift) + base else base
+                }
+                FluentDropdownChip(shift, shiftOptions, { shift = it }, Modifier.fillMaxWidth(), enabled = enabled)
             }
             FluentCheckboxGatedRow("Skema Komisi", chkCommission, { chkCommission = it }) { enabled ->
                 FluentDropdownChip(commissionStatus, listOf("Aktif", "Nonaktif"), { commissionStatus = it }, Modifier.fillMaxWidth(), enabled = enabled)
@@ -745,7 +779,10 @@ fun BulkBarcodeSheetContent(
                 }
                 val metaParts = buildList {
                     if (showPlu) add(previewItem?.sku ?: "899276113")
-                    if (showRack) add("Rak ${previewItem?.rack ?: "R-A1"}")
+                    if (showRack) {
+                        val rackLabel = previewItem?.rack?.takeIf { it.isNotBlank() && it != "-" }
+                        if (rackLabel != null) add("Rak $rackLabel")
+                    }
                     if (!isPriceTag && previewItem != null) add(FormatUtils.formatRupiah(previewItem.price))
                     if (showWholesale) add("Grosir ${FormatUtils.formatRupiah((previewItem?.price ?: 0L) * 95 / 100)}")
                 }

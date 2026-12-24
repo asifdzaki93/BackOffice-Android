@@ -5,6 +5,11 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
+import com.example.data.ai.DEFAULT_SUMOPOD_BASE_URL
+import com.example.data.ai.DEFAULT_SUMOPOD_MODEL
+import com.example.data.ai.SumopodReceiptParserClient
+import com.example.data.ai.resolveEffectiveSumopodApiKey
 import com.example.data.api.AuthSession
 import com.example.data.api.KasirApiClient
 import com.example.ui.theme.BackdropSurface
@@ -32,7 +37,13 @@ data class AppPreferences(
     val loyaltySettings: LoyaltySettings = LoyaltySettings(),
     val masterLookupsJson: String = "",
     val allowedMenuIds: Set<String> = emptySet(),
-    val stockOpnameDraftJson: String = ""
+    val stockOpnameDraftJson: String = "",
+    val masterDraftJson: String = "",
+    val purchaseDraftJson: String = "",
+    val goodsReceiptDraftJson: String = "",
+    val aiBaseUrl: String = DEFAULT_SUMOPOD_BASE_URL,
+    val aiApiKey: String = "",
+    val aiModel: String = DEFAULT_SUMOPOD_MODEL
 ) {
     val isDarkMode: Boolean
         get() = themePreference == ThemePreference.DARK
@@ -42,6 +53,12 @@ data class AppPreferences(
 
     val printerDpi: String
         get() = printerSettings.printerDpi
+
+    val effectiveAiApiKey: String
+        get() = resolveEffectiveSumopodApiKey(aiApiKey, BuildConfig.SUMOPOD_API_KEY)
+
+    val isAiApiKeyFromSecrets: Boolean
+        get() = aiApiKey.isBlank() && effectiveAiApiKey.isNotEmpty()
 }
 
 class AppPreferencesStore(private val context: Context) {
@@ -62,6 +79,12 @@ class AppPreferencesStore(private val context: Context) {
         val MASTER_LOOKUPS_JSON = stringPreferencesKey("master_lookups_json")
         val ALLOWED_MENU_IDS = stringPreferencesKey("allowed_menu_ids")
         val STOCK_OPNAME_DRAFT_JSON = stringPreferencesKey("stock_opname_draft_json")
+        val MASTER_DRAFT_JSON = stringPreferencesKey("master_draft_json")
+        val PURCHASE_DRAFT_JSON = stringPreferencesKey("purchase_draft_json")
+        val GOODS_RECEIPT_DRAFT_JSON = stringPreferencesKey("goods_receipt_draft_json")
+        val AI_BASE_URL = stringPreferencesKey("ai_base_url")
+        val AI_API_KEY = stringPreferencesKey("ai_api_key")
+        val AI_MODEL = stringPreferencesKey("ai_model")
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -104,7 +127,14 @@ class AppPreferencesStore(private val context: Context) {
                 .map { it.trim().uppercase() }
                 .filter { it.isNotEmpty() }
                 .toSet(),
-            stockOpnameDraftJson = prefs[Keys.STOCK_OPNAME_DRAFT_JSON] ?: ""
+            stockOpnameDraftJson = prefs[Keys.STOCK_OPNAME_DRAFT_JSON] ?: "",
+            masterDraftJson = prefs[Keys.MASTER_DRAFT_JSON] ?: "",
+            purchaseDraftJson = prefs[Keys.PURCHASE_DRAFT_JSON] ?: "",
+            goodsReceiptDraftJson = prefs[Keys.GOODS_RECEIPT_DRAFT_JSON] ?: "",
+            aiBaseUrl = SumopodReceiptParserClient.normalizeBaseUrl(prefs[Keys.AI_BASE_URL] ?: DEFAULT_SUMOPOD_BASE_URL)
+                ?: DEFAULT_SUMOPOD_BASE_URL,
+            aiApiKey = prefs[Keys.AI_API_KEY] ?: "",
+            aiModel = (prefs[Keys.AI_MODEL] ?: DEFAULT_SUMOPOD_MODEL).ifBlank { DEFAULT_SUMOPOD_MODEL }
         )
     }
 
@@ -171,6 +201,27 @@ class AppPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun saveMasterDraftJson(rawJson: String) {
+        context.dataStore.edit {
+            if (rawJson.isBlank()) it.remove(Keys.MASTER_DRAFT_JSON)
+            else it[Keys.MASTER_DRAFT_JSON] = rawJson
+        }
+    }
+
+    suspend fun savePurchaseDraftJson(rawJson: String) {
+        context.dataStore.edit {
+            if (rawJson.isBlank()) it.remove(Keys.PURCHASE_DRAFT_JSON)
+            else it[Keys.PURCHASE_DRAFT_JSON] = rawJson
+        }
+    }
+
+    suspend fun saveGoodsReceiptDraftJson(rawJson: String) {
+        context.dataStore.edit {
+            if (rawJson.isBlank()) it.remove(Keys.GOODS_RECEIPT_DRAFT_JSON)
+            else it[Keys.GOODS_RECEIPT_DRAFT_JSON] = rawJson
+        }
+    }
+
     suspend fun setLastSyncLabel(label: String) {
         context.dataStore.edit { it[Keys.LAST_SYNC_LABEL] = label }
     }
@@ -185,6 +236,17 @@ class AppPreferencesStore(private val context: Context) {
 
     suspend fun saveMasterLookupsJson(rawJson: String) {
         context.dataStore.edit { it[Keys.MASTER_LOOKUPS_JSON] = rawJson }
+    }
+
+    suspend fun saveAiProviderConfig(baseUrl: String, apiKey: String, model: String) {
+        val cleanUrl = SumopodReceiptParserClient.normalizeBaseUrl(baseUrl) ?: DEFAULT_SUMOPOD_BASE_URL
+        val cleanModel = model.trim().ifBlank { DEFAULT_SUMOPOD_MODEL }
+        val cleanKey = apiKey.trim()
+        context.dataStore.edit {
+            it[Keys.AI_BASE_URL] = cleanUrl
+            it[Keys.AI_MODEL] = cleanModel
+            if (cleanKey.isEmpty()) it.remove(Keys.AI_API_KEY) else it[Keys.AI_API_KEY] = cleanKey
+        }
     }
 
     private fun encodeProfile(p: BarcodeLabelProfile): JSONObject = JSONObject().apply {

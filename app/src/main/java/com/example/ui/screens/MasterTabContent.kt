@@ -58,7 +58,7 @@ fun LazyListScope.masterItemsSection(
     onEditItem: (MasterItemEntity) -> Unit
 ) {
     val selectedIds = uiState.selectedItemIds
-    val isSelectionMode = selectedIds.isNotEmpty()
+    val isSelectionMode = selectedIds.isNotEmpty() || uiState.isPickingItemsForPurchaseDraft
     val allVisibleSelected = filteredItems.isNotEmpty() && filteredItems.all { it.id in selectedIds }
 
     val totalSku = allItems.size
@@ -140,7 +140,11 @@ fun LazyListScope.masterItemsSection(
             onToggleSelectAll = { onSelectAllVisible(filteredItems.map { it.id }) },
             onClearSelection = onClearSelection,
             onViewSelected = onViewSelected,
-            countSubtitle = "Menampilkan ${filteredItems.size} dari $totalSku barang • Ketuk produk untuk lihat detail",
+            countSubtitle = if (uiState.isPickingItemsForPurchaseDraft) {
+                "Mode pilih draft pembelian • Ketuk produk untuk menambahkan"
+            } else {
+                "Menampilkan ${filteredItems.size} dari $totalSku barang • Ketuk produk untuk lihat detail"
+            },
             onScanBarcode = onScanBarcode,
             scanButtonTestTag = "master_items_scan_barcode_button",
             searchTestTag = "master_search_input",

@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.DraftBannerSummary
 import com.example.data.MasterItemEntity
 import com.example.data.StockPolicy
 import com.example.data.StockStatus
@@ -40,6 +41,7 @@ import com.example.data.api.RbacPermissions
 import com.example.data.api.WarehouseMutationRequest
 import com.example.ui.OperationalUiState
 import com.example.ui.components.BarcodeScannerDialog
+import com.example.ui.components.DraftResumeBanner
 import com.example.ui.components.FluentCard
 import com.example.ui.components.FluentCompactIconButton
 import com.example.ui.components.FluentDropdownChip
@@ -73,6 +75,8 @@ fun InventoryScreen(
     onSubmitWarehouseMutation: (WarehouseMutationRequest, () -> Unit) -> Unit,
     onSubmitBranchMutation: (BranchMutationRequest, () -> Unit) -> Unit,
     onOpenStockOpname: () -> Unit,
+    stockOpnameDraftSummary: DraftBannerSummary? = null,
+    onDiscardStockOpnameDraft: () -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -86,10 +90,7 @@ fun InventoryScreen(
     var showBranchMutationSheet by remember { mutableStateOf(false) }
 
     val warehouseChoices = remember {
-        val entries = MasterLookupStore.current.warehouses.allPairs()
-            .map { (k, v) -> "$k - $v" }
-            .distinct()
-        listOf("Semua") + entries.ifEmpty { listOf("UTAMA - Gudang Utama", "TOKO - Gudang Toko") }
+        listOf("Semua") + MasterLookupStore.current.warehouseCodeNameOptions()
     }
 
     val catalogByCode = remember(catalogItems) {
@@ -155,12 +156,21 @@ fun InventoryScreen(
                     }
                 }
                 if (rbac.canOpname) {
-                    FluentSecondaryButton(
-                        text = "Buka Stok Opname Berjalan (Scan Barcode)",
-                        leadingIcon = FluentIcons.BarcodeScanner,
-                        onClick = onOpenStockOpname,
-                        modifier = Modifier.fillMaxWidth().testTag("inv_open_opname_button")
-                    )
+                    if (stockOpnameDraftSummary != null) {
+                        DraftResumeBanner(
+                            summary = stockOpnameDraftSummary,
+                            onResume = onOpenStockOpname,
+                            onDiscard = onDiscardStockOpnameDraft,
+                            tagPrefix = "inv_opname_draft_banner"
+                        )
+                    } else {
+                        FluentSecondaryButton(
+                            text = "Buka Stok Opname Berjalan (Scan Barcode)",
+                            leadingIcon = FluentIcons.BarcodeScanner,
+                            onClick = onOpenStockOpname,
+                            modifier = Modifier.fillMaxWidth().testTag("inv_open_opname_button")
+                        )
+                    }
                 }
             }
         }
@@ -515,7 +525,7 @@ fun InventoryScreen(
     }
 
     if (showWarehouseMutationSheet) {
-        val whList = warehouseChoices.filter { it != "Semua" }.ifEmpty { listOf("UTAMA - Gudang Utama", "TOKO - Gudang Toko") }
+        val whList = warehouseChoices.filter { it != "Semua" }
         WarehouseMutationSheet(
             warehouses = whList,
             catalogItems = catalogItems,
@@ -528,7 +538,7 @@ fun InventoryScreen(
     }
 
     if (showBranchMutationSheet) {
-        val whList = warehouseChoices.filter { it != "Semua" }.ifEmpty { listOf("UTAMA - Gudang Utama") }
+        val whList = warehouseChoices.filter { it != "Semua" }
         BranchMutationSheet(
             warehouses = whList,
             catalogItems = catalogItems,

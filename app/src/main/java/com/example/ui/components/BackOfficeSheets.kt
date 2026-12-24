@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -65,6 +66,7 @@ fun BackOfficeSheetHost(
     val employees by viewModel.employees.collectAsStateWithLifecycle()
     val purchaseOrders by viewModel.purchaseOrders.collectAsStateWithLifecycle()
     val installments by viewModel.installments.collectAsStateWithLifecycle()
+    val purchasePriceHistory by viewModel.purchasePriceHistory.collectAsStateWithLifecycle()
 
     val supplierNames = suppliers.map { it.name }.filter { it.isNotBlank() }.distinct()
     val selectedItems = items.filter { it.id in uiState.selectedItemIds }
@@ -76,6 +78,79 @@ fun BackOfficeSheetHost(
         shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
         dragHandle = { FluentSheetHandle() }
     ) {
+        if (sheet is ActiveSheet.GoodsReceipt) {
+            val whNames = com.example.data.api.MasterLookupStore.current.warehouses.codeToName.values.distinct()
+            val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+            GoodsReceiptSheet(
+                draft = sheet.draft,
+                catalogItems = items,
+                suppliers = suppliers,
+                warehouseOptions = whNames,
+                aiBaseUrl = prefs.aiBaseUrl,
+                aiApiKey = prefs.effectiveAiApiKey,
+                aiApiKeyOverride = prefs.aiApiKey,
+                aiKeyFromSecrets = prefs.isAiApiKeyFromSecrets,
+                aiModel = prefs.aiModel,
+                isAiScanning = uiState.isAiScanningReceipt,
+                aiStatusBanner = uiState.aiScanStatusBanner,
+                aiNeedsConfig = uiState.aiScanNeedsConfig,
+                isBusy = uiState.isBulkBusy,
+                submitStepLabel = uiState.goodsReceiptSubmitStep,
+                submitError = uiState.goodsReceiptSubmitError,
+                onDraftChange = { viewModel.updateActiveGoodsReceiptDraft(it) },
+                onScanReceiptUri = { uri, draft -> viewModel.scanReceiptPhotoForDraft(context, uri, draft) },
+                onSaveAiConfig = { base, key, model -> viewModel.saveAiProviderConfig(base, key, model) },
+                onDismissAiBanner = { viewModel.dismissAiScanBanner() },
+                onCancel = {
+                    if (sheet.draft.source == com.example.data.ai.GoodsReceiptSource.PO) {
+                        val poMatch = purchaseOrders.firstOrNull { it.poNumber == sheet.draft.poNumber }
+                        if (poMatch != null) viewModel.openSheet(ActiveSheet.PoDetail(poMatch))
+                        else viewModel.closeSheet()
+                    } else {
+                        viewModel.closeSheet()
+                    }
+                },
+                onSubmitManual = { finalized -> viewModel.submitGoodsReceiptDraft(finalized) }
+            )
+            return@ModalBottomSheet
+        }
+        if (sheet is ActiveSheet.BundleEditor) {
+            BundleEditorSheetContent(
+                item = sheet.item,
+                initialDetail = sheet.initialDetail,
+                catalogItems = items,
+                isBusy = uiState.isBulkBusy,
+                onLoadAdvancedDetail = { kode -> viewModel.fetchItemAdvancedDetail(kode) },
+                onCancel = {
+                    if (sheet.returnToItemEditor) {
+                        if (uiState.destination == AppDestination.MASTER_EDITOR) {
+                            viewModel.closeSheet()
+                        } else {
+                            viewModel.openSheet(ActiveSheet.ItemEditor(sheet.item))
+                        }
+                    } else {
+                        viewModel.openSheet(ActiveSheet.ItemDetail(sheet.item))
+                    }
+                },
+                onSave = { components, syncHpp ->
+                    viewModel.saveItemBundle(sheet.item.id, components, syncHpp = syncHpp) { ok ->
+                        if (ok) {
+                            val updatedItem = items.firstOrNull { it.id == sheet.item.id } ?: sheet.item
+                            if (sheet.returnToItemEditor) {
+                                if (uiState.destination == AppDestination.MASTER_EDITOR) {
+                                    viewModel.closeSheet()
+                                } else {
+                                    viewModel.openSheet(ActiveSheet.ItemEditor(updatedItem))
+                                }
+                            } else {
+                                viewModel.openSheet(ActiveSheet.ItemDetail(updatedItem))
+                            }
+                        }
+                    }
+                }
+            )
+            return@ModalBottomSheet
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -105,9 +180,13 @@ fun BackOfficeSheetHost(
 
                 is ActiveSheet.ItemDetail -> ProductDetailSheetContent(
                     item = sheet.item,
+                    catalogItems = items,
                     onLoadPhotoBytes = { entity, kode -> viewModel.fetchEntityImageBytes(entity, kode) },
                     onLoadAdvancedDetail = { kode -> viewModel.fetchItemAdvancedDetail(kode) },
-                    onEdit = { viewModel.openSheet(ActiveSheet.ItemEditor(sheet.item)) },
+                    onManageBundle = { adv ->
+                        viewModel.openSheet(ActiveSheet.BundleEditor(sheet.item, adv, returnToItemEditor = false))
+                    },
+                    onEdit = { viewModel.openMasterEditorForItem(sheet.item) },
                     onViewKartuStok = {
                         viewModel.closeSheet()
                         viewModel.openKartuStokForItem(sheet.item.id)
@@ -118,6 +197,8 @@ fun BackOfficeSheetHost(
                         viewModel.openSheet(ActiveSheet.BulkAction(BulkActionType.BARCODE))
                     }
                 )
+
+                is ActiveSheet.BundleEditor -> Unit
 
                 is ActiveSheet.ItemEditor -> ItemEditorSheetContent(
                     item = sheet.item,
@@ -133,6 +214,9 @@ fun BackOfficeSheetHost(
                     onUploadPhoto = { ctx, entity, kode, uri, onDone -> viewModel.uploadEntityImage(ctx, entity, kode, uri, onDone) },
                     onDeletePhoto = { entity, kode, onDone -> viewModel.deleteEntityImage(entity, kode, onDone) },
                     onViewKartuStok = { code -> viewModel.openKartuStokForItem(code) },
+                    onOpenBundleEditor = sheet.item?.let { target ->
+                        { adv -> viewModel.openSheet(ActiveSheet.BundleEditor(target, adv, returnToItemEditor = true)) }
+                    },
                     onCancel = { viewModel.closeSheet() },
                     onSave = { entity, saveAndNew ->
                         viewModel.saveItem(entity, isEdit = sheet.item != null, saveAndNew = saveAndNew)
@@ -142,7 +226,7 @@ fun BackOfficeSheetHost(
                 is ActiveSheet.CustomerDetail -> CustomerDetailSheetContent(
                     customer = sheet.customer,
                     onLoadPhotoBytes = { entity, kode -> viewModel.fetchEntityImageBytes(entity, kode) },
-                    onEdit = { viewModel.openSheet(ActiveSheet.CustomerEditor(sheet.customer)) },
+                    onEdit = { viewModel.openMasterEditorForCustomer(sheet.customer) },
                     onViewLoyaltyHistory = { viewModel.openSheet(ActiveSheet.CustomerLoyaltyHistorySheet(sheet.customer)) },
                     onExtendExpired = {
                         viewModel.openSheet(
@@ -181,7 +265,7 @@ fun BackOfficeSheetHost(
 
                 is ActiveSheet.SupplierDetail -> SupplierDetailSheetContent(
                     supplier = sheet.supplier,
-                    onEdit = { viewModel.openSheet(ActiveSheet.SupplierEditor(sheet.supplier)) }
+                    onEdit = { viewModel.openMasterEditorForSupplier(sheet.supplier) }
                 )
 
                 is ActiveSheet.SupplierEditor -> SupplierEditorSheetContent(
@@ -201,7 +285,7 @@ fun BackOfficeSheetHost(
                 is ActiveSheet.EmployeeDetail -> EmployeeDetailSheetContent(
                     employee = sheet.employee,
                     onLoadPhotoBytes = { entity, kode -> viewModel.fetchEntityImageBytes(entity, kode) },
-                    onEdit = { viewModel.openSheet(ActiveSheet.EmployeeEditor(sheet.employee)) },
+                    onEdit = { viewModel.openMasterEditorForEmployee(sheet.employee) },
                     onAdjustPoints = { viewModel.openSheet(ActiveSheet.EmployeePointAdjust(sheet.employee)) }
                 )
 
@@ -388,13 +472,39 @@ fun BackOfficeSheetHost(
                 }
 
                 is ActiveSheet.SaleDetail -> {
-                    val saleInstallments = installments.filter { it.txType == "RECEIVABLE" && it.refNumber == sheet.sale.id }
+                    val saleInstallments = installments
+                        .filter { it.txType == "RECEIVABLE" && it.refNumber == sheet.sale.id }
+                        .distinctBy { it.id }
+                    val creditSummary = uiState.saleCreditSummaries[sheet.sale.id]
+                    val scheduleRows = uiState.saleInstallmentSchedules[sheet.sale.id].orEmpty()
                     EnhancedSaleDetailSheet(
                         sale = sheet.sale,
                         installments = saleInstallments,
+                        catalogItems = items,
+                        creditSummary = creditSummary,
+                        scheduleRows = scheduleRows,
                         onPrintPdf = { viewModel.openSalePdfPreview(sheet.sale) },
                         onOpenReturn = { viewModel.openSheet(ActiveSheet.SaleReturnForm(sheet.sale)) },
-                        onOpenInstallment = { viewModel.openSheet(ActiveSheet.ReceivablePaymentForm(sheet.sale)) },
+                        onOpenInstallment = {
+                            viewModel.openSheet(
+                                ActiveSheet.ReceivablePaymentForm(
+                                    sale = sheet.sale,
+                                    selectedSetoranKe = scheduleRows.firstOrNull { !it.isPaid }?.setoranKe,
+                                    scheduleRows = scheduleRows,
+                                    creditSummary = creditSummary
+                                )
+                            )
+                        },
+                        onPayInstallmentRow = { row ->
+                            viewModel.openSheet(
+                                ActiveSheet.ReceivablePaymentForm(
+                                    sale = sheet.sale,
+                                    selectedSetoranKe = row.setoranKe,
+                                    scheduleRows = scheduleRows,
+                                    creditSummary = creditSummary
+                                )
+                            )
+                        },
                         onClose = { viewModel.closeSheet() }
                     )
                 }
@@ -405,25 +515,60 @@ fun BackOfficeSheetHost(
                     partyName = sheet.sale.customer,
                     rawItems = sheet.sale.itemsList,
                     catalogItems = items,
+                    isCreditDoc = sheet.sale.remainingBalance > 0L || sheet.sale.method.contains("Kredit", true),
                     onCancel = { viewModel.openSheet(ActiveSheet.SaleDetail(sheet.sale)) },
-                    onSubmit = { returnedQtys, totalRet, reason ->
-                        viewModel.submitSaleReturn(sheet.sale, returnedQtys, totalRet, reason)
+                    onSubmit = { returnedQtys, totalRet, reason, settlementMethod, tglRetur ->
+                        viewModel.submitSaleReturn(sheet.sale, returnedQtys, totalRet, reason, settlementMethod, tglRetur)
                     }
                 )
 
-                is ActiveSheet.ReceivablePaymentForm -> InstallmentPaymentSheet(
-                    title = "Bayar Cicilan Piutang",
-                    docNumber = sheet.sale.id,
-                    partyName = sheet.sale.customer,
-                    remainingAmount = sheet.sale.remainingBalance,
-                    onCancel = { viewModel.openSheet(ActiveSheet.SaleDetail(sheet.sale)) },
-                    onSubmit = { amount, method, notes, potongan, denda ->
-                        viewModel.payReceivableInstallment(sheet.sale, amount, method, notes, potongan, denda)
+                is ActiveSheet.ReceivablePaymentForm -> {
+                    val effectiveRows = sheet.scheduleRows.ifEmpty {
+                        uiState.saleInstallmentSchedules[sheet.sale.id].orEmpty()
                     }
-                )
+                    val effectiveSummary = sheet.creditSummary ?: uiState.saleCreditSummaries[sheet.sale.id]
+                    ReceivableInstallmentPaymentSheet(
+                        docNumber = sheet.sale.id,
+                        partyName = sheet.sale.customer,
+                        remainingNotaAmount = sheet.sale.remainingBalance,
+                        scheduleRows = effectiveRows,
+                        initialSetoranKe = sheet.selectedSetoranKe,
+                        creditSummary = effectiveSummary,
+                        onCancel = { viewModel.openSheet(ActiveSheet.SaleDetail(sheet.sale)) },
+                        onSubmitSingle = { setoranKe, amount, maxAllowedAmount, method, dateIso, kodeBank, noRef, notes, potongan, denda ->
+                            viewModel.payReceivableInstallment(
+                                sale = sheet.sale,
+                                amount = amount,
+                                method = method,
+                                notes = notes,
+                                potongan = potongan,
+                                denda = denda,
+                                setoranKe = setoranKe,
+                                dateIso = dateIso,
+                                kodeBank = kodeBank,
+                                noRef = noRef,
+                                maxAllowedAmount = maxAllowedAmount
+                            )
+                        },
+                        onSubmitAllTermins = { unpaidRows, method, dateIso, kodeBank, noRef, notes, potongan, denda ->
+                            viewModel.payAllReceivableTermins(
+                                sale = sheet.sale,
+                                unpaidRows = unpaidRows,
+                                method = method,
+                                notes = notes,
+                                potongan = potongan,
+                                denda = denda,
+                                dateIso = dateIso,
+                                kodeBank = kodeBank,
+                                noRef = noRef
+                            )
+                        }
+                    )
+                }
 
                 is ActiveSheet.ReturnDetail -> ReturnDetailSheet(
                     ret = sheet.ret,
+                    onLoadDetail = { viewModel.fetchReturnDetail(sheet.ret) },
                     onJumpToRef = {
                         if (sheet.ret.returnType == "SALE") {
                             viewModel.openReferencedSale(sheet.ret.refNumber)
@@ -442,8 +587,16 @@ fun BackOfficeSheetHost(
                     initialSupplier = sheet.prefillSupplier,
                     initialItems = sheet.prefillItems,
                     defaultReceiveImmediately = sheet.defaultReceiveImmediately,
+                    initialDraftSession = sheet.initialDraftSession,
+                    onOpenAiReceipt = { viewModel.openDirectReceiptAiDrawer() },
+                    onPickFromMaster = { session ->
+                        viewModel.startPickingItemsFromMasterForPurchaseDraft(session)
+                    },
                     onFetchLowStockSuggestions = { sup -> viewModel.fetchLowStockSuggestions(sup) },
-                    onCancel = { viewModel.closeSheet() },
+                    onCancel = {
+                        viewModel.clearPurchaseDraftSession()
+                        viewModel.closeSheet()
+                    },
                     onCreate = { sub ->
                         viewModel.createPurchaseOrder(
                             supplier = sub.supplier,
@@ -467,11 +620,15 @@ fun BackOfficeSheetHost(
                 )
 
                 is ActiveSheet.PoDetail -> {
-                    val poInstallments = installments.filter { it.txType == "PAYABLE" && it.refNumber == sheet.po.poNumber }
+                    val poInstallments = installments
+                        .filter { it.txType == "PAYABLE" && it.refNumber == sheet.po.poNumber }
+                        .distinctBy { it.id }
                     EnhancedPoDetailSheet(
                         po = sheet.po,
                         installments = poInstallments,
-                        onReceiveGrn = { viewModel.openSheet(ActiveSheet.ReceivePoDetail(sheet.po)) },
+                        catalogItems = items,
+                        priceHistory = purchasePriceHistory,
+                        onReceiveGrn = { viewModel.openPoGoodsReceipt(sheet.po) },
                         onDeletePending = { viewModel.deletePendingPo(sheet.po.poNumber) },
                         onOpenReturn = { viewModel.openSheet(ActiveSheet.PurchaseReturnForm(sheet.po)) },
                         onOpenInstallment = { viewModel.openSheet(ActiveSheet.PayablePaymentForm(sheet.po)) },
@@ -481,16 +638,12 @@ fun BackOfficeSheetHost(
                 }
 
                 is ActiveSheet.ReceivePoDetail -> {
-                    val whNames = com.example.data.api.MasterLookupStore.current.warehouses.codeToName.values.distinct()
-                    ReceiveOrderDetailSheetContent(
-                        po = sheet.po,
-                        catalogItems = items,
-                        warehouseOptions = whNames,
-                        isBusy = uiState.isBulkBusy,
-                        onCancel = { viewModel.openSheet(ActiveSheet.PoDetail(sheet.po)) },
-                        onConfirm = { detailReq -> viewModel.receivePoWithDetail(sheet.po.poNumber, detailReq) }
-                    )
+                    LaunchedEffect(sheet.po.poNumber) {
+                        viewModel.openPoGoodsReceipt(sheet.po)
+                    }
                 }
+
+                is ActiveSheet.GoodsReceipt -> Unit
 
                 is ActiveSheet.PurchaseReturnForm -> TransactionReturnSheet(
                     isSaleReturn = false,
@@ -498,9 +651,10 @@ fun BackOfficeSheetHost(
                     partyName = sheet.po.supplier,
                     rawItems = sheet.po.itemsList,
                     catalogItems = items,
+                    isCreditDoc = sheet.po.remainingDebt > 0L,
                     onCancel = { viewModel.openSheet(ActiveSheet.PoDetail(sheet.po)) },
-                    onSubmit = { returnedQtys, totalRet, reason ->
-                        viewModel.submitPurchaseReturn(sheet.po, returnedQtys, totalRet, reason)
+                    onSubmit = { returnedQtys, totalRet, reason, settlementMethod, tglRetur ->
+                        viewModel.submitPurchaseReturn(sheet.po, returnedQtys, totalRet, reason, settlementMethod, tglRetur)
                     }
                 )
 

@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -27,11 +28,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.SaleEntity
 import com.example.data.TransactionReturnEntity
+import com.example.data.api.KasirDtoMappers
+import com.example.data.api.ReceivableCreditMeta
 import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
 import com.example.ui.MainUiState
@@ -70,6 +74,7 @@ fun SalesScreen(
     onSelectAllVisible: (List<String>) -> Unit,
     onClearSelection: () -> Unit,
     onLoadMoreSales: () -> Unit = {},
+    onContinueSearchScan: () -> Unit = {},
     isSyncing: Boolean = false
 ) {
     BackHandler(enabled = uiState.isSalesSelectionMode) {
@@ -78,18 +83,31 @@ fun SalesScreen(
     val colors = FluentTheme.colors
     val q = uiState.salesSearch.trim().lowercase()
 
+    val periodLabel = remember(uiState.salesPeriodFilter, uiState.salesCustomFromIso, uiState.salesCustomToIso) {
+        FilterDateUtils.periodDisplayLabel(
+            uiState.salesPeriodFilter,
+            uiState.salesCustomFromIso,
+            uiState.salesCustomToIso
+        )
+    }
+
     // Filter untuk Riwayat Jual
     val filteredSales = remember(
-        sales, q, uiState.salesPeriodFilter, uiState.salesCustomerFilter,
-        uiState.salesCashierFilter, uiState.salesMethodFilter,
+        sales, q, uiState.salesPeriodFilter, uiState.salesCustomFromIso, uiState.salesCustomToIso,
+        uiState.salesCustomerFilter, uiState.salesCashierFilter, uiState.salesMethodFilter,
         uiState.salesStatusFilter, uiState.salesSortOption
     ) {
         val base = sales.filter { s ->
-            FilterDateUtils.matchesPeriod(s.dateIso, uiState.salesPeriodFilter) &&
+            FilterDateUtils.matchesPeriod(
+                s.dateIso,
+                uiState.salesPeriodFilter,
+                uiState.salesCustomFromIso,
+                uiState.salesCustomToIso
+            ) &&
                 (uiState.salesCustomerFilter == "Semua" || s.customer == uiState.salesCustomerFilter) &&
                 (uiState.salesCashierFilter == "Semua" || s.cashier == uiState.salesCashierFilter) &&
                 (uiState.salesStatusFilter == "Semua" || s.status == uiState.salesStatusFilter) &&
-                (uiState.salesMethodFilter == "Semua" || s.method.contains(uiState.salesMethodFilter, ignoreCase = true)) &&
+                KasirDtoMappers.matchesMethodFilter(s.method, uiState.salesMethodFilter) &&
                 (q.isEmpty() || s.id.lowercase().contains(q) || s.customer.lowercase().contains(q) || s.cashier.lowercase().contains(q) || s.notes.lowercase().contains(q))
         }
         when (uiState.salesSortOption) {
@@ -100,9 +118,16 @@ fun SalesScreen(
     }
 
     // Filter untuk Retur Jual
-    val filteredReturns = remember(saleReturns, q, uiState.salesPeriodFilter, uiState.salesCustomerFilter) {
+    val filteredReturns = remember(
+        saleReturns, q, uiState.salesPeriodFilter, uiState.salesCustomFromIso, uiState.salesCustomToIso, uiState.salesCustomerFilter
+    ) {
         saleReturns.filter { r ->
-            FilterDateUtils.matchesPeriod(r.dateIso, uiState.salesPeriodFilter) &&
+            FilterDateUtils.matchesPeriod(
+                r.dateIso,
+                uiState.salesPeriodFilter,
+                uiState.salesCustomFromIso,
+                uiState.salesCustomToIso
+            ) &&
                 (uiState.salesCustomerFilter == "Semua" || r.partyName == uiState.salesCustomerFilter) &&
                 (q.isEmpty() || r.id.lowercase().contains(q) || r.refNumber.lowercase().contains(q) || r.partyName.lowercase().contains(q) || r.reason.lowercase().contains(q))
         }
@@ -117,7 +142,13 @@ fun SalesScreen(
                 (uiState.salesCustomerFilter == "Semua" || s.customer == uiState.salesCustomerFilter) &&
                 when (uiState.salesReceivableFilter) {
                     "Belum Lunas" -> s.remainingBalance > 0L
-                    "Jatuh Tempo" -> s.remainingBalance > 0L && s.dueDateIso.isNotBlank() && s.dueDateIso < FilterDateUtils.REFERENCE_TODAY_ISO
+                    "Jatuh Tempo" -> {
+                        val meta = uiState.receivableMetaById[s.id]
+                        s.remainingBalance > 0L && (
+                            meta?.isOverdue == true ||
+                                (s.dueDateIso.isNotBlank() && s.dueDateIso < FilterDateUtils.REFERENCE_TODAY_ISO)
+                            )
+                    }
                     "Lunas" -> s.remainingBalance == 0L
                     else -> true
                 } &&
@@ -130,22 +161,52 @@ fun SalesScreen(
         }
     }
 
-    // 4 Kartu KPI Penjualan bergaya Master (FluentKpiQuickCard + filter cepat)
-    val kpiCards = remember(filteredSales, sales, uiState.salesTab, uiState.salesMethodFilter, colors) {
+    // 4 Kartu KPI Penjualan Hybrid: angka utama & metode bayar resmi dari server (sales-by-payment)
+    val hasLocalFilter = q.isNotEmpty() ||
+        uiState.salesCustomerFilter != "Semua" ||
+        uiState.salesCashierFilter != "Semua" ||
+        uiState.salesMethodFilter != "Semua" ||
+        uiState.salesStatusFilter != "Semua"
+    val salesMeta = uiState.salesMeta
+    val totalKnownSalesCount = maxOf(sales.size, uiState.salesTotalCount, salesMeta.totalCount)
+
+    val kpiCards = remember(
+        filteredSales, sales, salesMeta, hasLocalFilter, periodLabel,
+        uiState.salesTab, uiState.salesMethodFilter, uiState.salesHasMore, colors
+    ) {
         val valid = filteredSales.filter { it.status != "Batal" }
-        val totalAll = valid.sumOf { it.total }
-        val tunai = valid.filter { it.method.contains("Tunai", true) }
-        val nonTunai = valid.filter {
-            !it.method.contains("Tunai", true) && !it.method.contains("Tempo", true)
-        }
+        val localTotal = valid.sumOf { it.total }
+        val useServerTotals = salesMeta.isFromServer && !hasLocalFilter
+        val totalAll = if (useServerTotals && (salesMeta.totalRevenue > 0L || salesMeta.totalCount > 0)) salesMeta.totalRevenue else localTotal
+        val totalCountDisplay = if (useServerTotals && (salesMeta.totalCount > 0 || salesMeta.totalRevenue > 0L)) salesMeta.totalCount else valid.size
+
+        val tunai = valid.filter { KasirDtoMappers.classifyPaymentMethod(it.method) == KasirDtoMappers.PaymentBucket.CASH }
+        val nonTunai = valid.filter { KasirDtoMappers.classifyPaymentMethod(it.method) == KasirDtoMappers.PaymentBucket.NON_CASH }
+        val useServerBreakdown = useServerTotals &&
+            salesMeta.hasPaymentBreakdown &&
+            salesMeta.cashTotal != null &&
+            salesMeta.cashCount != null &&
+            salesMeta.nonCashTotal != null &&
+            salesMeta.nonCashCount != null
+        val cashValue = if (useServerBreakdown) salesMeta.cashTotal!! else tunai.sumOf { it.total }
+        val cashCount = if (useServerBreakdown) salesMeta.cashCount!! else tunai.size
+        val nonCashValue = if (useServerBreakdown) salesMeta.nonCashTotal!! else nonTunai.sumOf { it.total }
+        val nonCashCount = if (useServerBreakdown) salesMeta.nonCashCount!! else nonTunai.size
+        val isPartialBreakdown = uiState.salesHasMore && !useServerBreakdown
+
         val piutangList = sales.filter { it.remainingBalance > 0L }
-        val piutangTotal = piutangList.sumOf { it.remainingBalance }
+        val piutangTotal = if (salesMeta.isFromServer && salesMeta.openReceivablesTotal > 0L && piutangList.isEmpty()) {
+            salesMeta.openReceivablesTotal
+        } else {
+            piutangList.sumOf { it.remainingBalance }
+        }
+        val piutangCount = if (piutangList.isNotEmpty()) maxOf(piutangList.size, salesMeta.openReceivablesCount) else salesMeta.openReceivablesCount
 
         listOf(
             TxKpiCardSpec(
                 title = "Total Penjualan",
                 value = FormatUtils.formatRupiah(totalAll),
-                subtitle = "${valid.size} nota aktif",
+                subtitle = "${FormatUtils.formatNumber(totalCountDisplay)} nota ($periodLabel)",
                 iconRes = FluentIcons.ReceiptRegular,
                 iconTint = colors.accentBlue,
                 iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
@@ -156,8 +217,12 @@ fun SalesScreen(
             ),
             TxKpiCardSpec(
                 title = "Metode Tunai",
-                value = FormatUtils.formatRupiah(tunai.sumOf { it.total }),
-                subtitle = "${tunai.size} transaksi",
+                value = FormatUtils.formatRupiah(cashValue),
+                subtitle = when {
+                    useServerBreakdown && cashCount == 0 && cashValue > 0L -> "Total Tunai ($periodLabel)"
+                    isPartialBreakdown -> "${FormatUtils.formatNumber(cashCount)} trx termuat"
+                    else -> "${FormatUtils.formatNumber(cashCount)} transaksi"
+                },
                 iconRes = FluentIcons.Money,
                 iconTint = colors.emeraldText,
                 iconBg = colors.emeraldBg,
@@ -168,20 +233,24 @@ fun SalesScreen(
             ),
             TxKpiCardSpec(
                 title = "Non-Tunai",
-                value = FormatUtils.formatRupiah(nonTunai.sumOf { it.total }),
-                subtitle = "${nonTunai.size} QRIS/TF/Debit",
+                value = FormatUtils.formatRupiah(nonCashValue),
+                subtitle = when {
+                    useServerBreakdown && nonCashCount == 0 && nonCashValue > 0L -> "QRIS / TF / Debit"
+                    isPartialBreakdown -> "${FormatUtils.formatNumber(nonCashCount)} trx termuat"
+                    else -> "${FormatUtils.formatNumber(nonCashCount)} QRIS/TF/Debit"
+                },
                 iconRes = FluentIcons.Wallet,
                 iconTint = colors.indigoText,
                 iconBg = colors.indigoBg,
                 subtitleDotColor = colors.indigoText,
-                isActive = uiState.salesTab == SalesTab.HISTORY && uiState.salesMethodFilter == "QRIS",
+                isActive = uiState.salesTab == SalesTab.HISTORY && (uiState.salesMethodFilter == "Non-Tunai" || uiState.salesMethodFilter == "QRIS"),
                 testTag = "kpi_sales_noncash",
-                onClick = { onQuickFilterMethod("QRIS") }
+                onClick = { onQuickFilterMethod("Non-Tunai") }
             ),
             TxKpiCardSpec(
                 title = "Kredit / Piutang",
                 value = FormatUtils.formatRupiah(piutangTotal),
-                subtitle = "${piutangList.size} belum lunas",
+                subtitle = "${FormatUtils.formatNumber(piutangCount)} belum lunas",
                 iconRes = FluentIcons.WarningFilled,
                 iconTint = if (piutangTotal > 0L) colors.amberText else colors.emeraldText,
                 iconBg = if (piutangTotal > 0L) colors.amberBg else colors.emeraldBg,
@@ -193,10 +262,13 @@ fun SalesScreen(
         )
     }
 
-    val openReceivableCount = remember(sales) { sales.count { it.remainingBalance > 0L } }
-    val subTabs = remember(sales.size, saleReturns.size, openReceivableCount) {
+    val openReceivableCount = remember(sales, salesMeta) {
+        val localCount = sales.count { it.remainingBalance > 0L }
+        if (localCount > 0) maxOf(localCount, salesMeta.openReceivablesCount) else salesMeta.openReceivablesCount
+    }
+    val subTabs = remember(totalKnownSalesCount, saleReturns.size, openReceivableCount) {
         listOf(
-            TxSubTabSpec(SalesTab.HISTORY, "Riwayat", sales.size),
+            TxSubTabSpec(SalesTab.HISTORY, "Riwayat", totalKnownSalesCount),
             TxSubTabSpec(SalesTab.RETURNS, "Retur Jual", saleReturns.size),
             TxSubTabSpec(SalesTab.RECEIVABLES, "Piutang", openReceivableCount)
         )
@@ -220,8 +292,8 @@ fun SalesScreen(
     }
 
     // Infinite scroll otomatis saat mendekati akhir daftar Riwayat Penjualan
-    LaunchedEffect(listState, uiState.salesTab, uiState.salesHasMore, uiState.isSalesLoadingMore, filteredSales.size) {
-        if (uiState.salesTab != SalesTab.HISTORY || !uiState.salesHasMore || uiState.isSalesLoadingMore) return@LaunchedEffect
+    LaunchedEffect(listState, uiState.salesTab, uiState.salesHasMore, uiState.isSalesLoadingMore, uiState.isSalesExhaustingSearch, filteredSales.size) {
+        if (uiState.salesTab != SalesTab.HISTORY || !uiState.salesHasMore || uiState.isSalesLoadingMore || uiState.isSalesExhaustingSearch) return@LaunchedEffect
         snapshotFlow {
             val layoutInfo = listState.layoutInfo
             val total = layoutInfo.totalItemsCount
@@ -230,7 +302,7 @@ fun SalesScreen(
         }
             .distinctUntilChanged()
             .collect { nearEnd ->
-                if (nearEnd && uiState.salesHasMore && !uiState.isSalesLoadingMore) {
+                if (nearEnd && uiState.salesHasMore && !uiState.isSalesLoadingMore && !uiState.isSalesExhaustingSearch) {
                     onLoadMoreSales()
                 }
             }
@@ -268,28 +340,56 @@ fun SalesScreen(
                 SalesTab.RETURNS -> "Cari no. retur, nota asal, pelanggan..."
                 SalesTab.RECEIVABLES -> "Cari no. nota / pelanggan piutang..."
             }
-            val totalKnown = maxOf(sales.size, uiState.salesTotalCount)
+            val totalKnown = maxOf(sales.size, uiState.salesTotalCount, uiState.salesMeta.totalCount)
             val countText = when (uiState.salesTab) {
-                SalesTab.HISTORY -> "Menampilkan ${filteredSales.size} dari $totalKnown nota • Tahan untuk multi-pilih"
-                SalesTab.RETURNS -> "Menampilkan ${filteredReturns.size} dokumen retur jual • Tahan untuk ekspor CSV"
-                SalesTab.RECEIVABLES -> "Menampilkan ${filteredReceivables.size} faktur piutang • Ketuk untuk bayar cicilan"
+                SalesTab.HISTORY -> "Menampilkan ${FormatUtils.formatNumber(filteredSales.size)} dari ${FormatUtils.formatNumber(totalKnown)} nota ($periodLabel) • Tahan untuk multi-pilih"
+                SalesTab.RETURNS -> "Menampilkan ${FormatUtils.formatNumber(filteredReturns.size)} dokumen retur jual • Tahan untuk ekspor CSV"
+                SalesTab.RECEIVABLES -> "Menampilkan ${FormatUtils.formatNumber(filteredReceivables.size)} faktur piutang • Ketuk untuk bayar cicilan"
             }
-            FluentStickySearchHeader(
-                searchValue = uiState.salesSearch,
-                onSearchChange = onSearchChange,
-                searchPlaceholder = placeholder,
-                activeFilterCount = uiState.activeSalesFilterCount,
-                onOpenFilterDrawer = onOpenFilterDrawer,
-                isSelectionMode = uiState.isSalesSelectionMode,
-                selectedCount = uiState.selectedSalesIds.size,
-                allVisibleSelected = allVisibleSelected,
-                onToggleSelectAll = { onSelectAllVisible(visibleSelectableIds) },
-                onClearSelection = onClearSelection,
-                onViewSelected = onViewSelected,
-                countSubtitle = countText,
-                filterButtonTestTag = "sales_filter_drawer_button",
-                selectionHeaderTestTag = "sales_selection_header"
-            )
+            Column {
+                FluentStickySearchHeader(
+                    searchValue = uiState.salesSearch,
+                    onSearchChange = onSearchChange,
+                    searchPlaceholder = placeholder,
+                    activeFilterCount = uiState.activeSalesFilterCount,
+                    onOpenFilterDrawer = onOpenFilterDrawer,
+                    isSelectionMode = uiState.isSalesSelectionMode,
+                    selectedCount = uiState.selectedSalesIds.size,
+                    allVisibleSelected = allVisibleSelected,
+                    onToggleSelectAll = { onSelectAllVisible(visibleSelectableIds) },
+                    onClearSelection = onClearSelection,
+                    onViewSelected = onViewSelected,
+                    countSubtitle = countText,
+                    filterButtonTestTag = "sales_filter_drawer_button",
+                    selectionHeaderTestTag = "sales_selection_header"
+                )
+                AnimatedVisibility(visible = uiState.isSalesRefreshing || uiState.isSalesExhaustingSearch) {
+                    val statusMsg = if (uiState.isSalesExhaustingSearch) {
+                        "Memindai halaman berikutnya (${FormatUtils.formatNumber(sales.size)}/${FormatUtils.formatNumber(totalKnown)}) untuk pencarian menyeluruh..."
+                    } else {
+                        "Menyegarkan penjualan ($periodLabel)..."
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = statusMsg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accentBlue,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
 
         if (isSyncing) {
@@ -325,7 +425,7 @@ fun SalesScreen(
                                 .animateItem()
                         )
                     }
-                    if (uiState.isSalesLoadingMore) {
+                    if (uiState.isSalesLoadingMore || uiState.isSalesExhaustingSearch) {
                         item(key = "sales_loading_more") {
                             Row(
                                 modifier = Modifier
@@ -340,9 +440,28 @@ fun SalesScreen(
                                 )
                                 Spacer(modifier = Modifier.padding(horizontal = 5.dp))
                                 Text(
-                                    text = "Memuat transaksi berikutnya...",
+                                    text = if (uiState.isSalesExhaustingSearch) {
+                                        "Memindai transaksi berikutnya..."
+                                    } else {
+                                        "Memuat transaksi berikutnya..."
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else if (uiState.salesSearchAutoCapReached && uiState.salesHasMore) {
+                        item(key = "sales_continue_scan_btn") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                FluentSecondaryButton(
+                                    text = "Lanjutkan Pindai Halaman Berikutnya",
+                                    onClick = onContinueSearchScan,
+                                    modifier = Modifier.testTag("sales_continue_scan_button")
                                 )
                             }
                         }
@@ -356,7 +475,8 @@ fun SalesScreen(
                             ) {
                                 FluentSecondaryButton(
                                     text = "Muat Halaman Berikutnya",
-                                    onClick = onLoadMoreSales
+                                    onClick = onLoadMoreSales,
+                                    modifier = Modifier.testTag("sales_load_more_button")
                                 )
                             }
                         }
@@ -369,7 +489,7 @@ fun SalesScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Semua ${sales.size} transaksi penjualan telah dimuat",
+                                    text = "Semua ${FormatUtils.formatNumber(sales.size)} transaksi penjualan ($periodLabel) telah dimuat",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -418,6 +538,7 @@ fun SalesScreen(
                             selected = isSelected,
                             selectionMode = uiState.isSalesSelectionMode,
                             showReceivableFocus = true,
+                            receivableMeta = uiState.receivableMetaById[sale.id],
                             onToggleSelection = { onToggleSelection(sale.id) },
                             onClick = {
                                 if (uiState.isSalesSelectionMode) onToggleSelection(sale.id)
@@ -441,13 +562,17 @@ private fun SaleTransactionCard(
     selected: Boolean,
     selectionMode: Boolean,
     showReceivableFocus: Boolean,
+    receivableMeta: ReceivableCreditMeta? = null,
     onToggleSelection: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = FluentTheme.colors
-    val isOverdue = sale.remainingBalance > 0L && sale.dueDateIso.isNotBlank() && sale.dueDateIso < FilterDateUtils.REFERENCE_TODAY_ISO
+    val isOverdue = sale.remainingBalance > 0L && (
+        receivableMeta?.isOverdue == true ||
+            (sale.dueDateIso.isNotBlank() && sale.dueDateIso < FilterDateUtils.REFERENCE_TODAY_ISO)
+        )
     val statusLabel = if (isOverdue) "Jatuh Tempo" else sale.status
     val (badgeText, badgeBg) = when (statusLabel) {
         "Lunas" -> colors.emeraldText to colors.emeraldBg
@@ -529,12 +654,48 @@ private fun SaleTransactionCard(
                     )
                     Text(
                         text = FormatUtils.formatRupiah(displayAmount),
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
                         color = amountColor
                     )
                 }
-                if (!showReceivableFocus && sale.remainingBalance > 0L) {
+                if (showReceivableFocus && receivableMeta != null && (receivableMeta.jmlCicilan > 0 || receivableMeta.nextDueDate.isNotBlank() || receivableMeta.nextInstallmentAmount > 0L)) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (receivableMeta.jmlCicilan > 0) {
+                            StatusBadge(
+                                text = "${receivableMeta.cicilanTerbayar}/${receivableMeta.jmlCicilan} cicilan",
+                                textColor = if (receivableMeta.cicilanTerbayar >= receivableMeta.jmlCicilan) colors.emeraldText else colors.accentBlue,
+                                backgroundColor = if (receivableMeta.cicilanTerbayar >= receivableMeta.jmlCicilan) colors.emeraldBg else colors.navPillActiveBg.copy(alpha = 0.72f)
+                            )
+                        }
+                        val nextInfo = buildString {
+                            if (receivableMeta.nextSetoranKe > 0) append("#${receivableMeta.nextSetoranKe} ")
+                            if (receivableMeta.nextDueDate.isNotBlank()) {
+                                append("JT ")
+                                append(FilterDateUtils.formatShortDate(receivableMeta.nextDueDate))
+                            }
+                            if (receivableMeta.nextInstallmentAmount > 0L) {
+                                if (isNotEmpty()) append(" • ")
+                                append(FormatUtils.formatRupiah(receivableMeta.nextInstallmentAmount))
+                            }
+                        }.trim()
+                        if (nextInfo.isNotBlank() && sale.remainingBalance > 0L) {
+                            Text(
+                                text = nextInfo,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = if (isOverdue) colors.roseText else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                } else if (!showReceivableFocus && sale.remainingBalance > 0L) {
                     Spacer(modifier = Modifier.height(4.dp))
                     StatusBadge(
                         text = "Sisa Piutang ${FormatUtils.formatRupiah(sale.remainingBalance)}",

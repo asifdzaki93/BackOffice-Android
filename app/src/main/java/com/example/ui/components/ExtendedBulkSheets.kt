@@ -85,9 +85,10 @@ fun CustomerExtendExpiredSheetContent(
     onCancel: () -> Unit,
     onConfirm: (addMonths: Int?, newExpiredDate: String?) -> Unit
 ) {
+    val defaultExpiry = remember { com.example.ui.FilterDateUtils.plusMonthsIso(months = 12) }
     var modeAddMonths by remember { mutableStateOf(true) }
     var months by remember { mutableIntStateOf(12) }
-    var customDate by remember { mutableStateOf("2027-12-31") }
+    var customDate by remember { mutableStateOf(defaultExpiry) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -130,7 +131,7 @@ fun CustomerExtendExpiredSheetContent(
         } else {
             FluentFormSection(title = "Tanggal Expired Baru") {
                 FluentFieldLabel("Format YYYY-MM-DD", required = true)
-                FluentTextBox(value = customDate, onValueChange = { customDate = it }, placeholder = "2027-12-31")
+                FluentTextBox(value = customDate, onValueChange = { customDate = it }, placeholder = defaultExpiry)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -140,7 +141,7 @@ fun CustomerExtendExpiredSheetContent(
                 leadingIcon = FluentIcons.Calendar,
                 onClick = {
                     if (!modeAddMonths && !Regex("\\d{4}-\\d{2}-\\d{2}").matches(customDate.trim())) {
-                        errorMsg = "Gunakan format tanggal YYYY-MM-DD (contoh: 2027-12-31)."
+                        errorMsg = "Gunakan format tanggal YYYY-MM-DD (contoh: $defaultExpiry)."
                     } else {
                         onConfirm(
                             if (modeAddMonths) months else null,
@@ -360,9 +361,9 @@ fun BulkReceiveWarehouseSheetContent(
     onConfirm: (warehouseNameOrCode: String) -> Unit
 ) {
     val options = remember(warehouseOptions) {
-        warehouseOptions.ifEmpty { listOf("Gudang Utama", "Gudang Toko", "Gudang Cadangan") }
+        warehouseOptions.filter { it.isNotBlank() }.distinct()
     }
-    var selectedWarehouse by remember(options) { mutableStateOf(options.first()) }
+    var selectedWarehouse by remember(options) { mutableStateOf(options.firstOrNull().orEmpty()) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Column {
@@ -374,13 +375,20 @@ fun BulkReceiveWarehouseSheetContent(
             )
         }
         FluentFormSection(title = "Gudang Penerimaan") {
-            FluentFieldLabel("Gudang Tujuan", required = true)
-            FluentDropdownChip(
-                selectedLabel = selectedWarehouse,
-                options = options,
-                onSelect = { selectedWarehouse = it },
-                modifier = Modifier.fillMaxWidth()
-            )
+            FluentFieldLabel("Gudang Tujuan")
+            if (options.isNotEmpty()) {
+                FluentDropdownChip(
+                    selectedLabel = selectedWarehouse.ifBlank { options.first() },
+                    options = options,
+                    onSelect = { selectedWarehouse = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                FluentInfoBar(
+                    message = "Daftar gudang belum termuat dari database. Server akan menggunakan gudang default.",
+                    severity = InfoBarSeverity.INFO
+                )
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             FluentSecondaryButton("Batal", onClick = onCancel, modifier = Modifier.weight(1f))

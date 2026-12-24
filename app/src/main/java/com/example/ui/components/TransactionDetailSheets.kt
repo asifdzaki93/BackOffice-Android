@@ -15,6 +15,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,23 +31,36 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.BilyetGiroEntity
 import com.example.data.InstallmentPaymentEntity
+import com.example.data.MasterItemEntity
 import com.example.data.PurchaseOrderEntity
+import com.example.data.PurchasePriceHistoryEntity
 import com.example.data.SaleEntity
+import com.example.data.TransactionLineItem
 import com.example.data.TransactionReturnEntity
+import com.example.data.ai.ReceiptMasterMatcher
+import com.example.data.api.InstallmentScheduleRow
+import com.example.data.api.KasirDtoMappers
+import com.example.data.api.ReceivablePaymentRules
+import com.example.data.api.SaleCreditSummary
 import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
 import com.example.ui.theme.FluentAmber
 import com.example.ui.theme.FluentEmerald
 import com.example.ui.theme.FluentRose
 import com.example.ui.theme.FluentTheme
+import java.util.Locale
 
 @Composable
 fun EnhancedSaleDetailSheet(
     sale: SaleEntity,
     installments: List<InstallmentPaymentEntity>,
+    catalogItems: List<MasterItemEntity> = emptyList(),
+    creditSummary: SaleCreditSummary? = null,
+    scheduleRows: List<InstallmentScheduleRow> = emptyList(),
     onPrintPdf: () -> Unit,
     onOpenReturn: () -> Unit,
     onOpenInstallment: () -> Unit,
+    onPayInstallmentRow: ((InstallmentScheduleRow) -> Unit)? = null,
     onClose: () -> Unit
 ) {
     val colors = FluentTheme.colors
@@ -51,6 +69,12 @@ fun EnhancedSaleDetailSheet(
         "Belum Lunas", "Pending" -> colors.amberText to colors.amberBg
         else -> colors.roseText to colors.roseBg
     }
+    val priceByNormName = androidx.compose.runtime.remember(catalogItems) {
+        catalogItems.filter { it.price > 0L }.associate {
+            ReceiptMasterMatcher.normalizeEntityName(it.name) to it.price
+        }
+    }
+    val lines = androidx.compose.runtime.remember(sale.itemsSummary) { sale.lineItems }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
@@ -78,19 +102,39 @@ fun EnhancedSaleDetailSheet(
             FluentInfoBar("Catatan: ${sale.notes}", InfoBarSeverity.INFO)
         }
 
-        FluentFormSection(title = "Daftar Barang (${sale.itemsList.size})") {
-            sale.itemsList.forEachIndexed { idx, line ->
-                if (idx > 0) HorizontalDivider(color = colors.dividerColor)
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(line, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    Text("Tercatat", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = colors.emeraldText)
+        FluentFormSection(title = "Struk Penjualan (${lines.size})") {
+            if (lines.isEmpty()) {
+                Text(
+                    text = "Tidak ada rincian item spesifik.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                lines.forEachIndexed { idx, line ->
+                    if (idx > 0) HorizontalDivider(color = colors.dividerColor)
+                    val realizedUnit = line.resolvedUnitPrice
+                    val realizedTotal = line.resolvedLineTotal
+                    val fallbackUnit = if (realizedUnit == null && realizedTotal == null) {
+                        resolveFallbackPrice(line.name, priceByNormName)
+                    } else null
+                    val displayUnit = realizedUnit ?: fallbackUnit
+                    val displayTotal = realizedTotal ?: displayUnit?.let { it * line.qty }
+                    ReceiptDetailLineRow(
+                        line = line,
+                        unitPrice = displayUnit,
+                        lineTotal = displayTotal,
+                        isEstimate = realizedUnit == null && fallbackUnit != null
+                    )
                 }
             }
         }
+
+        val effectiveRemaining = creditSummary?.let { cs ->
+            if (cs.sisaPiutang > 0L || sale.status == "Lunas") cs.sisaPiutang else sale.remainingBalance
+        } ?: sale.remainingBalance
+        val effectivePaid = creditSummary?.let { cs ->
+            if (cs.sudahDibayar > 0L || sale.status == "Lunas") cs.sudahDibayar else sale.paidAmount
+        } ?: sale.paidAmount
 
         FluentFormSection(title = "Ringkasan Pembayaran") {
             if (sale.discount > 0L) {
@@ -100,19 +144,70 @@ fun EnhancedSaleDetailSheet(
                 TxSummaryRow("Pajak (PPN)", "+ ${FormatUtils.formatRupiah(sale.tax)}", MaterialTheme.colorScheme.onSurfaceVariant)
             }
             TxSummaryRow("Total Transaksi", FormatUtils.formatRupiah(sale.total), colors.accentBlue, bold = true)
-            if (sale.isReceivable || sale.remainingBalance > 0L) {
+            if (creditSummary?.hasInitialPaymentBreakdown == true) {
                 HorizontalDivider(color = colors.dividerColor)
-                TxSummaryRow("Sudah Dibayar", FormatUtils.formatRupiah(sale.paidAmount), colors.emeraldText)
+                if (creditSummary.nilaiTunai > 0L) {
+                    TxSummaryRow("Tunai", FormatUtils.formatRupiah(creditSummary.nilaiTunai), colors.emeraldText)
+                }
+                if (creditSummary.nilaiKartu > 0L) {
+                    val cardLabel = if (creditSummary.jenisKartu.isNotBlank()) "Kartu / ${creditSummary.jenisKartu}" else "Kartu / QRIS"
+                    TxSummaryRow(cardLabel, FormatUtils.formatRupiah(creditSummary.nilaiKartu), colors.emeraldText)
+                }
+                if (creditSummary.adminKartuNilai > 0L) {
+                    val pctText = if (creditSummary.adminKartuPersen > 0.0) {
+                        " (${formatPctCompact(creditSummary.adminKartuPersen)}%)"
+                    } else ""
+                    TxSummaryRow("Admin Kartu$pctText", FormatUtils.formatRupiah(creditSummary.adminKartuNilai), MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (creditSummary.nilaiVoucher > 0L) {
+                    val vLabel = if (creditSummary.kodeVoucher.isNotBlank()) "Voucher (${creditSummary.kodeVoucher})" else "Voucher"
+                    TxSummaryRow(vLabel, FormatUtils.formatRupiah(creditSummary.nilaiVoucher), colors.emeraldText)
+                }
+                if (creditSummary.nilaiPoin > 0L) {
+                    val pLabel = if (creditSummary.poinTukar > 0) "Tukar Poin (${creditSummary.poinTukar} pt)" else "Tukar Poin"
+                    TxSummaryRow(pLabel, FormatUtils.formatRupiah(creditSummary.nilaiPoin), colors.emeraldText)
+                }
+            }
+            val isNonCashSettled = sale.status == "Lunas" &&
+                effectivePaid > 0L &&
+                creditSummary?.hasInitialPaymentBreakdown != true &&
+                KasirDtoMappers.classifyPaymentMethod(sale.method) != KasirDtoMappers.PaymentBucket.CASH
+            if (sale.isReceivable || effectiveRemaining > 0L) {
+                HorizontalDivider(color = colors.dividerColor)
+                TxSummaryRow("Sudah Dibayar", FormatUtils.formatRupiah(effectivePaid), colors.emeraldText)
                 TxSummaryRow(
                     label = "Sisa Piutang",
-                    value = FormatUtils.formatRupiah(sale.remainingBalance),
-                    color = if (sale.remainingBalance > 0L) colors.roseText else colors.emeraldText,
+                    value = FormatUtils.formatRupiah(effectiveRemaining),
+                    color = if (effectiveRemaining > 0L) colors.roseText else colors.emeraldText,
                     bold = true
                 )
+            } else if (isNonCashSettled) {
+                HorizontalDivider(color = colors.dividerColor)
+                TxSummaryRow("Dibayar (${sale.method})", FormatUtils.formatRupiah(effectivePaid), colors.emeraldText)
             }
         }
 
-        if (installments.isNotEmpty() || sale.isReceivable) {
+        val expectedCreditTotal = creditSummary?.totalKredit?.takeIf { it > 0L } ?: sale.total
+        if (effectivePaid > expectedCreditTotal && expectedCreditTotal > 0L) {
+            FluentInfoBar(
+                message = "Total pembayaran tercatat (${FormatUtils.formatRupiah(effectivePaid)}) melebihi total kredit (${FormatUtils.formatRupiah(expectedCreditTotal)}). Periksa riwayat transaksi di server.",
+                severity = InfoBarSeverity.WARNING
+            )
+        }
+
+        if (creditSummary?.hasCreditInfo == true) {
+            CreditDetailSummarySection(creditSummary = creditSummary, sale = sale)
+        }
+
+        if (scheduleRows.isNotEmpty()) {
+            InstallmentScheduleSection(
+                title = "Jadwal & Riwayat Cicilan (${scheduleRows.count { it.isPaid }}/${scheduleRows.size} lunas)",
+                dueDateIso = creditSummary?.tglJatuhTempo?.ifBlank { sale.dueDateIso } ?: sale.dueDateIso,
+                rows = scheduleRows,
+                canPay = sale.status != "Batal" && onPayInstallmentRow != null,
+                onPayRow = { row -> onPayInstallmentRow?.invoke(row) }
+            )
+        } else if (installments.isNotEmpty() || sale.isReceivable) {
             TxInstallmentHistorySection(
                 title = "Jadwal & Riwayat Cicilan Piutang",
                 dueDateIso = sale.dueDateIso,
@@ -121,7 +216,8 @@ fun EnhancedSaleDetailSheet(
         }
 
         // Aksi operasional lengkap
-        if (sale.remainingBalance > 0L && sale.status != "Batal") {
+        val hasUnpaidSchedule = scheduleRows.any { !it.isPaid }
+        if ((effectiveRemaining > 0L || hasUnpaidSchedule) && sale.status != "Batal") {
             FluentPrimaryButton(
                 text = "Bayar Cicilan Piutang",
                 leadingIcon = FluentIcons.Money,
@@ -159,16 +255,38 @@ fun EnhancedSaleDetailSheet(
 @Composable
 fun ReturnDetailSheet(
     ret: TransactionReturnEntity,
+    onLoadDetail: (suspend () -> com.example.data.api.ReturnDetailData?)? = null,
     onJumpToRef: () -> Unit,
     onPrintPdf: () -> Unit,
     onClose: () -> Unit
 ) {
     val colors = FluentTheme.colors
+    val alias = FluentTheme.alias
     val isSaleReturn = ret.returnType == "SALE"
     val refActionTitle = if (isSaleReturn) "Buka Nota Asal" else "Buka Pembelian Asal"
     val partyLabel = if (isSaleReturn) "Pelanggan" else "Pemasok"
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    var liveDetail by remember(ret.id) { mutableStateOf<com.example.data.api.ReturnDetailData?>(null) }
+    var isLoadingDetail by remember(ret.id) { mutableStateOf(onLoadDetail != null) }
+
+    LaunchedEffect(ret.id) {
+        if (onLoadDetail != null) {
+            isLoadingDetail = true
+            liveDetail = onLoadDetail()
+            isLoadingDetail = false
+        }
+    }
+
+    val effectiveRef = liveDetail?.refNo?.takeIf { it.isNotBlank() && it != "-" } ?: ret.refNumber
+    val effectiveParty = liveDetail?.partyName?.takeIf { it.isNotBlank() } ?: ret.partyName
+    val effectiveDate = liveDetail?.dateIso?.takeIf { it.isNotBlank() } ?: ret.dateIso
+    val effectiveStatus = liveDetail?.status?.takeIf { it.isNotBlank() } ?: ret.status
+    val effectiveTotal = liveDetail?.total?.takeIf { it > 0L } ?: ret.total
+    val effectiveReason = liveDetail?.reason?.takeIf { it.isNotBlank() } ?: ret.reason
+    val settlementMethod = liveDetail?.settlementMethod.orEmpty()
+    val liveItems = liveDetail?.items.orEmpty()
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -181,44 +299,101 @@ fun ReturnDetailSheet(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "$partyLabel: ${ret.partyName} • ${FilterDateUtils.formatShortDate(ret.dateIso)}",
+                    text = "$partyLabel: $effectiveParty • ${FilterDateUtils.formatShortDate(effectiveDate)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            StatusBadge(text = ret.status, textColor = colors.emeraldText, backgroundColor = colors.emeraldBg)
+            StatusBadge(text = effectiveStatus, textColor = colors.emeraldText, backgroundColor = colors.emeraldBg)
         }
 
         JumpToRefLinkCard(
             title = refActionTitle,
-            refNumber = ret.refNumber,
+            refNumber = effectiveRef,
             onClick = onJumpToRef
         )
 
-        if (ret.reason.isNotBlank()) {
-            FluentInfoBar("Alasan Retur: ${ret.reason}", InfoBarSeverity.WARNING)
-        }
-
-        FluentFormSection(title = "Barang Diretur (${ret.itemsList.size})") {
-            ret.itemsList.forEachIndexed { idx, line ->
-                if (idx > 0) HorizontalDivider(color = colors.dividerColor)
+        if (settlementMethod.isNotBlank()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = alias.neutralBackground1,
+                border = BorderStroke(1.dp, alias.neutralStroke2)
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(line, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     Text(
-                        text = if (isSaleReturn) "+Stok" else "-Stok",
+                        text = if (isSaleReturn) "Metode Refund" else "Metode Penyelesaian",
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isSaleReturn) colors.emeraldText else colors.amberText
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    StatusBadge(
+                        text = settlementMethod,
+                        textColor = alias.brandForeground1,
+                        backgroundColor = alias.brandBackground2.copy(alpha = 0.55f)
                     )
                 }
             }
         }
 
+        if (effectiveReason.isNotBlank()) {
+            FluentInfoBar("Alasan Retur: $effectiveReason", InfoBarSeverity.WARNING)
+        }
+
+        FluentFormSection(title = "Barang Diretur (${if (liveItems.isNotEmpty()) liveItems.size else ret.itemsList.size})") {
+            if (isLoadingDetail && liveItems.isEmpty() && ret.itemsList.isEmpty()) {
+                Text(
+                    text = "Memuat rincian barang retur...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else if (liveItems.isNotEmpty()) {
+                liveItems.forEachIndexed { idx, line ->
+                    if (idx > 0) HorizontalDivider(color = colors.dividerColor)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(line.namaBarang, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = "${formatCompactQty(line.qty)} ${line.satuan} × ${FormatUtils.formatRupiah(line.harga)}".trim(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = FormatUtils.formatRupiah(line.subtotal),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            } else {
+                ret.itemsList.forEachIndexed { idx, line ->
+                    if (idx > 0) HorizontalDivider(color = colors.dividerColor)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(line, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Text(
+                            text = if (isSaleReturn) "+Stok" else "-Stok",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isSaleReturn) colors.emeraldText else colors.amberText
+                        )
+                    }
+                }
+            }
+        }
+
         FluentFormSection {
-            TxSummaryRow("Total Nilai Retur", FormatUtils.formatRupiah(ret.total), colors.roseText, bold = true)
+            TxSummaryRow("Total Nilai Retur", FormatUtils.formatRupiah(effectiveTotal), colors.roseText, bold = true)
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -241,6 +416,8 @@ fun ReturnDetailSheet(
 fun EnhancedPoDetailSheet(
     po: PurchaseOrderEntity,
     installments: List<InstallmentPaymentEntity>,
+    catalogItems: List<MasterItemEntity> = emptyList(),
+    priceHistory: List<PurchasePriceHistoryEntity> = emptyList(),
     onReceiveGrn: () -> Unit,
     onDeletePending: () -> Unit,
     onOpenReturn: () -> Unit,
@@ -254,6 +431,25 @@ fun EnhancedPoDetailSheet(
         "Diterima" -> colors.emeraldText to colors.emeraldBg
         "Dikirim" -> colors.accentBlue to colors.navPillActiveBg
         else -> colors.amberText to colors.amberBg
+    }
+    val lines = androidx.compose.runtime.remember(po.itemsSummary) { po.lineItems }
+    val historyByNormName = androidx.compose.runtime.remember(priceHistory) {
+        priceHistory.filter { it.lastUnitPrice > 0L }.associate {
+            ReceiptMasterMatcher.normalizeEntityName(it.itemName) to it.lastUnitPrice
+        }
+    }
+    val costByNormName = androidx.compose.runtime.remember(catalogItems) {
+        catalogItems.filter { it.cost > 0L }.associate {
+            ReceiptMasterMatcher.normalizeEntityName(it.name) to it.cost
+        }
+    }
+    val computedLinesTotal = androidx.compose.runtime.remember(lines, historyByNormName, costByNormName, isReceived) {
+        lines.mapNotNull { line ->
+            val resolvedUnit = line.resolvedUnitPrice
+                ?: resolveFallbackPrice(line.name, historyByNormName)
+                ?: resolveFallbackPrice(line.name, costByNormName)
+            line.resolvedLineTotal ?: resolvedUnit?.let { it * line.qty }
+        }.takeIf { it.isNotEmpty() }?.sum()
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -282,28 +478,54 @@ fun EnhancedPoDetailSheet(
             FluentInfoBar("Catatan: ${po.notes}", InfoBarSeverity.INFO)
         }
 
-        FluentFormSection(title = "Daftar Barang Pesanan (${po.itemsList.size})") {
-            if (po.itemsList.isEmpty()) {
+        FluentFormSection(
+            title = if (isReceived) {
+                "Struk Realisasi Pembelian (${lines.size})"
+            } else {
+                "Struk Estimasi Pesanan (${lines.size})"
+            }
+        ) {
+            if (lines.isEmpty()) {
                 Text(
                     text = "Tidak ada rincian item spesifik.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
-                po.itemsList.forEachIndexed { idx, line ->
+                lines.forEachIndexed { idx, line ->
                     if (idx > 0) HorizontalDivider(color = colors.dividerColor)
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(line, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        Text(
-                            text = if (isReceived) "Diterima" else "Dipesan",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isReceived) colors.emeraldText else colors.amberText
-                        )
+                    val realizedUnit = line.resolvedUnitPrice
+                    val realizedTotal = line.resolvedLineTotal
+                    val historyUnit = resolveFallbackPrice(line.name, historyByNormName)
+                    val catalogCost = resolveFallbackPrice(line.name, costByNormName)
+
+                    val displayUnit = if (isReceived) {
+                        realizedUnit ?: historyUnit ?: catalogCost
+                    } else {
+                        historyUnit ?: realizedUnit ?: catalogCost
                     }
+                    val displayTotal = if (isReceived && realizedTotal != null) {
+                        realizedTotal
+                    } else {
+                        displayUnit?.let { it * line.qty }
+                    }
+                    val isEstimateLine = if (isReceived) realizedUnit == null && realizedTotal == null && displayUnit != null else displayUnit != null
+
+                    ReceiptDetailLineRow(
+                        line = line,
+                        unitPrice = displayUnit,
+                        lineTotal = displayTotal,
+                        isEstimate = isEstimateLine
+                    )
+                }
+                if (computedLinesTotal != null && computedLinesTotal > 0L) {
+                    HorizontalDivider(color = colors.dividerColor)
+                    TxSummaryRow(
+                        label = if (isReceived) "Subtotal Realisasi Baris" else "Total Estimasi Beli Terakhir",
+                        value = FormatUtils.formatRupiah(computedLinesTotal),
+                        color = if (isReceived) colors.accentBlue else colors.amberText,
+                        bold = true
+                    )
                 }
             }
         }
@@ -517,6 +739,214 @@ private fun JumpToRefLinkCard(
     }
 }
 
+private fun formatPctCompact(value: Double): String {
+    return if (value % 1.0 == 0.0) {
+        value.toInt().toString()
+    } else {
+        String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+    }
+}
+
+@Composable
+private fun CreditDetailSummarySection(
+    creditSummary: SaleCreditSummary,
+    sale: SaleEntity
+) {
+    val colors = FluentTheme.colors
+    FluentFormSection(title = "Rincian Kredit & Biaya") {
+        if (creditSummary.piutangLalu > 0L) {
+            TxSummaryRow("Piutang Lalu", FormatUtils.formatRupiah(creditSummary.piutangLalu), MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (creditSummary.kreditPokok > 0L) {
+            TxSummaryRow("Kredit Pokok", FormatUtils.formatRupiah(creditSummary.kreditPokok), MaterialTheme.colorScheme.onSurface)
+        }
+        if (creditSummary.jenisJatuhTempo.isNotBlank()) {
+            TxSummaryRow("Jenis Jatuh Tempo", creditSummary.jenisJatuhTempo, MaterialTheme.colorScheme.onSurface)
+        }
+        val dueIso = creditSummary.tglJatuhTempo.ifBlank { sale.dueDateIso }
+        if (dueIso.isNotBlank()) {
+            TxSummaryRow("Jatuh Tempo Induk", FilterDateUtils.formatShortDate(dueIso), colors.amberText)
+        }
+        if (creditSummary.biayaAdminNilai > 0L || creditSummary.biayaAdminPersen > 0.0) {
+            val adminVal = buildString {
+                if (creditSummary.biayaAdminPersen > 0.0) {
+                    append(formatPctCompact(creditSummary.biayaAdminPersen))
+                    append("%")
+                }
+                if (creditSummary.biayaAdminPersen > 0.0 && creditSummary.biayaAdminNilai > 0L) append(" • ")
+                if (creditSummary.biayaAdminNilai > 0L) append(FormatUtils.formatRupiah(creditSummary.biayaAdminNilai))
+            }
+            TxSummaryRow("Biaya Admin Kredit", adminVal, MaterialTheme.colorScheme.onSurface)
+        }
+        if (creditSummary.jmlCicilan > 0) {
+            val progressText = if (creditSummary.cicilanTerbayar > 0) {
+                "${creditSummary.cicilanTerbayar}/${creditSummary.jmlCicilan} termin lunas"
+            } else {
+                "${creditSummary.jmlCicilan} termin"
+            }
+            TxSummaryRow("Tenor Cicilan", progressText, MaterialTheme.colorScheme.onSurface)
+        }
+        if (creditSummary.totalKredit > 0L) {
+            HorizontalDivider(color = colors.dividerColor)
+            TxSummaryRow("Total Kredit", FormatUtils.formatRupiah(creditSummary.totalKredit), colors.accentBlue, bold = true)
+        }
+    }
+}
+
+@Composable
+private fun InstallmentScheduleSection(
+    title: String,
+    dueDateIso: String,
+    rows: List<InstallmentScheduleRow>,
+    canPay: Boolean,
+    onPayRow: (InstallmentScheduleRow) -> Unit
+) {
+    val colors = FluentTheme.colors
+    val alias = FluentTheme.alias
+    FluentFormSection(title = title) {
+        if (dueDateIso.isNotBlank()) {
+            TxSummaryRow("Jatuh Tempo Pelunasan", FilterDateUtils.formatShortDate(dueDateIso), colors.amberText)
+        }
+        rows.forEachIndexed { idx, row ->
+            if (idx > 0 || dueDateIso.isNotBlank()) {
+                HorizontalDivider(color = colors.dividerColor)
+            }
+            val (statusText, statusBg) = when {
+                row.isPaid -> colors.emeraldText to colors.emeraldBg
+                row.isPartial -> colors.amberText to colors.amberBg
+                row.isOverdue || row.status.equals("Jatuh Tempo", ignoreCase = true) -> colors.roseText to colors.roseBg
+                else -> alias.neutralForeground2 to alias.neutralBackground3
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "Cicilan #${row.setoranKe}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = alias.neutralForeground1,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        StatusBadge(
+                            text = row.status,
+                            textColor = statusText,
+                            backgroundColor = statusBg
+                        )
+                    }
+                    Text(
+                        text = FormatUtils.formatRupiah(row.jmlTagihan),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = if (row.isPaid) colors.emeraldText else alias.neutralForeground1
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        val dateLine = buildString {
+                            if (row.tglJatuhTempo.isNotBlank()) {
+                                append("JT ")
+                                append(FilterDateUtils.formatShortDate(row.tglJatuhTempo))
+                            }
+                            if (row.tglBayar.isNotBlank()) {
+                                if (isNotEmpty()) append(" • ")
+                                append("Bayar ")
+                                append(FilterDateUtils.formatShortDate(row.tglBayar))
+                            }
+                            if (row.caraBayar.isNotBlank()) {
+                                if (isNotEmpty()) append(" • ")
+                                append(row.caraBayar)
+                            }
+                        }
+                        if (dateLine.isNotBlank()) {
+                            Text(
+                                text = dateLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (row.isPartial || (!row.isPaid && row.effectiveRemaining != row.jmlTagihan)) {
+                            Text(
+                                text = "Terbayar ${FormatUtils.formatRupiah(row.jmlBayar)} • Sisa ${FormatUtils.formatRupiah(row.effectiveRemaining)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.amberText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (row.potongan > 0L || row.denda > 0L) {
+                            val adjText = buildList {
+                                if (row.potongan > 0L) add("Potongan ${FormatUtils.formatRupiah(row.potongan)}")
+                                if (row.denda > 0L) add("Denda ${FormatUtils.formatRupiah(row.denda)}")
+                            }.joinToString(" • ")
+                            Text(
+                                text = adjText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        val cleanNote = ReceivablePaymentRules.cleanRedundantMethodNote(row.keterangan, row.caraBayar)
+                        if (cleanNote.isNotBlank()) {
+                            Text(
+                                text = cleanNote,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (canPay && !row.isPaid) {
+                        Surface(
+                            onClick = { onPayRow(row) },
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.emeraldBg,
+                            border = BorderStroke(1.dp, colors.emeraldText.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("pay_schedule_row_${row.setoranKe}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Bayar",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.emeraldText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun TxInstallmentHistorySection(
     title: String,
@@ -528,14 +958,27 @@ private fun TxInstallmentHistorySection(
         if (dueDateIso.isNotBlank()) {
             TxSummaryRow("Jatuh Tempo Pelunasan", FilterDateUtils.formatShortDate(dueDateIso), colors.amberText)
         }
-        if (installments.isEmpty()) {
+        val uniqueInstallments = androidx.compose.runtime.remember(installments) {
+            val deduped = installments.distinctBy { pay ->
+                val rawId = pay.id.trim()
+                if (rawId.isNotBlank()) "id:$rawId"
+                else "sig:${pay.dateIso}|${pay.amount}|${pay.method.lowercase()}|${pay.notes.trim().lowercase()}"
+            }
+            val hasScheduleLabels = deduped.any { it.notes.contains("Cicilan #", ignoreCase = true) || it.id.contains("-C") }
+            if (hasScheduleLabels) {
+                deduped.sortedWith(compareBy<InstallmentPaymentEntity>({ it.dateIso }, { it.id }))
+            } else {
+                deduped
+            }
+        }
+        if (uniqueInstallments.isEmpty()) {
             Text(
                 text = "Belum ada catatan pembayaran cicilan.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         } else {
-            installments.forEachIndexed { idx, pay ->
+            uniqueInstallments.forEachIndexed { idx, pay ->
                 if (idx > 0 || dueDateIso.isNotBlank()) HorizontalDivider(color = colors.dividerColor)
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -586,9 +1029,75 @@ private fun TxSummaryRow(
         )
         Text(
             text = value,
-            style = if (bold) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+            style = (if (bold) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall)
+                .copy(fontFeatureSettings = "tnum"),
             fontWeight = if (bold) FontWeight.Bold else FontWeight.SemiBold,
             color = color
+        )
+    }
+}
+
+private fun resolveFallbackPrice(
+    itemName: String,
+    priceByNormName: Map<String, Long>
+): Long? {
+    if (priceByNormName.isEmpty()) return null
+    val norm = ReceiptMasterMatcher.normalizeEntityName(itemName)
+    if (norm.isBlank()) return null
+    priceByNormName[norm]?.let { return it }
+    return priceByNormName.entries.firstOrNull { (k, _) ->
+        k.isNotBlank() && (k.contains(norm) || norm.contains(k))
+    }?.value
+}
+
+@Composable
+private fun ReceiptDetailLineRow(
+    line: TransactionLineItem,
+    unitPrice: Long?,
+    lineTotal: Long?,
+    isEstimate: Boolean
+) {
+    val alias = FluentTheme.alias
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(
+                text = line.name,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = alias.neutralForeground1,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            val multiplierText = buildString {
+                if (isEstimate) append("Est. ")
+                append(line.qty)
+                append(" × ")
+                append(unitPrice?.let { FormatUtils.formatRupiah(it) } ?: "—")
+            }
+            Text(
+                text = multiplierText,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(
+            text = lineTotal?.let { FormatUtils.formatRupiah(it) } ?: "—",
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.SemiBold,
+            color = if (lineTotal != null) alias.neutralForeground1 else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

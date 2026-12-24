@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -134,6 +135,7 @@ fun ReportFilterBottomSheet(
                             }
                         )
                         if (filter.period == ReportPeriod.CUSTOM) {
+                            val (monthStart, todayEnd) = remember { com.example.ui.FilterDateUtils.currentMonthRange() }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -143,7 +145,7 @@ fun ReportFilterBottomSheet(
                                     FluentTextBox(
                                         value = filter.fromDateIso,
                                         onValueChange = { onUpdateFilter(filter.copy(fromDateIso = it)) },
-                                        placeholder = "2026-12-01",
+                                        placeholder = monthStart,
                                         leadingIcon = FluentIcons.Calendar
                                     )
                                 }
@@ -152,7 +154,7 @@ fun ReportFilterBottomSheet(
                                     FluentTextBox(
                                         value = filter.toDateIso,
                                         onValueChange = { onUpdateFilter(filter.copy(toDateIso = it)) },
-                                        placeholder = "2026-12-20",
+                                        placeholder = todayEnd,
                                         leadingIcon = FluentIcons.Calendar
                                     )
                                 }

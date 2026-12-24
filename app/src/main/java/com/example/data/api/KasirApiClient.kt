@@ -22,7 +22,8 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class KasirApiClient(
     defaultBaseUrl: String = DEFAULT_BASE_URL,
-    private val onUnauthorized: () -> Unit = {}
+    private val onUnauthorized: () -> Unit = {},
+    private val extraInterceptor: Interceptor? = null
 ) {
     private val baseUrlRef = AtomicReference(normalizeBaseUrl(defaultBaseUrl) ?: DEFAULT_BASE_URL)
     private val tokenRef = AtomicReference<String?>(null)
@@ -95,13 +96,17 @@ class KasirApiClient(
         level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
     }
 
-    private fun buildClient(readTimeoutSec: Long): OkHttpClient = OkHttpClient.Builder()
+    private fun buildClient(
+        readTimeoutSec: Long,
+        writeTimeoutSec: Long = 30
+    ): OkHttpClient = OkHttpClient.Builder()
         .addInterceptor(dynamicBaseUrlInterceptor)
         .addInterceptor(authInterceptor)
         .addInterceptor(loggingInterceptor)
+        .apply { if (extraInterceptor != null) addInterceptor(extraInterceptor) }
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(writeTimeoutSec, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -118,6 +123,15 @@ class KasirApiClient(
         Retrofit.Builder()
             .baseUrl(DEFAULT_BASE_URL)
             .client(buildClient(readTimeoutSec = 60))
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+            .create(KasirApiService::class.java)
+    }
+
+    val excelApi: KasirApiService by lazy {
+        Retrofit.Builder()
+            .baseUrl(DEFAULT_BASE_URL)
+            .client(buildClient(readTimeoutSec = 120, writeTimeoutSec = 120))
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()
             .create(KasirApiService::class.java)

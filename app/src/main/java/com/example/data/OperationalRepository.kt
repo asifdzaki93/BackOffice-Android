@@ -16,6 +16,7 @@ import com.example.data.api.BranchMutationRow
 import com.example.data.api.BulkItemPricingRequest
 import com.example.data.api.BundleComponentRequest
 import com.example.data.api.BundleComponentRow
+import com.example.data.api.BundleSummary
 import com.example.data.api.CashDepositRow
 import com.example.data.api.CashShiftRow
 import com.example.data.api.CloseShiftRequest
@@ -61,6 +62,10 @@ import com.example.data.api.UserMenuPermissionItem
 import com.example.data.api.VoucherRequest
 import com.example.data.api.VoucherRow
 import com.example.data.api.WarehouseMutationRequest
+import com.example.data.api.ExcelImportResult
+import com.example.data.api.ExcelMetadataResponse
+import com.example.data.api.ExcelTransferKind
+import com.example.data.api.ExcelTransferRules
 import com.example.data.api.safeJsonCall
 import com.example.data.api.safePdfCall
 import com.example.ui.FormatUtils
@@ -68,10 +73,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+
+data class DownloadedExcelPayload(
+    val file: File,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long
+)
 
 data class PagedListResult<T>(
     val rows: List<T>,
@@ -341,7 +357,11 @@ class OperationalRepository(
     suspend fun extendCustomerExpired(codes: List<String>, addMonths: Int?, newExpiredDate: String?): ApiResult<String> =
         safeJsonCall {
             apiClient.api.extendCustomerExpired(
-                ExtendExpiredRequest(codes = codes, addMonths = addMonths, newExpiredDate = newExpiredDate)
+                ExtendExpiredRequest(
+                    codes = codes,
+                    addMonths = addMonths,
+                    newExpiredDate = FlexibleJson.toIsoDateTimeOrNull(newExpiredDate)
+                )
             )
         }
 
@@ -383,7 +403,7 @@ class OperationalRepository(
             apiClient.api.adjustEmployeePoints(
                 kode,
                 EmployeePointAdjustRequest(
-                    jml = delta,
+                    jml = delta.toDouble(),
                     uraian = alasan.trim().ifBlank { "Penyesuaian poin karyawan" }
                 )
             )
@@ -393,7 +413,9 @@ class OperationalRepository(
     suspend fun fetchGudangStock(gudang: String?, query: String?, page: Int = 1, limit: Int = 40): ApiResult<PagedListResult<GudangStockRow>> {
         val res = safeJsonCall {
             apiClient.api.getGudangStock(
-                gudang = gudang?.takeIf { it.isNotBlank() && it != "Semua" },
+                gudang = gudang?.takeIf { it.isNotBlank() && it != "Semua" }?.let {
+                    MasterLookupStore.current.resolveWarehouseCodeOrFallback(it)
+                },
                 q = query?.takeIf { it.isNotBlank() },
                 page = page,
                 limit = limit
@@ -403,7 +425,7 @@ class OperationalRepository(
             is ApiResult.Success -> {
                 val lookup = MasterLookupStore.current
                 val rows = FlexibleJson.extractArray(res.data, "items", "data", "rows").map { n ->
-                    val rawGudang = n.str("KODE_GUDANG", "kodeGudang", "gudang", default = "UTAMA")
+                    val rawGudang = n.str("KODE_GUDANG", "kodeGudang", "gudang", default = "")
                     GudangStockRow(
                         kodeBarang = n.str("KODE_BARANG", "kodeBarang", "kode"),
                         namaBarang = n.str("NAMA_BARANG", "namaBarang", "nama"),
@@ -446,7 +468,9 @@ class OperationalRepository(
 
     suspend fun submitStockOpnameBatch(kodeGudang: String, keterangan: String, items: Map<String, Int>): ApiResult<String> {
         val payload = StockAdjustmentRequest(
-            kodeGudang = kodeGudang.ifBlank { "UTAMA" },
+            kodeGudang = MasterLookupStore.current.resolveWarehouseCodeOrFallback(kodeGudang)
+                ?: MasterLookupStore.current.defaultWarehouseCode()
+                ?: kodeGudang.substringBefore(" - ").trim(),
             keterangan = keterangan.ifBlank { "Stok Opname Mobile" },
             items = items.map { (code, qty) -> StockAdjustmentItem(kodeBarang = code, stokFisik = qty.toDouble()) }
         )
@@ -543,7 +567,15 @@ class OperationalRepository(
     }
 
     suspend fun savePromoQty(req: PromoQtyRequest): ApiResult<String> =
-        safeJsonCall { apiClient.api.savePromoQty(req) }
+        safeJsonCall {
+            val normalized = req.copy(
+                dariTgl = FlexibleJson.toIsoDateTimeOrNull(req.dariTgl)
+                    ?: "${com.example.ui.FilterDateUtils.REFERENCE_TODAY_ISO}T00:00:00",
+                sampaiTgl = FlexibleJson.toIsoDateTimeOrNull(req.sampaiTgl)
+                    ?: "2099-12-31T23:59:59"
+            )
+            apiClient.api.savePromoQty(normalized)
+        }
 
     suspend fun fetchVouchers(): ApiResult<List<VoucherRow>> {
         val res = safeJsonCall { apiClient.api.getVouchers() }
@@ -568,7 +600,15 @@ class OperationalRepository(
     }
 
     suspend fun saveVoucher(req: VoucherRequest): ApiResult<String> =
-        safeJsonCall { apiClient.api.saveVoucher(req) }
+        safeJsonCall {
+            val normalized = req.copy(
+                tglMulai = FlexibleJson.toIsoDateTimeOrNull(req.tglMulai)
+                    ?: "${com.example.ui.FilterDateUtils.REFERENCE_TODAY_ISO}T00:00:00",
+                tglAkhir = FlexibleJson.toIsoDateTimeOrNull(req.tglAkhir)
+                    ?: "2099-12-31T23:59:59"
+            )
+            apiClient.api.saveVoucher(normalized)
+        }
 
     // ─── Master Reference Entities (8 Entitas di Menu Lainnya) ───────────────
     suspend fun fetchMasterReferences(type: ReferenceEntityType): ApiResult<List<ReferenceRow>> {
@@ -605,6 +645,9 @@ class OperationalRepository(
                     }
                     ReferenceRow(kode = kode, nama = nama, extraInfo = extra, fee = fee)
                 }.filter { it.kode.isNotBlank() || it.nama.isNotBlank() }
+                if (rows.isNotEmpty() && type != ReferenceEntityType.SERVICES) {
+                    MasterLookupStore.updateReferenceTable(type, rows.map { it.kode to it.nama })
+                }
                 ApiResult.Success(rows)
             }
             is ApiResult.Unauthorized -> res
@@ -915,6 +958,161 @@ class OperationalRepository(
     suspend fun recalcKartuStok(): ApiResult<String> =
         safeJsonCall { apiClient.api.recalcKartuStok() }
 
+    // ─── Admin Excel 8-Sheet Export / Template / Import ──────────────────────
+    suspend fun fetchAdminExcelMetadata(): ApiResult<ExcelMetadataResponse> {
+        val res = safeJsonCall { apiClient.api.getAdminExcelMetadata() }
+        return when (res) {
+            is ApiResult.Success -> {
+                val parsed = runCatching { ExcelTransferRules.parseMetadata(res.data) }
+                    .getOrElse { ExcelMetadataResponse(sheets = ExcelTransferRules.DEFAULT_SHEETS) }
+                ApiResult.Success(parsed)
+            }
+            is ApiResult.Unauthorized -> res
+            is ApiResult.HttpError -> res
+            is ApiResult.NetworkError -> res
+        }
+    }
+
+    suspend fun downloadAdminExcel(
+        kind: ExcelTransferKind,
+        sheets: String,
+        format: String,
+        includeInactive: Boolean,
+        targetDir: File
+    ): ApiResult<DownloadedExcelPayload> = withContext(Dispatchers.IO) {
+        val normFormat = ExcelTransferRules.normalizeFormat(format)
+        val fallbackName = ExcelTransferRules.defaultExportFileName(kind, normFormat)
+        var tempFile: File? = null
+        try {
+            val response = when (kind) {
+                ExcelTransferKind.EXPORT -> apiClient.excelApi.exportAdminExcel(
+                    sheets = sheets.ifBlank { "all" },
+                    format = normFormat,
+                    includeInactive = includeInactive
+                )
+                ExcelTransferKind.TEMPLATE -> apiClient.excelApi.downloadAdminExcelTemplate(
+                    sheets = sheets.ifBlank { "all" },
+                    format = normFormat
+                )
+            }
+
+            if (!response.isSuccessful) {
+                val errBody = runCatching { response.errorBody()?.string() }.getOrNull()
+                val msg = FlexibleJson.extractErrorMessage(
+                    errBody,
+                    "Gagal mengunduh file ${kind.label} Excel (HTTP ${response.code()})."
+                )
+                return@withContext if (response.code() == 401) {
+                    ApiResult.Unauthorized(msg.ifBlank { "Sesi habis, silakan masuk kembali." })
+                } else {
+                    ApiResult.HttpError(response.code(), msg)
+                }
+            }
+
+            val body = response.body()
+                ?: return@withContext ApiResult.NetworkError("Berkas Excel kosong dari server.")
+
+            val contentType = response.headers()["Content-Type"].orEmpty()
+            if (contentType.contains("application/json", ignoreCase = true) ||
+                contentType.contains("text/html", ignoreCase = true)
+            ) {
+                val text = runCatching { body.string() }.getOrNull()
+                val msg = FlexibleJson.extractErrorMessage(
+                    text,
+                    "Server mengembalikan respons non-Excel."
+                )
+                return@withContext ApiResult.HttpError(response.code(), msg)
+            }
+
+            val fileName = ExcelTransferRules.parseContentDispositionFileName(
+                header = response.headers()["Content-Disposition"],
+                fallbackName = fallbackName
+            )
+            val finalExt = ExcelTransferRules.fileExtension(fileName)
+            val mimeType = ExcelTransferRules.mimeTypeForFormat(
+                if (finalExt in ExcelTransferRules.SUPPORTED_EXTENSIONS) finalExt else normFormat
+            )
+
+            targetDir.mkdirs()
+            val outFile = File(targetDir, fileName)
+            tempFile = outFile
+            body.byteStream().use { input ->
+                FileOutputStream(outFile).use { output ->
+                    input.copyTo(output, bufferSize = 16 * 1024)
+                    output.flush()
+                }
+            }
+
+            val sizeBytes = outFile.length()
+            if (sizeBytes <= 0L) {
+                runCatching { outFile.delete() }
+                return@withContext ApiResult.NetworkError("File Excel hasil unduhan kosong.")
+            }
+
+            ApiResult.Success(
+                DownloadedExcelPayload(
+                    file = outFile,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    sizeBytes = sizeBytes
+                )
+            )
+        } catch (_: UnknownHostException) {
+            tempFile?.let { runCatching { it.delete() } }
+            ApiResult.NetworkError("Server tidak dapat dijangkau. Periksa koneksi internet atau alamat server.")
+        } catch (_: SocketTimeoutException) {
+            tempFile?.let { runCatching { it.delete() } }
+            ApiResult.NetworkError("Waktu unduh Excel habis (timeout). Coba pilih subset sheet.")
+        } catch (e: Exception) {
+            tempFile?.let { runCatching { it.delete() } }
+            ApiResult.NetworkError("Gagal mengunduh Excel: ${e.localizedMessage ?: "error tidak dikenal"}")
+        }
+    }
+
+    suspend fun importAdminExcel(
+        file: File,
+        fileName: String,
+        format: String,
+        dryRun: Boolean,
+        sheets: String,
+        updateExisting: Boolean,
+        updateStock: Boolean
+    ): ApiResult<ExcelImportResult> = withContext(Dispatchers.IO) {
+        val localError = ExcelTransferRules.validateImportFile(fileName, file.length())
+        if (localError != null) {
+            return@withContext ApiResult.HttpError(400, localError)
+        }
+        val mime = ExcelTransferRules.mimeTypeForFormat(format)
+        val requestBody = file.asRequestBody(mime.toMediaType())
+        val part = MultipartBody.Part.createFormData("file", fileName, requestBody)
+        val res = safeJsonCall {
+            apiClient.excelApi.importAdminExcel(
+                dryRun = dryRun,
+                sheets = sheets.ifBlank { "all" },
+                updateExisting = updateExisting,
+                updateStock = updateStock,
+                file = part
+            )
+        }
+        when (res) {
+            is ApiResult.Success -> {
+                runCatching { ExcelTransferRules.parseImportResult(res.data) }
+                    .fold(
+                        onSuccess = { ApiResult.Success(it) },
+                        onFailure = {
+                            ApiResult.HttpError(
+                                500,
+                                "Format respons impor server tidak dapat dibaca: ${it.localizedMessage ?: "error"}"
+                            )
+                        }
+                    )
+            }
+            is ApiResult.Unauthorized -> res
+            is ApiResult.HttpError -> res
+            is ApiResult.NetworkError -> res
+        }
+    }
+
     // ─── Auth Password & Server Next-Code / Next-PLU ─────────────────────────
     suspend fun changeMyPassword(newPassword: String): ApiResult<String> =
         safeJsonCall { apiClient.api.changePassword(SetApiPasswordRequest(newPassword = newPassword)) }
@@ -1072,16 +1270,44 @@ class OperationalRepository(
                     BundleComponentRow(
                         kodeBarang = b.str("KODE_BARANG", "kodeBarang", "KODE_KOMPONEN"),
                         namaBarang = b.str("NAMA_BARANG", "namaBarang", default = ""),
-                        jml = b.dbl("JML", "jml", "QTY", "qty", default = 1.0)
+                        jml = b.dbl("JML", "jml", "QTY", "qty", default = 1.0),
+                        satuan = b.str("SATUAN", "satuan", default = ""),
+                        hrgBeli = b.lng("HRG_BELI", "hrgBeli", "HPP", "hpp", default = 0L),
+                        stok = b.dbl("STOK", "stok", "STOK_AKHIR", default = 0.0),
+                        subtotalHpp = b.lng("SUBTOTAL_HPP", "subtotalHpp", default = 0L),
+                        maxPackages = b.int("MAX_PACKAGES", "maxPackages", default = 0),
+                        isStockBottleneck = b.bool("IS_STOCK_BOTTLENECK", "isStockBottleneck", default = false),
+                        jenis = b.str("JENIS", "jenis", "ITEM_TYPE", "itemType", default = "")
                     )
                 }.filter { it.kodeBarang.isNotBlank() }
+
+                val summaryNode = root?.obj("bundleSummary")
+                val bundleSummary = summaryNode?.let { s ->
+                    BundleSummary(
+                        componentCount = s.int("componentCount", default = bundle.size),
+                        totalEstimatedHpp = s.lng("totalEstimatedHpp", default = 0L),
+                        hargaJual = s.lng("hargaJual", default = 0L),
+                        estimatedProfit = s.lng("estimatedProfit", default = 0L),
+                        estimatedMarginPercent = s.dbl("estimatedMarginPercent", default = 0.0),
+                        effectiveBundleStock = s.int("effectiveBundleStock", default = 0),
+                        bottleneckKode = s.str("bottleneckKode", default = ""),
+                        bottleneckNama = s.str("bottleneckNama", default = "")
+                    )
+                }
+                val effStock = when {
+                    itemNode?.hasAny("effectiveBundleStock") == true -> itemNode.int("effectiveBundleStock", default = 0)
+                    bundleSummary != null -> bundleSummary.effectiveBundleStock
+                    else -> null
+                }
 
                 ApiResult.Success(
                     ItemAdvancedDetail(
                         kodeBarang = clean,
                         pricing = pricing,
                         units = units,
-                        bundleComponents = bundle
+                        bundleComponents = bundle,
+                        bundleSummary = bundleSummary,
+                        effectiveBundleStock = effStock
                     )
                 )
             }
@@ -1100,8 +1326,12 @@ class OperationalRepository(
     suspend fun deleteItemUnit(kodeBarang: String, kodeSatuan: String): ApiResult<String> =
         safeJsonCall { apiClient.api.deleteItemUnit(kodeBarang.trim(), kodeSatuan.trim()) }
 
-    suspend fun saveItemBundle(kodeBarang: String, components: List<BundleComponentRequest>): ApiResult<String> =
-        safeJsonCall { apiClient.api.setItemBundleComponents(kodeBarang.trim(), components) }
+    suspend fun saveItemBundle(
+        kodeBarang: String,
+        components: List<BundleComponentRequest>,
+        syncHpp: Boolean = false
+    ): ApiResult<String> =
+        safeJsonCall { apiClient.api.setItemBundleComponents(kodeBarang.trim(), components, syncHpp = syncHpp) }
 
     // ─── Entity Multipart Images (items / customers / employees) ─────────────
     suspend fun fetchEntityImageBytes(entity: String, kode: String): ByteArray? = withContext(Dispatchers.IO) {

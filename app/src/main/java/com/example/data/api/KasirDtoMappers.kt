@@ -6,6 +6,7 @@ import com.example.data.CustomerBulkPatch
 import com.example.data.CustomerEntity
 import com.example.data.EmployeeBulkPatch
 import com.example.data.EmployeeEntity
+import com.example.data.InstallmentPaymentEntity
 import com.example.data.LoyaltySettings
 import com.example.data.MasterItemEntity
 import com.example.data.PurchaseOrderEntity
@@ -197,7 +198,7 @@ object KasirDtoMappers {
         jenis = lookups.resolveItemTypeCode(e.itemType).ifBlank { "Barang" },
         jmlReorder = e.reorderQty.coerceAtLeast(0).toDouble(),
         hrgBeli = e.cost.toDouble(),
-        margin = if (e.cost > 0L) ((e.price - e.cost).toDouble() / e.cost.toDouble()) * 100.0 else null,
+        margin = if (e.cost > 0L && e.price > 0L) ((e.price - e.cost).toDouble() / e.cost.toDouble()) * 100.0 else null,
         hrgJual = e.price.toDouble(),
         hpp = e.cost.toDouble(),
         stokMin = e.minStock.coerceAtLeast(0).toDouble(),
@@ -268,12 +269,12 @@ object KasirDtoMappers {
         noTlp = e.phone.trim().takeIf { it.isNotBlank() && it != "-" },
         noHp = e.whatsapp.trim().ifBlank { null },
         email = e.email.trim().ifBlank { null },
-        tglLahir = e.birthDate.trim().ifBlank { null },
+        tglLahir = FlexibleJson.toIsoDateTimeOrNull(e.birthDate),
         batasKredit = e.creditLimit.toDouble(),
         plevel = e.tier.filter { it.isDigit() }.ifBlank { e.tier },
         poin = e.points,
-        tglDaftar = e.joinDate.trim().ifBlank { null },
-        expired = e.expiryDate.trim().ifBlank { null },
+        tglDaftar = FlexibleJson.toIsoDateTimeOrNull(e.joinDate),
+        expired = FlexibleJson.toIsoDateTimeOrNull(e.expiryDate),
         stPoin = if (e.pointsEnabled) 1 else 0,
         stDiskon = if (e.discountEnabled) 1 else 0,
         aktif = if (e.isActive) 1 else 0
@@ -319,7 +320,7 @@ object KasirDtoMappers {
         noTlp = e.contact.trim().takeIf { it.isNotBlank() && it != "-" },
         noHp = e.whatsapp.trim().ifBlank { null },
         email = e.email.trim().ifBlank { null },
-        tglLahir = e.establishedDate.trim().ifBlank { null },
+        tglLahir = FlexibleJson.toIsoDateTimeOrNull(e.establishedDate),
         batasKredit = e.creditLimit.toDouble(),
         aktif = if (e.isActive) 1 else 0
     )
@@ -363,7 +364,7 @@ object KasirDtoMappers {
         noTlp = e.phone.trim().ifBlank { null },
         noHp = e.whatsapp.trim().ifBlank { null },
         email = e.email.trim().ifBlank { null },
-        tglLahir = e.birthDate.trim().ifBlank { null },
+        tglLahir = FlexibleJson.toIsoDateTimeOrNull(e.birthDate),
         jnsKomisi = if (e.commissionEnabled) e.commissionBasis else null,
         komisi = if (e.commissionEnabled) e.commissionPct else 0.0,
         aktif = if (e.isActive) 1 else 0
@@ -377,12 +378,187 @@ object KasirDtoMappers {
         )
 
     // ─── Sales & Receivables ─────────────────────────────────────────────────
+    enum class PaymentBucket { CASH, NON_CASH, CREDIT }
+
+    fun classifyPaymentMethod(rawMethod: String): PaymentBucket {
+        val m = rawMethod.trim().lowercase(java.util.Locale.US)
+        if (m.isEmpty()) return PaymentBucket.CASH
+        return when {
+            m.contains("non-tunai") || m.contains("non tunai") || m.contains("nontunai") ||
+                m.contains("kartu kredit") || m.contains("credit card") || m.contains("kartu debit") ||
+                m.contains("qris") || m.contains("transfer") || m == "tf" || m.contains(" tf") || m.contains("tf ") ||
+                m.contains("debit") || m.contains("edc") || m.contains("kartu") || m.contains("card") ||
+                m.contains("ewallet") || m.contains("e-wallet") || m.contains("ovo") || m.contains("gopay") ||
+                m.contains("dana") || m.contains("shopee") || m.contains("linkaja") || m.contains("va ") ||
+                m.contains("bca") || m.contains("bri") || m.contains("bni") || m.contains("mandiri") -> PaymentBucket.NON_CASH
+            m.contains("kredit") || m.contains("credit") || m.contains("tempo") ||
+                m.contains("piutang") || m.contains("hutang") || m.contains("bon") || m.contains("cicil") -> PaymentBucket.CREDIT
+            m.contains("tunai") || m.contains("cash") -> PaymentBucket.CASH
+            else -> PaymentBucket.NON_CASH
+        }
+    }
+
+    fun matchesMethodFilter(rawMethod: String, filter: String): Boolean {
+        if (filter == "Semua" || filter.isBlank()) return true
+        return when (filter) {
+            "Tunai" -> classifyPaymentMethod(rawMethod) == PaymentBucket.CASH
+            "Non-Tunai" -> classifyPaymentMethod(rawMethod) == PaymentBucket.NON_CASH
+            "Kredit" -> classifyPaymentMethod(rawMethod) == PaymentBucket.CREDIT
+            else -> rawMethod.contains(filter, ignoreCase = true)
+        }
+    }
+
+    data class SalesSummaryMeta(
+        val totalCount: Int = 0,
+        val totalRevenue: Long = 0L,
+        val cashCount: Int? = null,
+        val cashTotal: Long? = null,
+        val nonCashCount: Int? = null,
+        val nonCashTotal: Long? = null,
+        val creditCount: Int? = null,
+        val creditTotal: Long? = null,
+        val hasPaymentBreakdown: Boolean = false,
+        val openReceivablesCount: Int = 0,
+        val openReceivablesTotal: Long = 0L,
+        val isFromServer: Boolean = false
+    )
+
     data class SalesPaginationMeta(
         val page: Int = 1,
         val total: Int = 0,
         val totalPages: Int = 0,
         val hasMore: Boolean = false
     )
+
+    fun parseSalesSummaryMeta(
+        salesRawJson: String,
+        dashboardRawJson: String? = null,
+        receivablesRawJson: String? = null,
+        salesByPaymentRawJson: String? = null
+    ): SalesSummaryMeta {
+        val dashMetrics = dashboardRawJson?.takeIf { it.isNotBlank() }
+            ?.let { HomeDashboardParser.parseDashboardSummary(it) }
+
+        val rootObj = FlexibleJson.parseRoot(salesRawJson) as? org.json.JSONObject
+        val root = rootObj?.let { JsonNode(it) }
+        val meta = root?.obj("meta") ?: root?.obj("summary") ?: root?.obj("pagination")
+
+        val metaTotalCount = meta?.int("total", "totalRows", "totalCount", "count", default = -1)
+            ?.takeIf { it >= 0 }
+            ?: root?.int("total", "totalRows", "totalCount", "count", default = -1)?.takeIf { it >= 0 }
+            ?: 0
+        val metaRevenue = meta?.lng(
+            "totalOmzet", "totalPenjualan", "totalSales", "totalRevenue", "omzet", "grandTotal", "totalNet",
+            default = -1L
+        )?.takeIf { it >= 0L }
+            ?: root?.lng(
+                "totalOmzet", "totalPenjualan", "totalSales", "totalRevenue", "omzet",
+                default = -1L
+            )?.takeIf { it >= 0L }
+            ?: 0L
+
+        var payCashCount = 0
+        var payCashTotal = 0L
+        var payNonCashCount = 0
+        var payNonCashTotal = 0L
+        var payCreditCount = 0
+        var payCreditTotal = 0L
+        var payTotalCount = 0
+        var payTotalRevenue = 0L
+        var hasPaymentRows = false
+
+        if (!salesByPaymentRawJson.isNullOrBlank()) {
+            val paymentRows = FlexibleJson.extractArray(
+                salesByPaymentRawJson,
+                "items", "rows", "data", "records", "payments"
+            )
+            if (paymentRows.isNotEmpty()) {
+                hasPaymentRows = true
+                paymentRows.forEach { n ->
+                    val method = n.str(
+                        "caraBayar", "metode", "metodeBayar", "payment", "paymentMethod", "jenis", "nama", "label",
+                        default = "Tunai"
+                    )
+                    val amount = n.lng(
+                        "omzet", "omzetBersih", "totalJual", "penjualan", "netRevenue", "total",
+                        "nilaiJual", "nilai", "nominal", "totalBayar",
+                        default = 0L
+                    ).coerceAtLeast(0L)
+                    val count = n.int(
+                        "jmlTrans", "jumlahTransaksi", "totalTransaksi", "txCount", "transaksi",
+                        "totalStruk", "notaCount", "jmlNota", "jumlahNota", "totalNota",
+                        "jmlTrx", "trxCount", "jumlahTrans", "transaksiCount", "jumlah", "jml",
+                        "qty", "count",
+                        default = 0
+                    ).coerceAtLeast(0)
+                    payTotalCount += count
+                    payTotalRevenue += amount
+                    when (classifyPaymentMethod(method)) {
+                        PaymentBucket.CASH -> {
+                            payCashCount += count
+                            payCashTotal += amount
+                        }
+                        PaymentBucket.NON_CASH -> {
+                            payNonCashCount += count
+                            payNonCashTotal += amount
+                        }
+                        PaymentBucket.CREDIT -> {
+                            payCreditCount += count
+                            payCreditTotal += amount
+                        }
+                    }
+                }
+            }
+        }
+
+        val metaCashCount = meta?.int("cashCount", "tunaiCount", "jmlTunai", default = -1)?.takeIf { it >= 0 }
+        val metaCashTotal = meta?.lng("cashTotal", "tunaiTotal", "totalTunai", default = -1L)?.takeIf { it >= 0L }
+        val metaNonCashCount = meta?.int("nonCashCount", "nonTunaiCount", "jmlNonTunai", default = -1)?.takeIf { it >= 0 }
+        val metaNonCashTotal = meta?.lng("nonCashTotal", "nonTunaiTotal", "totalNonTunai", default = -1L)?.takeIf { it >= 0L }
+
+        val finalCashCount = if (hasPaymentRows) payCashCount else metaCashCount
+        val finalCashTotal = if (hasPaymentRows) payCashTotal else metaCashTotal
+        val finalNonCashCount = if (hasPaymentRows) payNonCashCount else metaNonCashCount
+        val finalNonCashTotal = if (hasPaymentRows) payNonCashTotal else metaNonCashTotal
+        val finalCreditCount = if (hasPaymentRows) payCreditCount else null
+        val finalCreditTotal = if (hasPaymentRows) payCreditTotal else null
+        val hasCompleteMetaPair = metaCashCount != null && metaCashTotal != null && metaNonCashCount != null && metaNonCashTotal != null
+        val hasBreakdown = hasPaymentRows || hasCompleteMetaPair
+
+        var openRecCount = 0
+        var openRecTotal = 0L
+        if (!receivablesRawJson.isNullOrBlank()) {
+            FlexibleJson.extractArray(receivablesRawJson, "receivables", "piutang", "items", "data").forEach { n ->
+                val total = n.lng("totalAkhir", "grandTotal", "totalNet", "total", "totalJual", "jmlPiutang", "nominal", default = 0L).coerceAtLeast(0L)
+                val (paid, status) = resolveSalePaymentAndStatus(n, total)
+                val remaining = if (status == "Batal" || status == "Lunas") 0L else (total - paid).coerceAtLeast(0L)
+                if (remaining > 0L) {
+                    openRecCount += 1
+                    openRecTotal += remaining
+                }
+            }
+        }
+
+        val resolvedCount = maxOf(metaTotalCount, dashMetrics?.txCount ?: 0, payTotalCount)
+        val resolvedRevenue = maxOf(metaRevenue, dashMetrics?.revenue ?: 0L, payTotalRevenue)
+        val hasServerInfo = metaTotalCount > 0 || metaRevenue > 0L || dashMetrics != null ||
+            hasPaymentRows || !receivablesRawJson.isNullOrBlank()
+
+        return SalesSummaryMeta(
+            totalCount = resolvedCount,
+            totalRevenue = resolvedRevenue,
+            cashCount = finalCashCount,
+            cashTotal = finalCashTotal,
+            nonCashCount = finalNonCashCount,
+            nonCashTotal = finalNonCashTotal,
+            creditCount = finalCreditCount,
+            creditTotal = finalCreditTotal,
+            hasPaymentBreakdown = hasBreakdown,
+            openReceivablesCount = openRecCount,
+            openReceivablesTotal = openRecTotal,
+            isFromServer = hasServerInfo
+        )
+    }
 
     fun parseSalesPagination(
         salesRawJson: String,
@@ -434,21 +610,19 @@ object KasirDtoMappers {
             FlexibleJson.extractArray(receivablesRawJson, "receivables", "piutang", "items", "data").forEach { n ->
                 val id = n.str("notrans", "noTrans", "noFaktur", "id", default = "")
                 if (id.isBlank()) return@forEach
-                val total = n.lng("total", "totalJual", "jmlPiutang", "nominal", "grandTotal", default = 0L)
-                val remaining = n.lng("sisa", "sisaPiutang", "remaining", default = -1L)
-                val paidRaw = n.lng("dibayar", "terbayar", "jmlBayar", "paid", default = -1L)
-                val paid = when {
-                    paidRaw >= 0L -> paidRaw
-                    remaining >= 0L && total > 0L -> (total - remaining).coerceAtLeast(0L)
-                    else -> 0L
-                }
-                val isLunas = (remaining == 0L && total > 0L) || paid >= total && total > 0L
+                val total = n.lng("totalAkhir", "grandTotal", "totalNet", "total", "totalJual", "jmlPiutang", "nominal", default = 0L).coerceAtLeast(0L)
+                val (paid, status) = resolveSalePaymentAndStatus(n, total)
                 val existing = byId[id]
                 if (existing != null) {
+                    val effectiveTotal = existing.total.coerceAtLeast(total)
+                    // Jangan timpa transaksi non-tunai/lunas (STATUS_TERBAYAR=1 atau SISA_KREDIT=0) menjadi Belum Lunas
+                    if (existing.status == "Lunas" && existing.remainingBalance == 0L && status == "Belum Lunas" && !existing.method.contains("Kredit", true) && !existing.method.contains("Tempo", true)) {
+                        return@forEach
+                    }
                     byId[id] = existing.copy(
-                        paidAmount = paid.coerceIn(0L, existing.total.coerceAtLeast(total)),
+                        paidAmount = paid.coerceIn(0L, effectiveTotal),
                         dueDateIso = n.isoDate("tglJatuhTempo", "jatuhTempo", "dueDate", default = existing.dueDateIso),
-                        status = if (isLunas) "Lunas" else "Belum Lunas"
+                        status = status
                     )
                 } else {
                     byId[id] = SaleEntity(
@@ -456,12 +630,12 @@ object KasirDtoMappers {
                         customer = n.str("namaPelanggan", "pelanggan", "kodePelanggan", "customer", default = "Umum").ifBlank { "Umum" },
                         cashier = n.str("kasir", "usrId", "operator", "cashier", default = "Kasir").ifBlank { "Kasir" },
                         method = n.str("caraBayar", "metode", "payment", default = "Kredit").ifBlank { "Kredit" },
-                        status = if (isLunas) "Lunas" else "Belum Lunas",
+                        status = status,
                         dateIso = n.isoDate("tglTrans", "tanggal", "tgl", "date", default = FilterDateUtils.REFERENCE_TODAY_ISO),
                         dueDateIso = n.isoDate("tglJatuhTempo", "jatuhTempo", "dueDate", default = ""),
                         notes = n.str("keterangan", "catatan", "notes", default = ""),
-                        total = total.coerceAtLeast(0L),
-                        paidAmount = paid.coerceIn(0L, total.coerceAtLeast(0L)),
+                        total = total,
+                        paidAmount = paid.coerceIn(0L, total),
                         discount = n.lng("potongan", "diskon", "discount", default = 0L),
                         tax = n.lng("pajak", "ppn", "tax", default = 0L),
                         itemsSummary = extractItemsSummary(n)
@@ -472,28 +646,90 @@ object KasirDtoMappers {
         return byId.values.toList()
     }
 
-    private fun mapSaleNode(n: JsonNode): SaleEntity? {
-        val id = n.str("notrans", "noTrans", "noFaktur", "invoice", "id", default = "")
-        if (id.isBlank()) return null
-
-        val total = n.lng("totalAkhir", "grandTotal", "totalNet", "total", "totalJual", "netTotal", default = 0L).coerceAtLeast(0L)
-        val remaining = n.lng("sisa", "sisaPiutang", "remainingBalance", default = -1L)
-        val rawPaid = n.lng("dibayar", "jmlBayar", "terbayar", "paidAmount", default = -1L)
-        val method = n.str("caraBayar", "metodeBayar", "payment", "method", default = "Tunai").ifBlank { "Tunai" }
+    /**
+     * Menghitung nominal dibayar efektif dan status lunas penjualan secara konsisten dengan
+     * aturan Firebird `DATA.FDB` / `KasirApiService` (commit de7a8f4):
+     * - Jika `STATUS_TERBAYAR = 1` → sisa kredit 0, status Lunas, dibayar = total.
+     * - Nilai non-tunai (`NILAI_KARTU` QRIS/kartu + `NILAI_VOUCHER` + `NILAI_POIN`) ikut dihitung
+     *   sebagai pengurang saldo walaupun `JML_BAYAR = 0`.
+     * - Membaca `SISA_KREDIT` / `sisaKredit` / `sisaPiutang` / `sisa`.
+     */
+    internal fun resolveSalePaymentAndStatus(n: JsonNode, total: Long): Pair<Long, String> {
+        val safeTotal = total.coerceAtLeast(0L)
         val rawStatus = n.str("statusBayar", "paymentStatus", "status", default = "")
+        val hasStatusTerbayar = n.hasAny("statusTerbayar", "STATUS_TERBAYAR", "isPaid", "lunas")
+        val statusTerbayar = hasStatusTerbayar && n.bool("statusTerbayar", "STATUS_TERBAYAR", "isPaid", "lunas", default = false)
+
+        val remaining = n.lng(
+            "sisaKredit", "SISA_KREDIT", "sisa", "sisaPiutang", "remainingBalance", "remaining",
+            default = -1L
+        )
+        val totalKredit = n.lng("totalKredit", "TOTAL_KREDIT", default = -1L)
+        val rawPaid = n.lng("dibayar", "jmlBayar", "JML_BAYAR", "terbayar", "paidAmount", "paid", default = -1L)
+        val nilaiKartu = n.lng("nilaiKartu", "NILAI_KARTU", default = 0L).coerceAtLeast(0L)
+        val nilaiVoucher = n.lng("nilaiVoucher", "NILAI_VOUCHER", default = 0L).coerceAtLeast(0L)
+        val nilaiPoin = n.lng("nilaiPoin", "NILAI_POIN", default = 0L).coerceAtLeast(0L)
+        val nonCashPaid = nilaiKartu + nilaiVoucher + nilaiPoin
+        val hasAnyPaymentField = rawPaid >= 0L || nonCashPaid > 0L
+
+        val isVoid = rawStatus.contains("batal", true) || rawStatus.contains("void", true)
+        val isPending = rawStatus.contains("pending", true)
+        val isExplicitUnpaid = rawStatus.contains("belum", true) || rawStatus.contains("unpaid", true)
+        val isExplicitPaid = !isExplicitUnpaid && (
+            rawStatus.contains("lunas", true) || rawStatus.contains("paid", true)
+        )
 
         val paid = when {
-            remaining >= 0L && total > 0L -> (total - remaining).coerceIn(0L, total)
-            rawPaid >= 0L -> rawPaid.coerceAtMost(total.coerceAtLeast(rawPaid))
-            rawStatus.contains("belum", true) || rawStatus.contains("unpaid", true) -> 0L
-            else -> total
-        }
+            isVoid -> 0L
+            statusTerbayar -> safeTotal
+            remaining == 0L && safeTotal > 0L -> safeTotal
+            remaining > 0L && safeTotal > 0L -> {
+                val byRemaining = (safeTotal - remaining).coerceIn(0L, safeTotal)
+                val byComponents = if (hasAnyPaymentField) {
+                    (rawPaid.coerceAtLeast(0L) + nonCashPaid).coerceIn(0L, safeTotal)
+                } else {
+                    0L
+                }
+                // Jika server mengirim SISA_KREDIT > 0 (mis. transaksi kredit), utamakan saldo resmi server
+                // kecuali non-tunai (QRIS/kartu/voucher/poin) ternyata sudah menutup penuh total nota.
+                if (byComponents >= safeTotal && safeTotal > 0L) safeTotal else byRemaining
+            }
+            hasAnyPaymentField -> {
+                val combined = (rawPaid.coerceAtLeast(0L) + nonCashPaid).coerceIn(0L, safeTotal)
+                if (combined == 0L && totalKredit > 0L && safeTotal > 0L) {
+                    (safeTotal - totalKredit).coerceIn(0L, safeTotal)
+                } else if (combined == 0L && isExplicitPaid && safeTotal > 0L) {
+                    safeTotal
+                } else {
+                    combined
+                }
+            }
+            totalKredit == 0L && safeTotal > 0L -> safeTotal
+            totalKredit > 0L && safeTotal > 0L -> (safeTotal - totalKredit).coerceIn(0L, safeTotal)
+            isExplicitPaid -> safeTotal
+            isExplicitUnpaid -> 0L
+            else -> safeTotal
+        }.coerceIn(0L, safeTotal)
+
         val status = when {
-            rawStatus.contains("batal", true) || rawStatus.contains("void", true) -> "Batal"
-            rawStatus.contains("pending", true) -> "Pending"
-            rawStatus.contains("belum", true) || rawStatus.contains("unpaid", true) || (total > 0L && paid < total) -> "Belum Lunas"
+            isVoid -> "Batal"
+            isPending -> "Pending"
+            statusTerbayar -> "Lunas"
+            remaining == 0L && safeTotal > 0L -> "Lunas"
+            safeTotal > 0L && paid >= safeTotal -> "Lunas"
+            isExplicitUnpaid || (safeTotal > 0L && paid < safeTotal) -> "Belum Lunas"
             else -> "Lunas"
         }
+        return paid to status
+    }
+
+    private fun mapSaleNode(n: JsonNode): SaleEntity? {
+        val id = n.str("notrans", "noTrans", "noFaktur", "invoice", "id", default = "")
+        if (id.isBlank() || BundleAndReturnRules.isReturnSalesId(id)) return null
+
+        val total = n.lng("totalAkhir", "grandTotal", "totalNet", "total", "totalJual", "netTotal", default = 0L).coerceAtLeast(0L)
+        val method = n.str("caraBayar", "metodeBayar", "payment", "method", default = "Tunai").ifBlank { "Tunai" }
+        val (paid, status) = resolveSalePaymentAndStatus(n, total)
 
         return SaleEntity(
             id = id,
@@ -512,34 +748,350 @@ object KasirDtoMappers {
         )
     }
 
-    fun parseDetailItemsSummary(rawJson: String): String {
+    fun parseReceivableCreditMetaMap(receivablesRawJson: String?): Map<String, ReceivableCreditMeta> {
+        if (receivablesRawJson.isNullOrBlank()) return emptyMap()
+        val result = linkedMapOf<String, ReceivableCreditMeta>()
+        FlexibleJson.extractArray(receivablesRawJson, "receivables", "piutang", "items", "data").forEach { n ->
+            val notrans = n.str("notrans", "noTrans", "noFaktur", "id", default = "").trim()
+            if (notrans.isBlank()) return@forEach
+            val hasMeta = n.hasAny(
+                "jmlCicilan", "JML_CICILAN", "cicilanTerbayar", "nextDueDate",
+                "nextInstallmentAmount", "nextSetoranKe", "isOverdue", "totalKredit",
+                "TOTAL_KREDIT", "biayaAdminPersen", "BIAYA_ADMIN_PERSEN", "biayaAdminNilai",
+                "BIAYA_ADMIN", "jenisJatuhTempo", "JNS_CICILAN"
+            )
+            if (!hasMeta) return@forEach
+            result[notrans] = ReceivableCreditMeta(
+                notrans = notrans,
+                jmlCicilan = n.int("jmlCicilan", "JML_CICILAN", default = 0).coerceAtLeast(0),
+                cicilanTerbayar = n.int("cicilanTerbayar", default = 0).coerceAtLeast(0),
+                totalKredit = n.lng("totalKredit", "TOTAL_KREDIT", default = 0L).coerceAtLeast(0L),
+                biayaAdminPersen = n.dbl("biayaAdminPersen", "BIAYA_ADMIN_PERSEN", default = 0.0).coerceAtLeast(0.0),
+                biayaAdminNilai = n.lng("biayaAdminNilai", "biayaAdmin", "BIAYA_ADMIN", default = 0L).coerceAtLeast(0L),
+                jenisJatuhTempo = n.str("jenisJatuhTempo", "JNS_CICILAN", default = ""),
+                nextDueDate = n.isoDate("nextDueDate", "tglJatuhTempo", "TGL_JTH_TEMPO", default = ""),
+                nextInstallmentAmount = n.lng("nextInstallmentAmount", default = 0L).coerceAtLeast(0L),
+                nextSetoranKe = n.int("nextSetoranKe", default = 0).coerceAtLeast(0),
+                isOverdue = n.bool("isOverdue", default = false)
+            )
+        }
+        return result
+    }
+
+    data class SaleDetailParseResult(
+        val sale: SaleEntity,
+        val hasInstallmentsField: Boolean,
+        val installments: List<InstallmentPaymentEntity>,
+        val creditSummary: SaleCreditSummary? = null,
+        val scheduleRows: List<InstallmentScheduleRow> = emptyList()
+    )
+
+    fun parseSaleDetailResult(baseSale: SaleEntity, rawJson: String): SaleDetailParseResult {
+        val root = FlexibleJson.extractObject(rawJson, "data") ?: FlexibleJson.extractObject(rawJson)
+        val header = root?.obj("header", "sale", "penjualan", "transaksi") ?: root
+        val summary = parseDetailItemsSummary(rawJson, isPurchase = false)
+            .ifBlank { baseSale.itemsSummary }
+
+        val updatedSale = if (header != null) {
+            val total = header.lng(
+                "totalAkhir", "grandTotal", "totalNet", "total", "totalJual", "netTotal",
+                default = baseSale.total
+            ).coerceAtLeast(0L).takeIf { it > 0L } ?: baseSale.total
+            val hasPaymentInfo = header.hasAny(
+                "statusTerbayar", "STATUS_TERBAYAR", "isPaid", "lunas",
+                "sisaKredit", "SISA_KREDIT", "sisa", "sisaPiutang", "remainingBalance",
+                "dibayar", "jmlBayar", "JML_BAYAR", "terbayar", "paidAmount",
+                "nilaiKartu", "NILAI_KARTU", "nilaiVoucher", "NILAI_VOUCHER", "nilaiPoin", "NILAI_POIN",
+                "statusBayar", "paymentStatus", "status", "totalKredit", "TOTAL_KREDIT"
+            )
+            val (paid, status) = if (hasPaymentInfo) {
+                resolveSalePaymentAndStatus(header, total)
+            } else {
+                baseSale.paidAmount.coerceIn(0L, total) to baseSale.status
+            }
+            baseSale.copy(
+                customer = header.str("namaPelanggan", "pelanggan", "customer", default = baseSale.customer).ifBlank { baseSale.customer },
+                cashier = header.str("kasir", "namaKasir", "usrId", "operator", default = baseSale.cashier).ifBlank { baseSale.cashier },
+                method = header.str("caraBayar", "metodeBayar", "payment", "method", default = baseSale.method).ifBlank { baseSale.method },
+                status = status,
+                dueDateIso = header.isoDate("tglJatuhTempo", "TGL_JTH_TEMPO", "jatuhTempo", "dueDate", default = baseSale.dueDateIso),
+                notes = header.str("keterangan", "catatan", "notes", default = baseSale.notes),
+                total = total,
+                paidAmount = paid.coerceIn(0L, total),
+                discount = header.lng("potongan", "diskon", "totalDiskon", "discount", default = baseSale.discount).coerceAtLeast(0L),
+                tax = header.lng("pajak", "ppn", "biayaLain", "tax", default = baseSale.tax).coerceAtLeast(0L),
+                itemsSummary = summary
+            )
+        } else {
+            baseSale.copy(itemsSummary = summary)
+        }
+
+        val creditNode = root?.obj("creditSummary") ?: header?.obj("creditSummary")
+        val hasCreditOnHeader = header?.hasAny(
+            "piutangLalu", "PIUTANG_LALU", "kreditPokok", "KREDIT_POKOK",
+            "jenisJatuhTempo", "JNS_CICILAN", "biayaAdminPersen", "BIAYA_ADMIN_PERSEN",
+            "biayaAdminNilai", "BIAYA_ADMIN", "totalKredit", "TOTAL_KREDIT",
+            "jmlCicilan", "JML_CICILAN", "cicilanTerbayar", "sudahDibayar", "sisaPiutang",
+            "nilaiTunai", "NILAI_TUNAI", "nilaiKartu", "NILAI_KARTU", "jenisKartu", "JNS_KARTU",
+            "adminKartuPersen", "ADMIN_KARTU_PERSEN", "adminKartuNilai", "ADMIN_KARTU_NILAI",
+            "nilaiVoucher", "NILAI_VOUCHER", "kodeVoucher", "KODE_VOUCHER",
+            "nilaiPoin", "NILAI_POIN", "poinTukar", "POIN_TUKAR"
+        ) == true
+
+        fun csLng(vararg aliases: String): Long =
+            (if (creditNode?.hasAny(*aliases) == true) creditNode.lng(*aliases, default = 0L)
+            else header?.lng(*aliases, default = 0L) ?: 0L).coerceAtLeast(0L)
+
+        fun csDbl(vararg aliases: String): Double =
+            (if (creditNode?.hasAny(*aliases) == true) creditNode.dbl(*aliases, default = 0.0)
+            else header?.dbl(*aliases, default = 0.0) ?: 0.0).coerceAtLeast(0.0)
+
+        fun csInt(vararg aliases: String): Int =
+            (if (creditNode?.hasAny(*aliases) == true) creditNode.int(*aliases, default = 0)
+            else header?.int(*aliases, default = 0) ?: 0).coerceAtLeast(0)
+
+        fun csStr(vararg aliases: String): String =
+            (if (creditNode?.hasAny(*aliases) == true) creditNode.str(*aliases, default = "")
+            else header?.str(*aliases, default = "").orEmpty()).trim()
+
+        fun csIso(vararg aliases: String): String =
+            (if (creditNode?.hasAny(*aliases) == true) creditNode.isoDate(*aliases, default = "")
+            else header?.isoDate(*aliases, default = "").orEmpty()).trim()
+
+        val rawCreditSummary = if (creditNode != null || hasCreditOnHeader) {
+            val sisaDefault = updatedSale.remainingBalance
+            val sudahDefault = updatedSale.paidAmount
+            val hasSisaField = creditNode?.hasAny("sisaPiutang", "sisaKredit", "SISA_KREDIT") == true ||
+                header?.hasAny("sisaPiutang", "sisaKredit", "SISA_KREDIT") == true
+            val hasSudahField = creditNode?.hasAny("sudahDibayar") == true || header?.hasAny("sudahDibayar") == true
+            SaleCreditSummary(
+                piutangLalu = csLng("piutangLalu", "PIUTANG_LALU"),
+                kreditPokok = csLng("kreditPokok", "KREDIT_POKOK"),
+                jenisJatuhTempo = csStr("jenisJatuhTempo", "JNS_CICILAN"),
+                tglJatuhTempo = csIso("tglJatuhTempo", "TGL_JTH_TEMPO", "jatuhTempo", "dueDate")
+                    .ifBlank { updatedSale.dueDateIso },
+                biayaAdminPersen = csDbl("biayaAdminPersen", "BIAYA_ADMIN_PERSEN"),
+                biayaAdminNilai = csLng("biayaAdminNilai", "biayaAdmin", "BIAYA_ADMIN"),
+                totalKredit = csLng("totalKredit", "TOTAL_KREDIT"),
+                jmlCicilan = csInt("jmlCicilan", "JML_CICILAN"),
+                cicilanTerbayar = csInt("cicilanTerbayar"),
+                sudahDibayar = if (hasSudahField) csLng("sudahDibayar") else sudahDefault,
+                sisaPiutang = if (hasSisaField) csLng("sisaPiutang", "sisaKredit", "SISA_KREDIT") else sisaDefault,
+                nilaiTunai = csLng("nilaiTunai", "NILAI_TUNAI"),
+                nilaiKartu = csLng("nilaiKartu", "NILAI_KARTU"),
+                jenisKartu = csStr("jenisKartu", "JNS_KARTU"),
+                adminKartuPersen = csDbl("adminKartuPersen", "ADMIN_KARTU_PERSEN"),
+                adminKartuNilai = csLng("adminKartuNilai", "ADMIN_KARTU_NILAI"),
+                nilaiVoucher = csLng("nilaiVoucher", "NILAI_VOUCHER"),
+                kodeVoucher = csStr("kodeVoucher", "KODE_VOUCHER"),
+                nilaiPoin = csLng("nilaiPoin", "NILAI_POIN"),
+                poinTukar = csInt("poinTukar", "POIN_TUKAR")
+            )
+        } else null
+
+        val installmentKeys = arrayOf("installments", "cicilan", "pembayaran", "payments", "piutangBayar", "angsuran", "jadwalCicilan", "schedule")
+        val hasInstallmentsField = root?.hasAny(*installmentKeys) == true || header?.hasAny(*installmentKeys) == true
+        val rawInstallments = root?.array(*installmentKeys)?.takeIf { it.isNotEmpty() }
+            ?: header?.array(*installmentKeys).orEmpty()
+
+        val seenKeys = linkedSetOf<String>()
+        val seenScheduleIds = linkedSetOf<String>()
+        val scheduleRows = mutableListOf<InstallmentScheduleRow>()
+        val installments = rawInstallments.mapIndexedNotNull { idx, n ->
+            val isEnriched = n.hasAny("jmlTagihan", "JML_TAGIHAN", "sisa", "SISA", "isOverdue", "setoranKe", "SETORAN_KE")
+            val seq = n.int(
+                "setoranKe", "SETORAN_KE", "cicilanKe", "CICILAN_KE", "angsuranKe", "ANGSURAN_KE",
+                "noUrut", "NO_URUT", "urutan", "urut", "termin", "ke", "seq",
+                default = 0
+            ).coerceAtLeast(0)
+            val effectiveSetoranKe = if (seq > 0) seq else idx + 1
+            val rawStatus = n.str("statusBayar", "status", "STATUS", default = "")
+            val hasPaidFlag = n.hasAny("statusTerbayar", "STATUS_TERBAYAR", "terbayar", "TERBAYAR", "isPaid", "lunas", "sudahBayar")
+            val isRowPaidFlag = if (hasPaidFlag) {
+                n.bool("statusTerbayar", "STATUS_TERBAYAR", "terbayar", "TERBAYAR", "isPaid", "lunas", "sudahBayar", default = false)
+            } else {
+                rawStatus.equals("Lunas", true) || rawStatus.contains("paid", true)
+            }
+            val potongan = n.lng("potongan", "POTONGAN", default = 0L).coerceAtLeast(0L)
+            val denda = n.lng("denda", "DENDA", default = 0L).coerceAtLeast(0L)
+
+            val tagihan = if (n.hasAny("jmlTagihan", "JML_TAGIHAN", "tagihan")) {
+                n.lng("jmlTagihan", "JML_TAGIHAN", "tagihan", default = 0L).coerceAtLeast(0L)
+            } else {
+                n.lng(
+                    "jmlBayar", "JML_BAYAR", "jmlCicilan", "JML_CICILAN",
+                    "nominal", "dibayar", "amount", "nilai", "total", "angsuran", "sisa", "SISA",
+                    default = 0L
+                ).coerceAtLeast(0L)
+            }
+            val paidRowAmount = if (isEnriched) {
+                if (n.hasAny("jmlBayar", "jmlTerbayar", "JMLTERBAYAR")) {
+                    n.lng("jmlTerbayar", "JMLTERBAYAR", "jmlBayar", "JML_BAYAR", default = 0L).coerceAtLeast(0L)
+                } else if (isRowPaidFlag) {
+                    tagihan
+                } else 0L
+            } else {
+                if (isRowPaidFlag) tagihan else n.lng("jmlTerbayar", "JMLTERBAYAR", default = 0L).coerceAtLeast(0L)
+            }
+            val sisaRow = when {
+                n.hasAny("sisa", "SISA") -> n.lng("sisa", "SISA", default = 0L).coerceAtLeast(0L)
+                isRowPaidFlag -> 0L
+                else -> (tagihan - paidRowAmount - potongan).coerceAtLeast(0L)
+            }
+            val displayAmount = if (tagihan > 0L) tagihan else paidRowAmount
+            if (displayAmount <= 0L && sisaRow <= 0L) return@mapIndexedNotNull null
+
+            val tglJatuhTempo = n.isoDate(
+                "tglJatuhTempo", "TGL_JATUH_TEMPO", "tglJthTempo", "TGL_JTH_TEMPO",
+                "tglTempo", "TGL_TEMPO", "jatuhTempo", "dueDate",
+                default = ""
+            )
+            val tglBayar = n.isoDate("tglBayar", "TGL_BAYAR", default = "")
+            val dateIso = tglBayar.ifBlank {
+                tglJatuhTempo.ifBlank {
+                    n.isoDate("tanggal", "tgl", "date", default = baseSale.dateIso)
+                }
+            }
+            val method = n.str("caraBayar", "CARA_BAYAR", "metode", "method", default = if (paidRowAmount > 0L) "Tunai" else "")
+            val isOverdue = n.bool("isOverdue", default = false) ||
+                rawStatus.contains("jatuh tempo", ignoreCase = true)
+            val resolvedStatus = when {
+                rawStatus.isNotBlank() -> rawStatus
+                isRowPaidFlag || (tagihan > 0L && sisaRow <= 0L) -> "Lunas"
+                paidRowAmount > 0L || potongan > 0L -> "Sebagian"
+                isOverdue -> "Jatuh Tempo"
+                else -> "Belum Bayar"
+            }
+            val rawNotes = n.str("keterangan", "catatan", "notes", "noRef", "uraian", default = "")
+            val rawId = n.str("id", "tid", "TID", "noBukti", "noBayar", "kodeBayar", "cicilanId", "installmentId", default = "")
+                .trim()
+                .takeIf { it.isNotBlank() && !it.equals(baseSale.id, ignoreCase = true) }
+                .orEmpty()
+            val scheduleId = if (rawId.isNotBlank() && rawId.contains("#")) rawId else "${baseSale.id}#$effectiveSetoranKe"
+            if (seenScheduleIds.add(scheduleId)) {
+                scheduleRows.add(
+                    InstallmentScheduleRow(
+                        id = scheduleId,
+                        notrans = baseSale.id,
+                        setoranKe = effectiveSetoranKe,
+                        tglJatuhTempo = tglJatuhTempo.ifBlank { dateIso },
+                        tglBayar = tglBayar,
+                        jmlTagihan = displayAmount,
+                        jmlBayar = paidRowAmount,
+                        sisa = sisaRow,
+                        potongan = potongan,
+                        denda = denda,
+                        caraBayar = method,
+                        status = resolvedStatus,
+                        isOverdue = isOverdue && !resolvedStatus.equals("Lunas", ignoreCase = true),
+                        keterangan = rawNotes
+                    )
+                )
+            }
+
+            val notes = buildString {
+                if (rawNotes.isNotBlank()) {
+                    append(rawNotes)
+                } else if (rawInstallments.size > 1 || seq > 0) {
+                    append("Cicilan #$effectiveSetoranKe")
+                }
+                val statusHint = when {
+                    resolvedStatus.isNotBlank() && !contains(resolvedStatus, ignoreCase = true) -> resolvedStatus
+                    else -> ""
+                }
+                if (statusHint.isNotBlank()) {
+                    if (isNotEmpty()) append(" • ")
+                    append(statusHint)
+                }
+            }
+            // Jangan pakai noTrans sebagai ID unik karena semua jadwal cicilan dalam satu nota memakai noTrans yang sama.
+            val dedupKey = when {
+                rawId.isNotBlank() -> "id:$rawId"
+                seq > 0 -> "seq:$seq"
+                else -> "idx:$idx"
+            }
+            if (!seenKeys.add(dedupKey)) return@mapIndexedNotNull null
+            val entityId = if (rawId.isNotBlank()) {
+                if (rawId.startsWith("SR-") || rawId.contains(baseSale.id)) rawId else "SR-${baseSale.id}-$rawId"
+            } else {
+                "SR-${baseSale.id}-C$effectiveSetoranKe-$dateIso-$displayAmount"
+            }
+            InstallmentPaymentEntity(
+                id = entityId,
+                txType = "RECEIVABLE",
+                refNumber = baseSale.id,
+                partyName = updatedSale.customer,
+                dateIso = dateIso,
+                amount = displayAmount,
+                method = method.ifBlank { "Tunai" },
+                notes = notes
+            )
+        }
+
+        val sortedSchedule = scheduleRows.sortedWith(
+            compareBy<InstallmentScheduleRow> { it.setoranKe }.thenBy { it.tglJatuhTempo }
+        )
+        val enrichedCreditSummary = rawCreditSummary?.let { cs ->
+            if (cs.jmlCicilan == 0 && sortedSchedule.isNotEmpty()) {
+                cs.copy(
+                    jmlCicilan = sortedSchedule.size,
+                    cicilanTerbayar = sortedSchedule.count { it.isPaid }
+                )
+            } else {
+                cs
+            }
+        }
+
+        return SaleDetailParseResult(
+            sale = updatedSale,
+            hasInstallmentsField = hasInstallmentsField,
+            installments = installments,
+            creditSummary = enrichedCreditSummary,
+            scheduleRows = sortedSchedule
+        )
+    }
+
+    fun parseDetailItemsSummary(rawJson: String, isPurchase: Boolean = false): String {
         val root = FlexibleJson.extractObject(rawJson)
         val arr = root?.array("items", "details", "detail", "barang", "lines")
             ?.takeIf { it.isNotEmpty() }
             ?: FlexibleJson.extractArray(rawJson, "items", "details", "detail", "lines")
         if (arr.isEmpty()) return ""
-        return arr.mapNotNull { item ->
-            val name = item.str("namaBarang", "nama", "name", "kodeBarang", default = "")
-            if (name.isBlank()) return@mapNotNull null
-            val qty = item.int("qty", "jml", "jumlah", "quantity", default = 1).coerceAtLeast(1)
-            "${qty}x $name"
-        }.joinToString("||")
+        return arr.mapNotNull { item -> encodeLineNode(item, isPurchase = isPurchase) }
+            .joinToString("||")
     }
 
-    private fun extractItemsSummary(node: JsonNode): String {
+    private fun extractItemsSummary(node: JsonNode, isPurchase: Boolean = false): String {
         val arr = node.array("items", "details", "detail", "lines")
         if (arr.isNotEmpty()) {
-            return arr.mapNotNull { item ->
-                val name = item.str("namaBarang", "nama", "name", "kodeBarang", default = "")
-                if (name.isBlank()) return@mapNotNull null
-                val qty = item.int("qty", "jml", "jumlah", default = 1).coerceAtLeast(1)
-                "${qty}x $name"
-            }.joinToString("||")
+            return arr.mapNotNull { item -> encodeLineNode(item, isPurchase = isPurchase) }
+                .joinToString("||")
         }
         val direct = node.str("itemsSummary", "ringkasanItem", "ringkasan", default = "")
         if (direct.isNotBlank()) return direct
         val itemCount = node.int("itemCount", "jmlItem", "totalItem", default = 0)
         return if (itemCount > 0) "${itemCount}x Item Transaksi" else ""
+    }
+
+    private fun encodeLineNode(item: JsonNode, isPurchase: Boolean): String? {
+        val name = item.str("namaBarang", "nama", "name", "kodeBarang", default = "")
+        if (name.isBlank()) return null
+        val qty = item.int("qty", "jml", "jumlah", "quantity", default = 1).coerceAtLeast(1)
+        val unitPrice = if (isPurchase) {
+            item.lng("hargaBeli", "hargaSatuan", "harga", "unitPrice", "cost", "price", default = 0L)
+        } else {
+            item.lng("hargaJual", "hargaSatuan", "harga", "unitPrice", "price", "hargaBeli", default = 0L)
+        }.takeIf { it > 0L }
+        val lineTotal = item.lng(
+            "subtotal", "subTotal", "total", "lineTotal", "jumlahHarga", "totalHarga", "nominal",
+            default = 0L
+        ).takeIf { it > 0L }
+        return com.example.data.TransactionLineItem.encode(
+            qty = qty,
+            name = name,
+            unitPrice = unitPrice,
+            lineTotal = lineTotal
+        )
     }
 
     // ─── Purchase Orders & Payables ──────────────────────────────────────────
@@ -576,6 +1128,93 @@ object KasirDtoMappers {
         )
     }
 
+    fun parsePurchasingPagination(
+        receiptsRawJson: String,
+        returnedRows: Int,
+        page: Int,
+        limit: Int
+    ): SalesPaginationMeta = parseSalesPagination(
+        salesRawJson = receiptsRawJson,
+        returnedRows = returnedRows,
+        page = page,
+        limit = limit
+    )
+
+    /**
+     * Menggabungkan ringkasan pembelian periode aktif (`allRaw`) dengan daftar PO terbuka
+     * lintas periode (`pendingRaw`) serta sisa hutang terbuka (`payablesRaw`), agar
+     * kartu `PO Menunggu` tidak menjadi 0 saat periode `Bulan Ini` dipilih.
+     */
+    fun mergePurchasingSummaryMeta(
+        allRawJson: String,
+        pendingRawJson: String?,
+        payablesRawJson: String?,
+        lookups: MasterLookupRegistry = MasterLookupStore.current
+    ): PurchasingSummaryMeta {
+        val allMeta = if (allRawJson.isNotBlank()) parsePurchasingMeta(allRawJson) else null
+        val pendingMeta = if (!pendingRawJson.isNullOrBlank()) parsePurchasingMeta(pendingRawJson) else null
+
+        val pendingList = if (!pendingRawJson.isNullOrBlank()) {
+            parsePurchaseOrders(
+                receiptsRawJson = "",
+                payablesRawJson = null,
+                pendingPosRawJson = pendingRawJson,
+                lookups = lookups
+            ).filter { it.status != "Diterima" }
+        } else emptyList()
+
+        val pendingRowsCount = pendingList.size
+        val pendingRowsTotal = pendingList.sumOf { it.total }
+        val pendingMetaCount = when {
+            (pendingMeta?.poCount ?: 0) > 0 -> pendingMeta!!.poCount
+            pendingMeta != null && pendingMeta.receivedCount == 0 && pendingMeta.total > 0 -> pendingMeta.total
+            else -> 0
+        }
+        val pendingMetaTotal = when {
+            (pendingMeta?.poTotal ?: 0L) > 0L -> pendingMeta!!.poTotal
+            pendingMeta != null && pendingMeta.receivedTotal == 0L && pendingMeta.totalBeli > 0L -> pendingMeta.totalBeli
+            else -> 0L
+        }
+
+        val resolvedPoCount = maxOf(allMeta?.poCount ?: 0, pendingMetaCount, pendingRowsCount)
+        val resolvedPoTotal = maxOf(allMeta?.poTotal ?: 0L, pendingMetaTotal, pendingRowsTotal)
+
+        val receivedRows = if (allRawJson.isNotBlank()) {
+            parsePurchaseOrders(allRawJson, null, null, lookups).filter { it.status == "Diterima" }
+        } else emptyList()
+        val resolvedReceivedCount = allMeta?.receivedCount ?: receivedRows.size
+        val resolvedReceivedTotal = allMeta?.receivedTotal ?: receivedRows.sumOf { it.total }
+
+        val periodTotal = maxOf(
+            allMeta?.total ?: 0,
+            resolvedReceivedCount + (allMeta?.poCount ?: 0),
+            resolvedReceivedCount
+        )
+        val periodTotalBeli = when {
+            (allMeta?.totalBeli ?: 0L) > 0L -> allMeta!!.totalBeli
+            else -> resolvedReceivedTotal + (allMeta?.poTotal ?: 0L)
+        }
+
+        var openPayablesTotal = 0L
+        if (!payablesRawJson.isNullOrBlank()) {
+            openPayablesTotal = parsePurchaseOrders("", payablesRawJson, null, lookups)
+                .sumOf { it.remainingDebt }
+        }
+        val resolvedTotalHutang = maxOf(allMeta?.totalHutang ?: 0L, openPayablesTotal)
+        val hasServer = allMeta != null || pendingMeta != null || !payablesRawJson.isNullOrBlank()
+
+        return PurchasingSummaryMeta(
+            total = periodTotal,
+            totalBeli = periodTotalBeli,
+            poCount = resolvedPoCount,
+            poTotal = resolvedPoTotal,
+            receivedCount = resolvedReceivedCount,
+            receivedTotal = resolvedReceivedTotal,
+            totalHutang = resolvedTotalHutang,
+            isFromServer = hasServer
+        )
+    }
+
     fun parsePurchaseOrders(
         receiptsRawJson: String,
         payablesRawJson: String? = null,
@@ -586,7 +1225,7 @@ object KasirDtoMappers {
 
         fun parseReceiptNode(n: JsonNode, forcePending: Boolean): PurchaseOrderEntity? {
             val poNo = n.str("notrans", "noTrans", "poNumber", "noFaktur", "id", default = "")
-            if (poNo.isBlank()) return null
+            if (poNo.isBlank() || BundleAndReturnRules.isReturnPurchaseId(poNo)) return null
 
             val total = n.lng(
                 "totalTrans", "totalAkhir", "grandTotal", "totalBeli", "total", "netTotal", "jmlBayar",
@@ -633,7 +1272,7 @@ object KasirDtoMappers {
             return PurchaseOrderEntity(
                 poNumber = poNo,
                 supplier = lookups.resolveSupplierName(rawSup, fallback = "Pemasok"),
-                warehouse = lookups.resolveWarehouseName(rawWh, fallback = "Gudang Utama"),
+                warehouse = lookups.resolveWarehouseName(rawWh, fallback = rawWh),
                 eta = n.str("eta", "tglJatuhTempo", default = if (status == "Diterima") "Diterima" else "Menunggu GRN").ifBlank { "-" },
                 dateIso = n.isoDate("tglTrans", "tanggal", "tgl", "date", default = FilterDateUtils.REFERENCE_TODAY_ISO),
                 dueDateIso = n.isoDate("tglJatuhTempo", "jatuhTempo", "dueDate", default = ""),
@@ -642,7 +1281,7 @@ object KasirDtoMappers {
                 total = total,
                 paidAmount = paid,
                 status = status,
-                itemsSummary = extractItemsSummary(n)
+                itemsSummary = extractItemsSummary(n, isPurchase = true)
             )
         }
 
@@ -683,7 +1322,7 @@ object KasirDtoMappers {
                     byNo[poNo] = PurchaseOrderEntity(
                         poNumber = poNo,
                         supplier = lookups.resolveSupplierName(rawPaySup, fallback = "Pemasok"),
-                        warehouse = lookups.resolveWarehouseName(rawPayWh, fallback = "Gudang Utama"),
+                        warehouse = lookups.resolveWarehouseName(rawPayWh, fallback = rawPayWh),
                         eta = "Diterima",
                         dateIso = n.isoDate("tglTrans", "tanggal", "tgl", default = FilterDateUtils.REFERENCE_TODAY_ISO),
                         dueDateIso = n.isoDate("tglJatuhTempo", "jatuhTempo", default = ""),
@@ -692,7 +1331,7 @@ object KasirDtoMappers {
                         total = total,
                         paidAmount = paid.coerceIn(0L, total),
                         status = "Diterima",
-                        itemsSummary = extractItemsSummary(n)
+                        itemsSummary = extractItemsSummary(n, isPurchase = true)
                     )
                 }
             }
@@ -703,19 +1342,27 @@ object KasirDtoMappers {
     // ─── Returns & Bilyet Giro ───────────────────────────────────────────────
     fun parseReturns(rawJson: String, returnType: String): List<TransactionReturnEntity> {
         return FlexibleJson.extractArray(rawJson, "returns", "retur", "items", "data").mapIndexedNotNull { idx, n ->
-            val id = n.str("notrans", "noTrans", "noRetur", "id", default = "").ifBlank {
+            val id = n.str("returnNo", "notrans", "noTrans", "noRetur", "id", default = "").ifBlank {
                 "${if (returnType == "SALE") "RJ" else "RB"}-${idx + 1}"
             }
-            val ref = n.str("noRefPenjualan", "noRefPembelian", "noRef", "refNumber", default = "-")
+            val ref = n.str("refNo", "noRefPenjualan", "noRefPembelian", "noRef", "refNumber", default = "-")
             val party = n.str("namaPelanggan", "namaPemasok", "pelanggan", "pemasok", "partyName", default = "Umum").ifBlank { "Umum" }
-            val total = n.lng("total", "totalRetur", "subtotal", "nominal", default = 0L).coerceAtLeast(0L)
+            val total = n.lng("totalReturn", "total", "totalRetur", "subtotal", "nominal", default = 0L).coerceAtLeast(0L)
+            val rawReason = n.str("keterangan", "alasan", "reason", default = "").trim()
+            val method = n.str("metodeRefund", "metodePenyelesaian", "settlementMethod", default = "").trim()
+            val reason = when {
+                method.isNotBlank() && rawReason.isNotBlank() && !rawReason.contains(method, true) -> "[$method] $rawReason"
+                method.isNotBlank() && rawReason.isBlank() -> "[$method] Retur transaksi"
+                rawReason.isNotBlank() -> rawReason
+                else -> "Retur transaksi"
+            }
             TransactionReturnEntity(
                 id = id,
                 returnType = returnType,
                 refNumber = ref,
                 partyName = party,
-                dateIso = n.isoDate("tglTrans", "tanggal", "tgl", "date", default = FilterDateUtils.REFERENCE_TODAY_ISO),
-                reason = n.str("keterangan", "alasan", "reason", default = "Retur transaksi").ifBlank { "Retur transaksi" },
+                dateIso = n.isoDate("tglRetur", "tglTrans", "tanggal", "tgl", "date", default = FilterDateUtils.REFERENCE_TODAY_ISO),
+                reason = reason,
                 itemsSummary = extractItemsSummary(n),
                 total = total,
                 status = n.str("status", default = "Selesai").ifBlank { "Selesai" }

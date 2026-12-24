@@ -511,40 +511,14 @@ fun FluentDropdownChip(
                 modifier = Modifier.size(14.dp)
             )
         }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            options.forEach { option ->
-                val isSelected = option == selectedLabel
-                DropdownMenuItem(
-                    text = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .height(16.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isSelected) FluentBlue else Color.Transparent)
-                            )
-                            Text(
-                                text = option,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isSelected) colors.accentBlue else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelect(option)
-                    }
-                )
-            }
+        if (expanded) {
+            FluentOptionPickerSheet(
+                title = "Pilih Opsi",
+                options = options,
+                selectedOption = selectedLabel,
+                onSelect = { onSelect(it) },
+                onDismiss = { expanded = false }
+            )
         }
     }
 }

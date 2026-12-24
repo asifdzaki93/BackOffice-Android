@@ -38,9 +38,88 @@ object FilterDateUtils {
         return target - today
     }
 
-    /** Cek kecocokan periode transaksi: Semua, Hari Ini, 7 Hari, Bulan Ini. */
-    fun matchesPeriod(dateIso: String, periodFilter: String): Boolean {
+    /** Rentang awal-akhir bulan berjalan (yyyy-MM-dd). */
+    fun currentMonthRange(): Pair<String, String> {
+        val isoFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val today = Calendar.getInstance()
+        val start = (today.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
+        val end = (today.clone() as Calendar).apply {
+            set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+        }
+        return isoFmt.format(start.time) to isoFmt.format(end.time)
+    }
+
+    /** Rentang bulan lalu penuh (yyyy-MM-dd). */
+    fun lastMonthRange(): Pair<String, String> {
+        val isoFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val prev = Calendar.getInstance().apply { add(Calendar.MONTH, -1) }
+        val start = (prev.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
+        val end = (prev.clone() as Calendar).apply {
+            set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+        }
+        return isoFmt.format(start.time) to isoFmt.format(end.time)
+    }
+
+    /** Rentang N hari terakhir sampai hari ini (yyyy-MM-dd). */
+    fun lastDaysRange(days: Int): Pair<String, String> {
+        val isoFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val today = Calendar.getInstance()
+        val start = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -(days - 1).coerceAtLeast(0)) }
+        return isoFmt.format(start.time) to isoFmt.format(today.time)
+    }
+
+    /** Rentang awal tahun berjalan sampai hari ini (yyyy-MM-dd). */
+    fun currentYearRange(): Pair<String, String> {
+        val isoFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val today = Calendar.getInstance()
+        val start = (today.clone() as Calendar).apply {
+            set(Calendar.MONTH, Calendar.JANUARY)
+            set(Calendar.DAY_OF_MONTH, 1)
+        }
+        return isoFmt.format(start.time) to isoFmt.format(today.time)
+    }
+
+    /** Menambah/mengurangi sejumlah hari dari tanggal ISO (default: hari ini perangkat). */
+    fun plusDaysIso(baseIso: String = REFERENCE_TODAY_ISO, days: Int): String {
+        val isoFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+        val cal = Calendar.getInstance()
+        val parsed = runCatching { isoFmt.parse(baseIso.trim().take(10)) }.getOrNull()
+        if (parsed != null) cal.time = parsed
+        cal.add(Calendar.DAY_OF_YEAR, days)
+        return isoFmt.format(cal.time)
+    }
+
+    /** Menambah/mengurangi sejumlah bulan dari tanggal ISO (default: hari ini perangkat). */
+    fun plusMonthsIso(baseIso: String = REFERENCE_TODAY_ISO, months: Int): String {
+        val isoFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+        val cal = Calendar.getInstance()
+        val parsed = runCatching { isoFmt.parse(baseIso.trim().take(10)) }.getOrNull()
+        if (parsed != null) cal.time = parsed
+        cal.add(Calendar.MONTH, months)
+        return isoFmt.format(cal.time)
+    }
+
+    /** Menormalkan rentang tanggal kustom agar valid dan fromIso <= toIso. */
+    fun normalizeCustomRange(fromIso: String, toIso: String): Pair<String, String> {
+        val (defaultFrom, defaultTo) = currentMonthRange()
+        val cleanFrom = fromIso.trim().take(10).takeIf { isValidIsoDate(it) } ?: defaultFrom
+        val cleanTo = toIso.trim().take(10).takeIf { isValidIsoDate(it) } ?: defaultTo
+        return if (cleanFrom <= cleanTo) cleanFrom to cleanTo else cleanTo to cleanFrom
+    }
+
+    /** Cek kecocokan periode transaksi: Semua, Hari Ini, 7 Hari, Bulan Ini, Kustom. */
+    fun matchesPeriod(
+        dateIso: String,
+        periodFilter: String,
+        customFromIso: String = "",
+        customToIso: String = ""
+    ): Boolean {
         if (periodFilter == "Semua") return true
+        if (periodFilter == "Kustom") {
+            val (from, to) = normalizeCustomRange(customFromIso, customToIso)
+            val clean = dateIso.trim().take(10)
+            return isValidIsoDate(clean) && clean >= from && clean <= to
+        }
         val diff = daysFromToday(dateIso) ?: return false
         return when (periodFilter) {
             "Hari Ini" -> diff == 0L
@@ -55,23 +134,19 @@ object FilterDateUtils {
      * seperti GET /api/purchasing/receipts?status=all&from=...&to=...
      * Untuk "Semua", memakai from=2020-01-01 agar seluruh PO pending historis ikut terhitung.
      */
-    fun dateRangeForPeriod(periodFilter: String): Pair<String, String> {
+    fun dateRangeForPeriod(
+        periodFilter: String,
+        customFromIso: String = "",
+        customToIso: String = ""
+    ): Pair<String, String> {
         val isoFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val today = Calendar.getInstance()
         val todayIso = isoFmt.format(today.time)
         return when (periodFilter) {
             "Hari Ini" -> todayIso to todayIso
-            "7 Hari" -> {
-                val start = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -6) }
-                isoFmt.format(start.time) to todayIso
-            }
-            "Bulan Ini" -> {
-                val start = (today.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
-                val end = (today.clone() as Calendar).apply {
-                    set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
-                }
-                isoFmt.format(start.time) to isoFmt.format(end.time)
-            }
+            "7 Hari" -> lastDaysRange(7)
+            "Bulan Ini" -> currentMonthRange()
+            "Kustom" -> normalizeCustomRange(customFromIso, customToIso)
             else -> {
                 val yearEnd = (today.clone() as Calendar).apply {
                     set(Calendar.MONTH, Calendar.DECEMBER)
@@ -80,6 +155,17 @@ object FilterDateUtils {
                 "2020-01-01" to isoFmt.format(yearEnd.time)
             }
         }
+    }
+
+    /** Label ringkas periode aktif untuk KPI/header/drawer. */
+    fun periodDisplayLabel(
+        periodFilter: String,
+        customFromIso: String = "",
+        customToIso: String = ""
+    ): String {
+        if (periodFilter != "Kustom") return periodFilter
+        val (from, to) = normalizeCustomRange(customFromIso, customToIso)
+        return "${formatShortDate(from)}–${formatShortDate(to)}"
     }
 
     /** Cek apakah string tanggal valid berformat YYYY-MM-DD. */

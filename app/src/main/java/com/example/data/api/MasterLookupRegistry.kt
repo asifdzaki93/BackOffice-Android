@@ -105,12 +105,14 @@ data class MasterLookupRegistry(
     val suppliers: LookupTable = LookupTable.EMPTY,
     val warehouses: LookupTable = LookupTable.EMPTY,
     val branches: LookupTable = LookupTable.EMPTY,
-    val itemTypes: LookupTable = LookupTable.EMPTY
+    val banks: LookupTable = LookupTable.EMPTY,
+    val itemTypes: LookupTable = LookupTable.EMPTY,
+    val enums: MasterEnums = MasterEnums.EMPTY
 ) {
     val isEmpty: Boolean
         get() = divisions.isEmpty && groups.isEmpty && units.isEmpty &&
             racks.isEmpty && suppliers.isEmpty && warehouses.isEmpty &&
-            branches.isEmpty && itemTypes.isEmpty
+            branches.isEmpty && banks.isEmpty && itemTypes.isEmpty && enums.isEmpty
 
     fun groupsForDivision(divisionNameOrCode: String): List<Pair<String, String>> {
         val all = groups.allPairs()
@@ -145,11 +147,47 @@ data class MasterLookupRegistry(
     fun resolveSupplierName(raw: String, fallback: String = "-"): String =
         suppliers.resolveName(raw, fallback)
 
-    fun resolveWarehouseName(raw: String, fallback: String = "Gudang Utama"): String =
+    fun resolveWarehouseName(raw: String, fallback: String = ""): String =
         warehouses.resolveName(raw, fallback)
+
+    /** Mengembalikan nama gudang default langsung dari tabel gudang database (kosong bila kamus belum termuat). */
+    fun defaultWarehouseName(): String {
+        if (warehouses.isEmpty) return ""
+        val pairs = warehouses.allPairs()
+        return pairs.firstOrNull { it.second.contains("utama", ignoreCase = true) }?.second
+            ?: pairs.firstOrNull()?.second
+            .orEmpty()
+    }
+
+    /** Mengembalikan kode gudang default langsung dari tabel gudang database (null bila kamus belum termuat). */
+    fun defaultWarehouseCode(): String? {
+        if (warehouses.isEmpty) return null
+        val pairs = warehouses.allPairs()
+        return pairs.firstOrNull { it.second.contains("utama", ignoreCase = true) }?.first
+            ?: pairs.firstOrNull()?.first
+    }
+
+    /** Mengembalikan label "KODE - NAMA" gudang default dari database (kosong bila kamus belum termuat). */
+    fun defaultWarehouseLabel(): String {
+        if (warehouses.isEmpty) return ""
+        val pairs = warehouses.allPairs()
+        val chosen = pairs.firstOrNull { it.second.contains("utama", ignoreCase = true) }
+            ?: pairs.firstOrNull()
+            ?: return ""
+        return formatCodeName(chosen.first, chosen.second)
+    }
+
+    /** Daftar seluruh gudang dari database dalam format "KODE - NAMA" tanpa data fiktif. */
+    fun warehouseCodeNameOptions(): List<String> =
+        warehouses.allPairs()
+            .map { (k, v) -> formatCodeName(k, v) }
+            .distinct()
 
     fun resolveBranchName(raw: String, fallback: String = ""): String =
         branches.resolveName(raw, fallback)
+
+    fun resolveBankName(raw: String, fallback: String = ""): String =
+        banks.resolveName(raw, fallback)
 
     fun resolveItemTypeName(raw: String, fallback: String = "Barang"): String {
         val trimmed = raw.trim()
@@ -173,7 +211,44 @@ data class MasterLookupRegistry(
     fun resolveRackCode(nameOrCode: String): String = racks.resolveCode(nameOrCode)
     fun resolveSupplierCode(nameOrCode: String): String = suppliers.resolveCode(nameOrCode)
     fun resolveWarehouseCode(nameOrCode: String): String = warehouses.resolveCode(nameOrCode)
+
+    /**
+     * Mengembalikan kode gudang Firebird yang valid atau `null` bila nama tampilan
+     * (mis. "Gudang Utama") tidak terdaftar di kamus, agar server dapat memakai gudang default
+     * alih-alih melempar HTTP 500 akibat string terlalu panjang / pelanggaran FK.
+     */
+    fun resolveWarehouseCodeOrFallback(nameOrCode: String?): String? {
+        val trimmed = nameOrCode?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
+            return if (warehouses.isEmpty) null else {
+                warehouses.allPairs().firstOrNull { it.second.contains("utama", ignoreCase = true) }?.first
+                    ?: warehouses.canonicalCodes.values.firstOrNull()
+            }
+        }
+        val upper = trimmed.uppercase()
+        warehouses.canonicalCodes[upper]?.let { return it }
+        warehouses.nameToCode[trimmed.lowercase()]?.let { return it }
+        if (trimmed.contains(" - ")) {
+            val left = trimmed.substringBefore(" - ").trim()
+            val right = trimmed.substringAfter(" - ").trim()
+            warehouses.canonicalCodes[left.uppercase()]?.let { return it }
+            warehouses.nameToCode[right.lowercase()]?.let { return it }
+        }
+        if (!warehouses.isEmpty) {
+            // Jika input adalah label generik ("Gudang Utama" / "Utama") atau tidak dikenal,
+            // pakai gudang utama yang benar-benar ada di server.
+            warehouses.allPairs().firstOrNull {
+                it.second.contains(trimmed, ignoreCase = true) || trimmed.contains(it.second, ignoreCase = true)
+            }?.let { return it.first }
+            warehouses.allPairs().firstOrNull { it.second.contains("utama", ignoreCase = true) }?.let { return it.first }
+            return warehouses.canonicalCodes.values.firstOrNull()
+        }
+        // Kamus gudang kosong: kirim hanya jika tampak seperti kode pendek tanpa spasi.
+        return if (!trimmed.contains(' ') && trimmed.length <= 10) trimmed else null
+    }
+
     fun resolveBranchCode(nameOrCode: String): String = branches.resolveCode(nameOrCode)
+    fun resolveBankCode(nameOrCode: String): String = banks.resolveCode(nameOrCode)
     fun resolveItemTypeCode(nameOrCode: String): String = itemTypes.resolveCode(nameOrCode)
 
     fun withSuppliers(supplierEntities: List<SupplierEntity>): MasterLookupRegistry {
@@ -255,12 +330,19 @@ data class MasterLookupRegistry(
                     codeAliases = arrayOf("kode", "kodeCabang", "cabang", "id", "code", "value", "key"),
                     nameAliases = arrayOf("nama", "namaCabang", "name", "label", "keterangan", "text")
                 ),
+                banks = extractLookupTable(
+                    parent = dataNode,
+                    sectionAliases = arrayOf("bank", "banks", "bankList", "masterBank"),
+                    codeAliases = arrayOf("kode", "kodeBank", "bank", "id", "code", "value", "key"),
+                    nameAliases = arrayOf("nama", "namaBank", "name", "label", "keterangan", "text")
+                ),
                 itemTypes = extractLookupTable(
                     parent = dataNode,
                     sectionAliases = arrayOf("jenis", "jenisBarang", "itemTypes", "types"),
                     codeAliases = arrayOf("kode", "kodeJenis", "jenis", "id", "code", "value", "key"),
                     nameAliases = arrayOf("nama", "namaJenis", "name", "label", "keterangan", "text")
-                )
+                ),
+                enums = dataNode.obj("enums")?.let { MasterEnums.fromNode(it) } ?: MasterEnums.EMPTY
             )
         }
 
@@ -373,12 +455,181 @@ object MasterLookupStore {
 
     fun updateFromJson(lookupsRawJson: String?, suppliers: List<SupplierEntity> = emptyList()) {
         val parsed = MasterLookupRegistry.parse(lookupsRawJson, suppliers)
-        current = if (!parsed.isEmpty) {
-            parsed
-        } else if (suppliers.isNotEmpty()) {
-            current.withSuppliers(suppliers)
-        } else {
-            current
+        val preservedEnums = current.enums
+        current = when {
+            !parsed.isEmpty -> if (parsed.enums.isEmpty && !preservedEnums.isEmpty) {
+                parsed.copy(enums = preservedEnums)
+            } else {
+                parsed
+            }
+            suppliers.isNotEmpty() -> current.withSuppliers(suppliers)
+            else -> current
+        }
+    }
+
+    fun updateEnums(enums: MasterEnums) {
+        if (!enums.isEmpty) {
+            current = current.copy(enums = enums)
+        }
+    }
+
+    fun updateEnumsFromJson(rawJson: String?) {
+        val parsed = MasterEnums.parse(rawJson)
+        if (!parsed.isEmpty) {
+            current = current.copy(enums = parsed)
+        }
+    }
+
+    fun registerSupplier(supplier: SupplierEntity) {
+        current = current.withSuppliers(listOf(supplier))
+    }
+
+    fun updateReferenceTable(type: ReferenceEntityType, pairs: List<Pair<String, String>>) {
+        val table = LookupTable.fromPairs(pairs)
+        current = when (type) {
+            ReferenceEntityType.DIVISIONS -> current.copy(divisions = table)
+            ReferenceEntityType.GROUPS -> current.copy(groups = table)
+            ReferenceEntityType.UNITS -> current.copy(units = table)
+            ReferenceEntityType.WAREHOUSES -> current.copy(warehouses = table)
+            ReferenceEntityType.RACKS -> current.copy(racks = table)
+            ReferenceEntityType.BANKS -> current.copy(banks = table)
+            ReferenceEntityType.BRANCHES -> current.copy(branches = table)
+            ReferenceEntityType.SERVICES -> current
+        }
+    }
+}
+
+/**
+ * Daftar opsi enum terpusat langsung dari server (`GET /api/master/enums` atau `lookups.enums`).
+ */
+data class MasterEnums(
+    val paymentMethods: List<String> = emptyList(),
+    val purchaseTerms: List<String> = emptyList(),
+    val memberLevels: List<String> = emptyList(),
+    val itemTypes: List<String> = emptyList(),
+    val positions: List<String> = emptyList(),
+    val shifts: List<String> = emptyList(),
+    val cashTypes: List<String> = emptyList(),
+    val pettyCashGroups: List<String> = emptyList(),
+    val userLevels: List<String> = emptyList()
+) {
+    val isEmpty: Boolean
+        get() = paymentMethods.isEmpty() && purchaseTerms.isEmpty() && memberLevels.isEmpty() &&
+            itemTypes.isEmpty() && positions.isEmpty() && shifts.isEmpty() &&
+            cashTypes.isEmpty() && pettyCashGroups.isEmpty() && userLevels.isEmpty()
+
+    companion object {
+        val EMPTY = MasterEnums()
+
+        fun parse(rawJson: String?): MasterEnums {
+            if (rawJson.isNullOrBlank()) return EMPTY
+            val obj = FlexibleJson.extractObject(rawJson, "enums", "data") ?: return EMPTY
+            return fromNode(obj)
+        }
+
+        fun fromNode(node: JsonNode): MasterEnums = MasterEnums(
+            paymentMethods = cleanList(node.stringList("paymentMethods")),
+            purchaseTerms = cleanList(node.stringList("purchaseTerms")),
+            memberLevels = cleanList(node.stringList("memberLevels")),
+            itemTypes = cleanList(node.stringList("itemTypes")),
+            positions = cleanList(node.stringList("positions")),
+            shifts = cleanList(node.stringList("shifts")),
+            cashTypes = cleanList(node.stringList("cashTypes")),
+            pettyCashGroups = cleanList(node.stringList("pettyCashGroups")),
+            userLevels = cleanList(node.stringList("userLevels"))
+        )
+
+        private fun cleanList(raw: List<String>): List<String> =
+            raw.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
+}
+
+/**
+ * Snapshot versi per modul dari `GET /api/sync/versions` untuk sinkronisasi delta ringan.
+ */
+data class SyncVersions(
+    val serverTimeUtc: String = "",
+    val items: String = "",
+    val lookups: String = "",
+    val enums: String = "",
+    val customers: String = "",
+    val suppliers: String = "",
+    val employees: String = "",
+    val sales: String = "",
+    val purchasing: String = "",
+    val cash: String = ""
+) {
+    companion object {
+        fun parse(rawJson: String?): SyncVersions? {
+            if (rawJson.isNullOrBlank()) return null
+            val node = FlexibleJson.extractObject(rawJson, "data") ?: return null
+            val v = SyncVersions(
+                serverTimeUtc = node.str("serverTimeUtc", default = ""),
+                items = node.str("items", default = ""),
+                lookups = node.str("lookups", default = ""),
+                enums = node.str("enums", default = ""),
+                customers = node.str("customers", default = ""),
+                suppliers = node.str("suppliers", default = ""),
+                employees = node.str("employees", default = ""),
+                sales = node.str("sales", default = ""),
+                purchasing = node.str("purchasing", default = ""),
+                cash = node.str("cash", default = "")
+            )
+            return if (v.items.isBlank() && v.lookups.isBlank() && v.sales.isBlank() && v.purchasing.isBlank()) null else v
+        }
+    }
+}
+
+/**
+ * Cache in-memory ETag & versi modul untuk delta sync (`If-None-Match` → 304 Not Modified).
+ */
+object SyncCacheState {
+    @Volatile var lastVersions: SyncVersions? = null
+    @Volatile var lastPeriodKey: String? = null
+    @Volatile var lookupsEtag: String? = null
+    @Volatile var enumsEtag: String? = null
+    @Volatile var itemsEtag: String? = null
+
+    fun clear() {
+        lastVersions = null
+        lastPeriodKey = null
+        lookupsEtag = null
+        enumsEtag = null
+        itemsEtag = null
+    }
+}
+
+/**
+ * Hasil `GET /api/purchasing/last-prices` (harga beli terakhir per SKU dengan fallback HRG_BELI).
+ */
+data class LastPurchasePriceRow(
+    val kodeBarang: String,
+    val lastPurchasePrice: Long,
+    val lastPurchaseDate: String = "",
+    val lastNotrans: String = "",
+    val kodePemasok: String = "",
+    val namaPemasok: String = "",
+    val masterHrgBeli: Long = 0L
+) {
+    val effectiveUnitPrice: Long
+        get() = lastPurchasePrice.takeIf { it > 0L } ?: masterHrgBeli.coerceAtLeast(0L)
+
+    companion object {
+        fun parseList(rawJson: String?): List<LastPurchasePriceRow> {
+            if (rawJson.isNullOrBlank()) return emptyList()
+            return FlexibleJson.extractArray(rawJson, "items", "prices", "data").mapNotNull { n ->
+                val code = n.str("kodeBarang", "KODE_BARANG", "kode", "sku", default = "").trim()
+                if (code.isEmpty()) return@mapNotNull null
+                LastPurchasePriceRow(
+                    kodeBarang = code,
+                    lastPurchasePrice = n.lng("lastPurchasePrice", "hargaBeliTerakhir", "lastPrice", default = 0L).coerceAtLeast(0L),
+                    lastPurchaseDate = n.isoDate("lastPurchaseDate", "tglBeliTerakhir", "tanggal", default = ""),
+                    lastNotrans = n.str("lastNotrans", "notrans", default = ""),
+                    kodePemasok = n.str("kodePemasok", "pemasok", default = ""),
+                    namaPemasok = n.str("namaPemasok", default = ""),
+                    masterHrgBeli = n.lng("masterHrgBeli", "hrgBeli", "hargaBeli", default = 0L).coerceAtLeast(0L)
+                )
+            }
         }
     }
 }

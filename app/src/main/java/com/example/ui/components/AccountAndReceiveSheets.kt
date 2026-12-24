@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.BackOfficeRepository
 import com.example.data.MasterItemEntity
 import com.example.data.PurchaseOrderEntity
+import com.example.data.api.MasterLookupStore
 import com.example.data.api.ReceiveOrderItemRequest
 import com.example.data.api.ReceiveOrderRequest
 import com.example.ui.FilterDateUtils
@@ -132,11 +133,11 @@ fun ReceiveOrderDetailSheetContent(
 ) {
     val alias = FluentTheme.alias
     val whList = remember(warehouseOptions, po.warehouse) {
-        (listOf(po.warehouse) + warehouseOptions + listOf("Gudang Utama", "Gudang Barat", "Toko Depan"))
+        (listOf(po.warehouse) + warehouseOptions)
             .filter { it.isNotBlank() }
             .distinct()
     }
-    var selectedWarehouse by remember(po) { mutableStateOf(whList.first()) }
+    var selectedWarehouse by remember(po, whList) { mutableStateOf(whList.firstOrNull().orEmpty()) }
     var noFaktur by remember(po) { mutableStateOf("") }
     var caraBayar by remember(po) { mutableStateOf(po.paymentMethod.ifBlank { "Tempo 14 Hari" }) }
     var jmlBayarText by remember(po) {
@@ -219,12 +220,21 @@ fun ReceiveOrderDetailSheetContent(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Cara Bayar")
+                    val paymentTermOptions = remember(caraBayar) {
+                        val base = MasterLookupStore.current.enums.purchaseTerms
+                            .ifEmpty { listOf("Tunai", "Tempo 7 Hari", "Tempo 14 Hari", "Tempo 30 Hari", "Kredit") }
+                        if (caraBayar.isNotBlank() && base.none { it.equals(caraBayar, ignoreCase = true) }) {
+                            listOf(caraBayar) + base
+                        } else {
+                            base
+                        }
+                    }
                     FluentDropdownChip(
                         selectedLabel = caraBayar,
-                        options = listOf("Cash", "Tempo 7 Hari", "Tempo 14 Hari", "Tempo 30 Hari", "Transfer"),
+                        options = paymentTermOptions,
                         onSelect = {
                             caraBayar = it
-                            if (it.equals("Cash", true) && (jmlBayarText.toLongOrNull() ?: 0L) == 0L) {
+                            if ((it.equals("Cash", true) || it.equals("Tunai", true)) && (jmlBayarText.toLongOrNull() ?: 0L) == 0L) {
                                 jmlBayarText = computedTotal.toString()
                             }
                         },
@@ -380,15 +390,17 @@ fun ReceiveOrderDetailSheetContent(
 
                     onConfirm(
                         ReceiveOrderRequest(
-                            kodeGudang = selectedWarehouse,
-                            noFaktur = noFaktur.trim().ifBlank { null },
-                            caraBayar = caraBayar,
+                            kodeGudang = com.example.data.api.MasterLookupStore.current
+                                .resolveWarehouseCodeOrFallback(selectedWarehouse),
+                            noFaktur = noFaktur.trim().take(40).ifBlank { null },
+                            caraBayar = com.example.data.ai.PurchaseAutoMasterCoordinator
+                                .normalizePaymentMethod(caraBayar),
                             potongan = potonganVal.toDouble(),
                             biayaLain = biayaLainVal.toDouble(),
                             jmlBayar = jmlBayarText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
-                            jmlCicilan = jmlCicilanVal,
-                            tglJatuhTempo = cleanDue.ifBlank { null },
-                            catatan = notes.trim().ifBlank { null },
+                            jmlCicilan = jmlCicilanVal.coerceAtLeast(1),
+                            tglJatuhTempo = com.example.data.api.FlexibleJson.toIsoDateTimeOrNull(cleanDue),
+                            catatan = notes.trim().take(200).ifBlank { null },
                             items = apiItems
                         )
                     )

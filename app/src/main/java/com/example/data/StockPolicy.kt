@@ -69,6 +69,17 @@ object StockPolicy {
         return (target - item.stock.coerceAtLeast(0)).coerceAtLeast(1)
     }
 
+    /**
+     * Kuantitas awal saat produk ditambahkan massal ke draft pembelian:
+     * - Pakai saran reorder jika stok butuh restok atau item punya nilai reorderQty > 0.
+     * - Selain itu default 1 unit agar pengguna tidak perlu menghapus jumlah besar satu per satu.
+     */
+    fun defaultPurchaseQty(item: MasterItemEntity): Int = when {
+        isNeedsReorder(item) -> suggestedReorderQty(item)
+        item.reorderQty > 0 -> item.reorderQty.coerceAtMost(500)
+        else -> 1
+    }
+
     fun badgeLabel(item: MasterItemEntity): String = when (classify(item)) {
         StockStatus.SERVICE -> "Jasa"
         StockStatus.OUT_OF_STOCK -> if (item.stock < 0) "Minus (${item.stock})" else "Habis"

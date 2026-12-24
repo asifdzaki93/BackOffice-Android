@@ -445,11 +445,15 @@ private fun AddPromoQtySheet(
                                     jumlah = qty,
                                     jenisDiskon = jenisDiskon,
                                     potonganRp = if (jenisDiskon == "POTONGAN_RP") nilai else 0.0,
-                                    potonganPersen = if (jenisDiskon == "POTONGAN_PERSEN") nilai else 0.0,
+                                    potonganPersen = if (jenisDiskon == "POTONGAN_PERSEN") {
+                                        nilai.toString().removeSuffix(".0")
+                                    } else null,
                                     hargaSatuan = if (jenisDiskon == "HARGA_SATUAN") nilai else 0.0,
                                     jenisPeriode = if (dariTgl.isNotBlank() && sampaiTgl.isNotBlank()) "PERIODE" else "SELALU",
-                                    dariTgl = dariTgl.trim().ifBlank { null },
-                                    sampaiTgl = sampaiTgl.trim().ifBlank { null },
+                                    dariTgl = com.example.data.api.FlexibleJson.toIsoDateTimeOrNull(dariTgl)
+                                        ?: "${com.example.ui.FilterDateUtils.REFERENCE_TODAY_ISO}T00:00:00",
+                                    sampaiTgl = com.example.data.api.FlexibleJson.toIsoDateTimeOrNull(sampaiTgl)
+                                        ?: "2099-12-31T23:59:59",
                                     dariJam = dariJam.trim().ifBlank { null },
                                     sampaiJam = sampaiJam.trim().ifBlank { null }
                                 )
@@ -473,8 +477,8 @@ private fun AddVoucherSheet(
     var kode by remember { mutableStateOf("") }
     var nilaiText by remember { mutableStateOf("10000") }
     var kuotaText by remember { mutableStateOf("50") }
-    var tglMulai by remember { mutableStateOf("2026-12-20") }
-    var tglAkhir by remember { mutableStateOf("2027-01-31") }
+    var tglMulai by remember { mutableStateOf(com.example.ui.FilterDateUtils.REFERENCE_TODAY_ISO) }
+    var tglAkhir by remember { mutableStateOf(com.example.ui.FilterDateUtils.plusMonthsIso(months = 1)) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(
@@ -537,8 +541,10 @@ private fun AddVoucherSheet(
                                 VoucherRequest(
                                     kodeVoucher = kode.trim(),
                                     nilai = nilai,
-                                    tglMulai = tglMulai.trim(),
-                                    tglAkhir = tglAkhir.trim(),
+                                    tglMulai = com.example.data.api.FlexibleJson.toIsoDateTimeOrNull(tglMulai)
+                                        ?: "${com.example.ui.FilterDateUtils.REFERENCE_TODAY_ISO}T00:00:00",
+                                    tglAkhir = com.example.data.api.FlexibleJson.toIsoDateTimeOrNull(tglAkhir)
+                                        ?: "2099-12-31T23:59:59",
                                     jml = jml
                                 )
                             )

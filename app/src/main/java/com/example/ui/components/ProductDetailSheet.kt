@@ -50,8 +50,10 @@ import java.util.Locale
 @Composable
 fun ProductDetailSheetContent(
     item: MasterItemEntity,
+    catalogItems: List<MasterItemEntity> = emptyList(),
     onLoadPhotoBytes: (suspend (String, String) -> ByteArray?)? = null,
     onLoadAdvancedDetail: (suspend (String) -> ItemAdvancedDetail?)? = null,
+    onManageBundle: ((ItemAdvancedDetail?) -> Unit)? = null,
     onEdit: () -> Unit,
     onViewKartuStok: () -> Unit,
     onPrintLabel: () -> Unit
@@ -225,13 +227,149 @@ fun ProductDetailSheetContent(
             }
         }
 
-        // Ringkasan Harga Bertingkat / Multi-Satuan / Paket jika tersedia di server
+        // Kartu Komponen Paket khusus Barang Gabungan
         val adv = advancedDetail
+        val isBundle = com.example.data.api.BundleAndReturnRules.isBundleType(item.itemType) ||
+            (adv?.bundleComponents?.isNotEmpty() == true)
+        if (isBundle) {
+            val catalogById = remember(catalogItems) { catalogItems.associateBy { it.id } }
+            val (enrichedRows, localSummary) = remember(adv?.bundleComponents, item.price, catalogById) {
+                com.example.data.api.BundleAndReturnRules.computeSummary(
+                    adv?.bundleComponents.orEmpty(),
+                    item.price,
+                    catalogById
+                )
+            }
+            val summary = adv?.bundleSummary?.takeIf { it.componentCount > 0 } ?: localSummary
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = alias.neutralBackground1,
+                border = BorderStroke(1.dp, alias.neutralStroke2)
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Komponen Paket (${enrichedRows.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (onManageBundle != null && enrichedRows.isNotEmpty()) {
+                            FluentSecondaryButton(
+                                text = "Atur Komponen",
+                                leadingIcon = FluentIcons.Edit,
+                                onClick = { onManageBundle(adv) },
+                                modifier = Modifier.testTag("product_detail_manage_bundle_button")
+                            )
+                        }
+                    }
+
+                    if (enrichedRows.isEmpty()) {
+                        Text(
+                            text = "Komponen paket belum diatur.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (onManageBundle != null) {
+                            FluentSecondaryButton(
+                                text = "Tambah Komponen Paket",
+                                leadingIcon = FluentIcons.Add,
+                                onClick = { onManageBundle(adv) },
+                                modifier = Modifier.fillMaxWidth().testTag("product_detail_add_bundle_button")
+                            )
+                        }
+                    } else {
+                        val bMarginPct = String.format(Locale.US, "%.1f%%", summary.estimatedMarginPercent)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            BundleKpiMini(
+                                label = "Est. HPP",
+                                value = FormatUtils.formatRupiah(summary.totalEstimatedHpp),
+                                sub = "Laba ${FormatUtils.formatRupiah(summary.estimatedProfit)}",
+                                valueColor = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1.1f)
+                            )
+                            BundleKpiMini(
+                                label = "Margin",
+                                value = bMarginPct,
+                                sub = "Dari jual paket",
+                                valueColor = if (summary.estimatedProfit >= 0L) colors.emeraldText else alias.statusDangerFg,
+                                modifier = Modifier.weight(0.85f)
+                            )
+                            BundleKpiMini(
+                                label = "Maks. Paket",
+                                value = "${summary.effectiveBundleStock}",
+                                sub = summary.bottleneckNama.ifBlank { "-" },
+                                valueColor = if (summary.effectiveBundleStock > 0) alias.brandForeground1 else alias.statusDangerFg,
+                                modifier = Modifier.weight(0.95f)
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            enrichedRows.forEachIndexed { idx, row ->
+                                if (idx > 0) HorizontalDivider(color = colors.dividerColor)
+                                val (stLabel, stFg, stBg) = bundleStockBadge(
+                                    row,
+                                    colors.emeraldText, colors.emeraldBg,
+                                    colors.amberText, colors.amberBg,
+                                    colors.roseText, colors.roseBg
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = row.namaBarang,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${row.kodeBarang} • ×${formatCompactQty(row.jml)} ${row.satuan}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = FormatUtils.formatRupiah(row.subtotalHpp),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = "Stok ${formatCompactQty(row.stok)}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            StatusBadge(text = stLabel, textColor = stFg, backgroundColor = stBg)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Ringkasan Harga Bertingkat / Multi-Satuan jika tersedia di server
         if (adv != null) {
             val unitCount = adv.units.size
-            val bundleCount = adv.bundleComponents.size
             val hasTier = adv.pricing.hrgTingkat1 > 0.0 || adv.pricing.levelHrg2 > 0.0
-            if (unitCount > 0 || bundleCount > 0 || hasTier) {
+            if (unitCount > 0 || hasTier) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp),
@@ -270,12 +408,6 @@ fun ProductDetailSheetContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (bundleCount > 0) {
-                            Text(
-                                text = "Paket/Bundle: $bundleCount komponen barang",
-                                style = MaterialTheme.typography.bodySmall
                             )
                         }
                     }

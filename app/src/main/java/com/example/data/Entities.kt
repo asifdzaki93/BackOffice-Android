@@ -49,7 +49,7 @@ data class CustomerEntity(
     val cardBarcode: String = "",
     val name: String,
     val address: String = "",
-    val city: String = "Semarang",
+    val city: String = "",
     val email: String = "",
     val phone: String,
     val whatsapp: String = "",
@@ -57,8 +57,8 @@ data class CustomerEntity(
     val points: Int = 0,
     val creditLimit: Long = 0L,
     val balance: Long = 0L, // Piutang
-    val joinDate: String = "2026-01-10",
-    val expiryDate: String = "2027-01-10",
+    val joinDate: String = "",
+    val expiryDate: String = "",
     val birthDate: String = "",
     val isActive: Boolean = true,
     val discountEnabled: Boolean = true,
@@ -70,7 +70,7 @@ data class SupplierEntity(
     @PrimaryKey val id: String,
     val name: String,
     val address: String = "",
-    val city: String = "Semarang",
+    val city: String = "",
     val contact: String, // No. Telepon
     val whatsapp: String = "",
     val email: String = "",
@@ -88,7 +88,7 @@ data class EmployeeEntity(
     val role: String, // Jabatan
     val shift: String,
     val address: String = "",
-    val city: String = "Semarang",
+    val city: String = "",
     val phone: String = "",
     val whatsapp: String = "",
     val email: String = "",
@@ -99,14 +99,93 @@ data class EmployeeEntity(
     val commissionPct: Double = 0.0
 )
 
+data class TransactionLineItem(
+    val qty: Int,
+    val name: String,
+    val unitPrice: Long? = null,
+    val lineTotal: Long? = null
+) {
+    val displayText: String
+        get() = "${qty}x $name"
+
+    val resolvedUnitPrice: Long?
+        get() = when {
+            unitPrice != null && unitPrice > 0L -> unitPrice
+            lineTotal != null && lineTotal > 0L && qty > 0 -> lineTotal / qty
+            else -> null
+        }
+
+    val resolvedLineTotal: Long?
+        get() = when {
+            lineTotal != null && lineTotal > 0L -> lineTotal
+            unitPrice != null && unitPrice > 0L && qty > 0 -> unitPrice * qty
+            else -> null
+        }
+
+    companion object {
+        const val PRICE_SEP = "@@"
+
+        fun encode(
+            qty: Int,
+            name: String,
+            unitPrice: Long? = null,
+            lineTotal: Long? = null
+        ): String {
+            val cleanName = name.replace("||", " ").replace(PRICE_SEP, " ").trim()
+            val safeQty = qty.coerceAtLeast(1)
+            val resolvedUnit = when {
+                unitPrice != null && unitPrice > 0L -> unitPrice
+                lineTotal != null && lineTotal > 0L -> lineTotal / safeQty
+                else -> 0L
+            }
+            val resolvedTotal = when {
+                lineTotal != null && lineTotal > 0L -> lineTotal
+                resolvedUnit > 0L -> resolvedUnit * safeQty
+                else -> 0L
+            }
+            return if (resolvedUnit > 0L || resolvedTotal > 0L) {
+                "${safeQty}x ${cleanName}${PRICE_SEP}${resolvedUnit}${PRICE_SEP}${resolvedTotal}"
+            } else {
+                "${safeQty}x $cleanName"
+            }
+        }
+
+        fun parse(rawEntry: String): TransactionLineItem? {
+            val trimmed = rawEntry.trim()
+            if (trimmed.isBlank()) return null
+            val parts = trimmed.split(PRICE_SEP)
+            val head = parts[0].trim()
+            val unitPrice = parts.getOrNull(1)?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+            val lineTotal = parts.getOrNull(2)?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+            val match = Regex("^(\\d+)x\\s+(.+)$", RegexOption.IGNORE_CASE).find(head)
+            return if (match != null) {
+                val qty = (match.groupValues[1].toIntOrNull() ?: 1).coerceAtLeast(1)
+                val name = match.groupValues[2].trim()
+                if (name.isBlank()) null
+                else TransactionLineItem(qty = qty, name = name, unitPrice = unitPrice, lineTotal = lineTotal)
+            } else {
+                TransactionLineItem(qty = 1, name = head, unitPrice = unitPrice, lineTotal = lineTotal)
+            }
+        }
+
+        fun parseAll(summary: String): List<TransactionLineItem> =
+            summary.split("||").mapNotNull { parse(it) }
+
+        fun stripPriceDisplay(summary: String): List<String> =
+            summary.split("||").mapNotNull { raw ->
+                raw.substringBefore(PRICE_SEP).trim().takeIf { it.isNotBlank() }
+            }
+    }
+}
+
 @Entity(tableName = "sales")
 data class SaleEntity(
     @PrimaryKey val id: String,
     val customer: String,
-    val cashier: String = "Rina Marlina",
+    val cashier: String = "",
     val method: String,
     val status: String, // Lunas, Belum Lunas, Pending, Batal
-    val dateIso: String = "2026-12-20",
+    val dateIso: String = "",
     val dueDateIso: String = "",
     val notes: String = "",
     val total: Long,
@@ -116,7 +195,10 @@ data class SaleEntity(
     val itemsSummary: String
 ) {
     val itemsList: List<String>
-        get() = itemsSummary.split("||").filter { it.isNotBlank() }
+        get() = TransactionLineItem.stripPriceDisplay(itemsSummary)
+
+    val lineItems: List<TransactionLineItem>
+        get() = TransactionLineItem.parseAll(itemsSummary)
 
     val remainingBalance: Long
         get() = if (status == "Batal") 0L else (total - paidAmount).coerceAtLeast(0L)
@@ -129,9 +211,9 @@ data class SaleEntity(
 data class PurchaseOrderEntity(
     @PrimaryKey val poNumber: String,
     val supplier: String,
-    val warehouse: String = "Gudang Utama",
+    val warehouse: String = "",
     val eta: String,
-    val dateIso: String = "2026-12-20",
+    val dateIso: String = "",
     val dueDateIso: String = "",
     val paymentMethod: String = "Tempo 14 Hari",
     val notes: String = "",
@@ -141,7 +223,10 @@ data class PurchaseOrderEntity(
     val itemsSummary: String = ""
 ) {
     val itemsList: List<String>
-        get() = itemsSummary.split("||").filter { it.isNotBlank() }
+        get() = TransactionLineItem.stripPriceDisplay(itemsSummary)
+
+    val lineItems: List<TransactionLineItem>
+        get() = TransactionLineItem.parseAll(itemsSummary)
 
     val remainingDebt: Long
         get() = if (status == "Diterima") (total - paidAmount).coerceAtLeast(0L) else 0L
@@ -168,7 +253,10 @@ data class TransactionReturnEntity(
     val status: String = "Selesai"
 ) {
     val itemsList: List<String>
-        get() = itemsSummary.split("||").filter { it.isNotBlank() }
+        get() = TransactionLineItem.stripPriceDisplay(itemsSummary)
+
+    val lineItems: List<TransactionLineItem>
+        get() = TransactionLineItem.parseAll(itemsSummary)
 }
 
 @Entity(tableName = "installment_payments")
@@ -194,4 +282,13 @@ data class BilyetGiroEntity(
     val amount: Long,
     val status: String = "Menunggu Cair", // Menunggu Cair, Cair, Tolak
     val notes: String = ""
+)
+
+@Entity(tableName = "purchase_price_history")
+data class PurchasePriceHistoryEntity(
+    @PrimaryKey val itemId: String,
+    val itemName: String,
+    val lastUnitPrice: Long,
+    val lastSupplier: String = "",
+    val updatedAtIso: String = ""
 )

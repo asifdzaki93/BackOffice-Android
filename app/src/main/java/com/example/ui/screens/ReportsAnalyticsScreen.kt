@@ -21,10 +21,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,7 +89,8 @@ fun ReportsAnalyticsScreen(
     onNotify: (String) -> Unit,
     onBack: () -> Unit,
     onFetchServerReport: (suspend (ReportFilterState) -> ReportSnapshot?)? = null,
-    onFetchServerProductAudit: (suspend (MasterItemEntity, ReportFilterState) -> ProductAuditDetail?)? = null
+    onFetchServerProductAudit: (suspend (MasterItemEntity, ReportFilterState) -> ProductAuditDetail?)? = null,
+    onOpenAiAssistant: (String?) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -172,6 +178,57 @@ fun ReportsAnalyticsScreen(
                         placeholder = "Cari nama produk / SKU / barcode...",
                         modifier = Modifier.testTag("report_product_search")
                     )
+                }
+                Surface(
+                    onClick = {
+                        onOpenAiAssistant(
+                            "Analisis ${safeFilter.reportKind.label} (${snapshot.subtitle}), tampilkan anomali utama, margin, dan rekomendasi tindak lanjut."
+                        )
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = alias.brandBackground2.copy(alpha = if (alias.isDark) 0.25f else 0.55f),
+                    border = BorderStroke(1.dp, alias.brandForeground1.copy(alpha = 0.22f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("reports_asisten_ai_btn")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Asisten AI",
+                            tint = alias.brandForeground1,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Tanya Asisten AI tentang laporan ini",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = alias.brandForeground1,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Analis Data • Audit anomali, margin & saran draf PO",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = alias.neutralForeground2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FluentIcon(
+                            resId = FluentIcons.ChevronRight,
+                            tint = alias.brandForeground1,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
             }
         }

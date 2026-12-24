@@ -66,6 +66,31 @@ object ReportExporter {
         return file
     }
 
+    fun exportAnalystTableCsv(
+        context: Context,
+        title: String,
+        headers: List<String>,
+        rows: List<List<String>>
+    ): File {
+        val safeTitle = title.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .take(28)
+            .ifBlank { "analis_data" }
+        val stamp = FilterDateUtils.REFERENCE_TODAY_ISO.replace("-", "")
+        val file = File(reportsDir(context), "AsistenAI_${safeTitle}_$stamp.csv")
+        val sb = StringBuilder()
+        sb.append('\uFEFF')
+        if (headers.isNotEmpty()) {
+            sb.append(headers.joinToString(",") { escapeCsv(it) }).append("\r\n")
+        }
+        rows.forEach { cols ->
+            sb.append(cols.joinToString(",") { escapeCsv(it) }).append("\r\n")
+        }
+        file.writeText(sb.toString(), Charsets.UTF_8)
+        return file
+    }
+
     fun generateA4Pdf(context: Context, snapshot: ReportSnapshot): GeneratedPdfInfo {
         val fileName = "Laporan_${safeFileStamp(snapshot.kind)}.pdf"
         val file = File(reportsDir(context), fileName)

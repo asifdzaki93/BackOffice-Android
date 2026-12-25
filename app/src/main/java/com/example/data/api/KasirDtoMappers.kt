@@ -175,7 +175,13 @@ object KasirDtoMappers {
                 tier3Price = pricingNode.lng("hrgTingkat3", "HRGTINGKAT3", default = n.lng("hrgTingkat3", "HRGTINGKAT3", default = 0L)),
                 isConsignment = n.bool("konsinyasi", "isConsignment", default = false),
                 isActive = n.bool("aktif", "isActive", "status", default = true),
-                promoQtyNote = n.str("promoNote", "promoQtyNote", "keterangan", default = "")
+                promoQtyNote = n.str("promoNote", "promoQtyNote", "keterangan", default = ""),
+                createdAtIso = n.isoDateTime(
+                    "tglInput", "TGL_INPUT", "tanggalInput", "createdAt", "CREATED_AT",
+                    "tglBuat", "TGL_BUAT", "tglEntry", "TGL_ENTRY", "tglDaftar", "TGL_DAFTAR",
+                    "inputDate", "dateCreated", "tglUpdate", "TGL_UPDATE", "updatedAt", "UPDATED_AT",
+                    default = ""
+                )
             )
         }
     }
@@ -317,7 +323,7 @@ object KasirDtoMappers {
                 contact = n.str("noTlp", "telepon", "telp", "contact", "noHp", default = "-").ifBlank { "-" },
                 whatsapp = n.str("noHp", "whatsapp", "wa", default = ""),
                 email = n.str("email", default = ""),
-                terms = n.str("termin", "tempo", "terms", default = "Tempo 14 Hari").ifBlank { "Tempo 14 Hari" },
+                terms = n.str("termin", "tempo", "terms", default = "Tunai").ifBlank { "Tunai" },
                 establishedDate = n.isoDate("tglLahir", "establishedDate", default = ""),
                 creditLimit = n.lng("batasKredit", "limitKredit", "creditLimit", default = 0L).coerceAtLeast(0L),
                 debt = n.lng("hutang", "saldoHutang", "totalHutang", "sisaHutang", "debt", default = 0L).coerceAtLeast(0L),
@@ -1270,7 +1276,12 @@ object KasirDtoMappers {
                 isPaidFlag -> total
                 else -> 0L
             }
-            val defaultMethod = if (status == "Diterima") "Tunai" else "Belum GRN"
+            val dueDateIso = n.isoDate("tglJatuhTempo", "jatuhTempo", "dueDate", default = "")
+            val defaultMethod = when {
+                status != "Diterima" -> "Belum GRN"
+                (total > 0L && paid < total) || dueDateIso.isNotBlank() -> "Tempo"
+                else -> "Tunai"
+            }
             val paymentMethod = n.str("caraBayar", "metode", "paymentMethod", default = defaultMethod)
                 .ifBlank { defaultMethod }
             val noFaktur = n.str("noFaktur", default = "")
@@ -1289,7 +1300,7 @@ object KasirDtoMappers {
                 warehouse = lookups.resolveWarehouseName(rawWh, fallback = rawWh),
                 eta = n.str("eta", "tglJatuhTempo", default = if (status == "Diterima") "Diterima" else "Menunggu GRN").ifBlank { "-" },
                 dateIso = n.isoDate("tglTrans", "tanggal", "tgl", "date", default = FilterDateUtils.REFERENCE_TODAY_ISO),
-                dueDateIso = n.isoDate("tglJatuhTempo", "jatuhTempo", "dueDate", default = ""),
+                dueDateIso = dueDateIso,
                 paymentMethod = paymentMethod,
                 notes = notes,
                 total = total,
@@ -1325,9 +1336,16 @@ object KasirDtoMappers {
                 }
                 val existing = byNo[poNo]
                 if (existing != null) {
+                    val rawPayMethod = n.str("caraBayar", "metode", "paymentMethod", default = "")
+                    val mergedMethod = when {
+                        rawPayMethod.isNotBlank() && !PurchaseOrderEntity.isImmediateCashOrNonDebtMethod(rawPayMethod) -> rawPayMethod
+                        !PurchaseOrderEntity.isImmediateCashOrNonDebtMethod(existing.paymentMethod) -> existing.paymentMethod
+                        else -> rawPayMethod.takeIf { it.isNotBlank() && !PurchaseOrderEntity.isImmediateCashOrNonDebtMethod(it) } ?: "Tempo"
+                    }
                     byNo[poNo] = existing.copy(
                         paidAmount = paid.coerceIn(0L, existing.total.coerceAtLeast(total)),
                         dueDateIso = n.isoDate("tglJatuhTempo", "jatuhTempo", "dueDate", default = existing.dueDateIso),
+                        paymentMethod = mergedMethod,
                         status = "Diterima"
                     )
                 } else {

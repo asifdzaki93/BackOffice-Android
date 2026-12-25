@@ -10,6 +10,7 @@ import com.example.data.ai.DEFAULT_SUMOPOD_BASE_URL
 import com.example.data.ai.DEFAULT_SUMOPOD_MODEL
 import com.example.data.ai.SumopodReceiptParserClient
 import com.example.data.ai.resolveEffectiveSumopodApiKey
+import com.example.data.ai.resolveEffectiveTavilyApiKey
 import com.example.data.api.AuthSession
 import com.example.data.api.KasirApiClient
 import com.example.ui.theme.BackdropSurface
@@ -23,6 +24,11 @@ private val Context.dataStore by preferencesDataStore(name = "backoffice_prefs")
 
 private const val LEGACY_PLACEHOLDER_URL = "https://api.kasir-toko.local/v2"
 const val DEFAULT_KASIR_SERVER_URL = "https://kasir.sarungtambalan.my.id"
+
+enum class StockOpnameMode(val label: String, val subtitle: String) {
+    OPEN("Mode Terbuka", "Lihat stok sistem saat menghitung"),
+    BLIND("Hitung Buta", "Sembunyikan stok sistem agar hitungan lebih teliti")
+}
 
 data class AppPreferences(
     val themePreference: ThemePreference = ThemePreference.LIGHT,
@@ -45,7 +51,10 @@ data class AppPreferences(
     val goodsReceiptDraftJson: String = "",
     val aiBaseUrl: String = DEFAULT_SUMOPOD_BASE_URL,
     val aiApiKey: String = "",
-    val aiModel: String = DEFAULT_SUMOPOD_MODEL
+    val aiModel: String = DEFAULT_SUMOPOD_MODEL,
+    val tavilyApiKey: String = "",
+    val homeDashboardCacheJson: String = "",
+    val stockOpnameMode: StockOpnameMode = StockOpnameMode.OPEN
 ) {
     val isDarkMode: Boolean
         get() = themePreference == ThemePreference.DARK
@@ -61,6 +70,12 @@ data class AppPreferences(
 
     val isAiApiKeyFromSecrets: Boolean
         get() = aiApiKey.isBlank() && effectiveAiApiKey.isNotEmpty()
+
+    val effectiveTavilyApiKey: String
+        get() = resolveEffectiveTavilyApiKey(tavilyApiKey, BuildConfig.TAVILY_API_KEY)
+
+    val isTavilyKeyFromSecrets: Boolean
+        get() = tavilyApiKey.isBlank() && effectiveTavilyApiKey.isNotEmpty()
 }
 
 class AppPreferencesStore(private val context: Context) {
@@ -87,6 +102,9 @@ class AppPreferencesStore(private val context: Context) {
         val AI_BASE_URL = stringPreferencesKey("ai_base_url")
         val AI_API_KEY = stringPreferencesKey("ai_api_key")
         val AI_MODEL = stringPreferencesKey("ai_model")
+        val TAVILY_API_KEY = stringPreferencesKey("tavily_api_key")
+        val HOME_DASHBOARD_CACHE_JSON = stringPreferencesKey("home_dashboard_cache_json")
+        val STOCK_OPNAME_MODE = stringPreferencesKey("stock_opname_mode")
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -136,7 +154,12 @@ class AppPreferencesStore(private val context: Context) {
             aiBaseUrl = SumopodReceiptParserClient.normalizeBaseUrl(prefs[Keys.AI_BASE_URL] ?: DEFAULT_SUMOPOD_BASE_URL)
                 ?: DEFAULT_SUMOPOD_BASE_URL,
             aiApiKey = prefs[Keys.AI_API_KEY] ?: "",
-            aiModel = (prefs[Keys.AI_MODEL] ?: DEFAULT_SUMOPOD_MODEL).ifBlank { DEFAULT_SUMOPOD_MODEL }
+            aiModel = (prefs[Keys.AI_MODEL] ?: DEFAULT_SUMOPOD_MODEL).ifBlank { DEFAULT_SUMOPOD_MODEL },
+            tavilyApiKey = prefs[Keys.TAVILY_API_KEY] ?: "",
+            homeDashboardCacheJson = prefs[Keys.HOME_DASHBOARD_CACHE_JSON] ?: "",
+            stockOpnameMode = StockOpnameMode.entries.firstOrNull {
+                it.name == prefs[Keys.STOCK_OPNAME_MODE]
+            } ?: StockOpnameMode.OPEN
         )
     }.flowOn(Dispatchers.Default)
 
@@ -184,6 +207,14 @@ class AppPreferencesStore(private val context: Context) {
             it.remove(Keys.AUTH_DISPLAY_NAME)
             it.remove(Keys.AUTH_ROLE)
             it.remove(Keys.ALLOWED_MENU_IDS)
+            it.remove(Keys.HOME_DASHBOARD_CACHE_JSON)
+        }
+    }
+
+    suspend fun saveHomeDashboardCacheJson(rawJson: String) {
+        context.dataStore.edit {
+            if (rawJson.isBlank()) it.remove(Keys.HOME_DASHBOARD_CACHE_JSON)
+            else it[Keys.HOME_DASHBOARD_CACHE_JSON] = rawJson
         }
     }
 
@@ -201,6 +232,10 @@ class AppPreferencesStore(private val context: Context) {
             if (rawJson.isBlank()) it.remove(Keys.STOCK_OPNAME_DRAFT_JSON)
             else it[Keys.STOCK_OPNAME_DRAFT_JSON] = rawJson
         }
+    }
+
+    suspend fun setStockOpnameMode(mode: StockOpnameMode) {
+        context.dataStore.edit { it[Keys.STOCK_OPNAME_MODE] = mode.name }
     }
 
     suspend fun saveMasterDraftJson(rawJson: String) {
@@ -240,7 +275,12 @@ class AppPreferencesStore(private val context: Context) {
         context.dataStore.edit { it[Keys.MASTER_LOOKUPS_JSON] = rawJson }
     }
 
-    suspend fun saveAiProviderConfig(baseUrl: String, apiKey: String, model: String) {
+    suspend fun saveAiProviderConfig(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        tavilyApiKey: String? = null
+    ) {
         val cleanUrl = SumopodReceiptParserClient.normalizeBaseUrl(baseUrl) ?: DEFAULT_SUMOPOD_BASE_URL
         val cleanModel = model.trim().ifBlank { DEFAULT_SUMOPOD_MODEL }
         val cleanKey = apiKey.trim()
@@ -248,6 +288,10 @@ class AppPreferencesStore(private val context: Context) {
             it[Keys.AI_BASE_URL] = cleanUrl
             it[Keys.AI_MODEL] = cleanModel
             if (cleanKey.isEmpty()) it.remove(Keys.AI_API_KEY) else it[Keys.AI_API_KEY] = cleanKey
+            if (tavilyApiKey != null) {
+                val cleanTavily = tavilyApiKey.trim()
+                if (cleanTavily.isEmpty()) it.remove(Keys.TAVILY_API_KEY) else it[Keys.TAVILY_API_KEY] = cleanTavily
+            }
         }
     }
 

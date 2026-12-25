@@ -15,6 +15,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -39,8 +40,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
@@ -49,10 +54,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.ui.components.HomeAiQuickAskSheet
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -216,6 +223,20 @@ private fun BackOfficeRoot(vm: MainViewModel) {
             val showPurchasingFab = uiState.destination == AppDestination.PURCHASING &&
                 !showPoBulkBar &&
                 uiState.purchasingTab != PurchasingTab.RETURNS
+            val showHomeAiFab = uiState.destination == AppDestination.HOME &&
+                !isPickingDraftItems &&
+                !showBulkBar &&
+                !showSalesBulkBar &&
+                !showPoBulkBar &&
+                uiState.activeSheet == null &&
+                uiState.activeFilterDrawer == null
+            var showHomeAiPopup by remember { mutableStateOf(false) }
+
+            LaunchedEffect(uiState.destination) {
+                if (uiState.destination != AppDestination.HOME) {
+                    showHomeAiPopup = false
+                }
+            }
 
             FluentBackdrop {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -298,14 +319,19 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 dashboard = uiState.homeDashboard,
                                                 reminders = uiState.homeReminders,
                                                 recentSales = uiState.homeRecentSales,
+                                                recentPurchases = uiState.homeRecentPurchases,
                                                 items = items,
                                                 purchaseOrders = purchaseOrders,
-                                                isSyncing = uiState.isSyncing || uiState.isHomeLoading,
+                                                isSyncing = uiState.isHomeLoading,
+                                                refreshingTargetLabel = uiState.homeRefreshingTargetLabel,
                                                 onSelectPeriod = { vm.selectHomePeriod(it) },
                                                 onApplyCustomRange = { fromIso, toIso -> vm.applyHomeCustomRange(fromIso, toIso) },
                                                 onDismissBanner = { vm.dismissConnectionBanner() },
                                                 onOpenKartuStok = { vm.openKartuStokForItem(it) },
                                                 onOpenSaleRef = { vm.openReferencedSale(it) },
+                                                onOpenPurchaseRef = { vm.openReferencedPo(it) },
+                                                onOpenAllLowStock = { vm.openLowStockItemsFromHome() },
+                                                onOpenAllExpiring = { codes -> vm.openExpiringItemsFromHome(codes) },
                                                 onOpenSalesReceivables = {
                                                     vm.selectSalesTab(SalesTab.RECEIVABLES)
                                                     vm.navigateTo(AppDestination.SALES)
@@ -314,7 +340,6 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                     vm.selectPurchasingTab(PurchasingTab.PAYABLES)
                                                     vm.navigateTo(AppDestination.PURCHASING)
                                                 },
-                                                onOpenAiAssistant = { prompt -> vm.openAiAssistant(prompt) },
                                                 onNavigate = { vm.navigateTo(it) }
                                             )
 
@@ -416,6 +441,12 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 items = items,
                                                 savedDraftJson = prefs.stockOpnameDraftJson,
                                                 isSubmitting = opState.isSubmitting,
+                                                opnameMode = prefs.stockOpnameMode,
+                                                initialRackFilter = uiState.pendingOpnameRack,
+                                                onClearInitialRack = { vm.clearPendingOpnameRack() },
+                                                warehouseStockMap = opState.opnameWarehouseStockMap,
+                                                isWarehouseStockLoading = opState.isOpnameWarehouseStockLoading,
+                                                onLoadWarehouseStock = { wh -> vm.operational.loadOpnameWarehouseStock(wh) },
                                                 onSaveDraftJson = { vm.operational.saveOpnameDraftJson(it) },
                                                 onScanLookup = { code -> vm.operational.scanProductForOpname(code) },
                                                 onSubmitBatch = { wh, note, counts, done ->
@@ -431,16 +462,28 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 catalogItems = items,
                                                 initialKartuStokCode = uiState.pendingKartuStokCode,
                                                 onClearInitialKartuStok = { vm.clearPendingKartuStokCode() },
-                                                onLoadGudangStock = { g, q, p -> vm.operational.loadGudangStock(g, q, p) },
-                                                onLoadKartuStok = { c, p -> vm.operational.loadKartuStok(c, p) },
+                                                onLoadOverview = { vm.operational.loadInventoryOverview(items) },
+                                                onLoadGudangStock = { g, q, p, sort ->
+                                                    vm.operational.loadGudangStock(g, q, p, sort)
+                                                },
+                                                onLoadKartuStok = { c, p, sortDesc ->
+                                                    vm.operational.loadKartuStok(c, p, sortDesc)
+                                                },
+                                                onLoadLowStockSuggestions = {
+                                                    vm.operational.loadLowStockSuggestions(items)
+                                                },
                                                 onLoadBranchMutations = { vm.operational.loadBranchMutations() },
+                                                onRecalcKartuStok = { done -> vm.operational.recalcKartuStok(done) },
+                                                onCreatePoDraftFromRestock = { selected ->
+                                                    vm.openPurchaseDraftFromRestock(selected)
+                                                },
                                                 onSubmitWarehouseMutation = { req, done ->
                                                     vm.operational.submitWarehouseMutation(req, done)
                                                 },
                                                 onSubmitBranchMutation = { req, done ->
                                                     vm.operational.submitBranchMutation(req, done)
                                                 },
-                                                onOpenStockOpname = { vm.navigateTo(AppDestination.STOCK_OPNAME) },
+                                                onOpenStockOpname = { rack -> vm.openStockOpnameWithRack(rack) },
                                                 stockOpnameDraftSummary = stockOpnameDraftSummary,
                                                 onDiscardStockOpnameDraft = { vm.clearStockOpnameDraft() },
                                                 onBack = { vm.navigateBackToMore() }
@@ -647,8 +690,10 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 onSelectLanguage = { vm.setLanguage(it) },
                                                 onToggleHighContrast = { vm.toggleHighContrast() },
                                                 onSelectSurface = { vm.setSurfaceMode(it) },
+                                                onSelectOpnameMode = { vm.setStockOpnameMode(it) },
                                                 onSaveServerUrl = { vm.saveServerUrl(it) },
                                                 onSaveAiConfig = { base, key, model -> vm.saveAiProviderConfig(base, key, model) },
+                                                onSaveTavilyApiKey = { tvKey -> vm.saveTavilyApiKey(tvKey) },
                                                 onCheckSumopodBalance = { base, key, model -> vm.checkSumopodBalance(base, key, model) },
                                                 onSavePrinterSettings = { vm.savePrinterSettings(it) },
                                                 onSaveLoyaltySettings = { vm.saveLoyaltySettings(it) },
@@ -693,6 +738,46 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 tint = Color.White,
                                                 modifier = Modifier.size(22.dp)
                                             )
+                                        }
+                                    }
+
+                                    // Beranda Floating AI Assistant Button (hanya tampil di Beranda)
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = showHomeAiFab,
+                                        enter = fadeIn() + slideInVertically { it / 2 },
+                                        exit = fadeOut() + slideOutVertically { it / 2 },
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(end = 16.dp, bottom = 16.dp)
+                                            .then(if (useRail) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
+                                    ) {
+                                        FloatingActionButton(
+                                            onClick = { showHomeAiPopup = true },
+                                            containerColor = FluentBlue,
+                                            contentColor = Color.White,
+                                            shape = RoundedCornerShape(16.dp),
+                                            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+                                            modifier = Modifier.testTag("home_ai_fab")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.size(30.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.SupportAgent,
+                                                    contentDescription = "Buka Asisten AI",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(26.dp)
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .size(10.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xFF22C55E))
+                                                        .border(1.5.dp, FluentBlue, CircleShape)
+                                                )
+                                            }
                                         }
                                     }
 
@@ -914,6 +999,16 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                         }
                     }
                 }
+            }
+
+            if (showHomeAiPopup) {
+                HomeAiQuickAskSheet(
+                    onDismiss = { showHomeAiPopup = false },
+                    onStartNewChatWithQuestion = { question ->
+                        showHomeAiPopup = false
+                        vm.openAiAssistant(initialPrompt = question, startNewConversation = true)
+                    }
+                )
             }
 
             FilterDrawerHost(viewModel = vm)

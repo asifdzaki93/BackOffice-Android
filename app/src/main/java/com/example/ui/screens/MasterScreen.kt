@@ -125,6 +125,7 @@ fun MasterScreen(
         uiState.itemTypeFilter,
         uiState.itemConsignmentFilter,
         uiState.itemStatusFilter,
+        uiState.itemCodesFilter,
         uiState.itemSortOption
     ) {
         val q = uiState.itemSearch.trim().lowercase()
@@ -155,9 +156,13 @@ fun MasterScreen(
                 "Nonaktif" -> !item.isActive
                 else -> true
             }
-            matchQ && matchCat && matchGroup && matchUnit && matchRack && matchSup && matchSt && matchType && matchCons && matchStatus
+            val matchCodes = uiState.itemCodesFilter.isEmpty() ||
+                item.id.trim().uppercase() in uiState.itemCodesFilter ||
+                item.sku.trim().uppercase() in uiState.itemCodesFilter
+            matchQ && matchCat && matchGroup && matchUnit && matchRack && matchSup && matchSt && matchType && matchCons && matchStatus && matchCodes
         }
         when (uiState.itemSortOption) {
+            ItemSortOption.NEWEST -> base.sortedWith(MasterItemEntity.newestComparator)
             ItemSortOption.NAME_ASC -> base.sortedBy { it.name.lowercase() }
             ItemSortOption.NAME_DESC -> base.sortedByDescending { it.name.lowercase() }
             ItemSortOption.CODE_ASC -> base.sortedBy { it.id.lowercase() }

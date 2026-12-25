@@ -2,11 +2,17 @@ package com.example
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.BilyetGiroEntity
+import com.example.data.CustomerEntity
+import com.example.data.EmployeeEntity
 import com.example.data.MasterItemEntity
 import com.example.data.PurchaseOrderEntity
 import com.example.data.SaleEntity
@@ -65,7 +71,9 @@ class DataAnalystProSkillTest {
         assertTrue(manifest.readOnly)
         assertFalse("Skill tunggal tidak boleh memakai skill selector", manifest.skillSelectorEnabled)
         assertEquals(11, manifest.entityNames.size)
-        assertEquals(6, manifest.toolNames.size)
+        assertEquals(14, manifest.toolNames.size)
+        assertTrue(manifest.toolNames.contains("get_current_datetime"))
+        assertTrue(manifest.toolNames.contains("fetch_live_store_summary"))
         assertTrue(manifest.systemPromptCore.contains("READ-ONLY", ignoreCase = true))
     }
 
@@ -360,6 +368,7 @@ class DataAnalystProSkillTest {
     }
 
     @Test
+    @Config(sdk = [36], qualifiers = "w412dp-h915dp-xxhdpi")
     fun `TanyaDataAiScreen renders Asisten AI labels without Pro and triggers action buttons`() {
         var openedPoCart = false
         var openedOpname = false
@@ -436,15 +445,165 @@ class DataAnalystProSkillTest {
 
         composeRule.onNodeWithTag("asisten_ai_screen").assertIsDisplayed()
         composeRule.onNodeWithText("Asisten AI").assertIsDisplayed()
-        composeRule.onNodeWithText("Analis Data").assertIsDisplayed()
-        composeRule.onNodeWithTag("analyst_action_open_po_cart").performClick()
-        composeRule.onNodeWithTag("analyst_action_detail_opname").performClick()
-        composeRule.onNodeWithTag("analyst_action_export_csv").performClick()
-        composeRule.onNodeWithTag("analyst_quick_low_stock").performClick()
+        composeRule.onNodeWithText("Asisten Toko").assertIsDisplayed()
+        composeRule.onNodeWithText("Analis Data").assertDoesNotExist()
+        composeRule.onNodeWithText("FAKTA TERVERIFIKASI").assertDoesNotExist()
+        composeRule.onNodeWithTag("asisten_ai_feed")
+            .performScrollToNode(hasTestTag("analyst_action_open_po_cart"))
+        composeRule.onNodeWithTag("analyst_action_open_po_cart").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("analyst_action_detail_opname").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("analyst_action_export_csv").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("analyst_quick_low_stock").performScrollTo().assertIsDisplayed().performClick()
 
-        assertTrue(openedPoCart)
-        assertTrue(openedOpname)
-        assertTrue(exportedCsv)
-        assertTrue(sentPrompt.isNotBlank())
+        assertTrue("openedPoCart", openedPoCart)
+        assertTrue("openedOpname", openedOpname)
+        assertTrue("exportedCsv", exportedCsv)
+        assertTrue("sentPrompt", sentPrompt.isNotBlank())
+    }
+
+    @Test
+    fun `TanyaDataAiScreen renders plain assistant reply when card is null and hides zero KPI strips`() {
+        val zeroKpiCard = AnalystStructuredCard(
+            title = "Jawaban",
+            kpis = listOf(
+                AnalystKpiMetric("Omzet", "0"),
+                AnalystKpiMetric("Margin", "0%"),
+                AnalystKpiMetric("Transaksi", "Rp 0")
+            ),
+            verifiedFacts = "Hari ini berjalan lancar."
+        )
+        val messages = listOf(
+            AnalystChatMessage(
+                id = "u1",
+                role = AnalystChatRole.USER,
+                text = "Sekarang tanggal berapa?",
+                timestampLabel = "11:10"
+            ),
+            AnalystChatMessage(
+                id = "a_plain",
+                role = AnalystChatRole.ASSISTANT,
+                text = "Hari ini adalah **Kamis, 24 Desember 2026**.",
+                timestampLabel = "11:10",
+                card = null
+            ),
+            AnalystChatMessage(
+                id = "a_card",
+                role = AnalystChatRole.ASSISTANT,
+                text = zeroKpiCard.verifiedFacts,
+                timestampLabel = "11:11",
+                card = zeroKpiCard
+            )
+        )
+
+        composeRule.setContent {
+            BackOfficeTheme {
+                TanyaDataAiScreen(
+                    messages = messages,
+                    isAnalyzing = false,
+                    progressLabel = null,
+                    syncMeta = SyncFreshnessMeta(true, "Baru saja", "2026-12-24T11:10:00", false),
+                    contextFilter = AnalystContextFilter(),
+                    manifest = loadManifest().manifest,
+                    warehouses = listOf("Gudang Utama"),
+                    totalProductsCount = 0,
+                    openPoCount = 0,
+                    onSendQuestion = {},
+                    onUpdateFilter = {},
+                    onClearChat = {},
+                    onOpenAiSettings = {},
+                    onOpenPoCart = {},
+                    onOpenOpnameDetail = {},
+                    onExportCsv = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("analyst_plain_response_a_plain").assertIsDisplayed()
+        composeRule.onNodeWithTag("analyst_response_card_a_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Hari ini berjalan lancar.").assertIsDisplayed()
+        composeRule.onNodeWithText("Transaksi").assertDoesNotExist()
+        composeRule.onNodeWithText("Sumber: Room DB").assertDoesNotExist()
+        composeRule.onNodeWithText("SumoPod AI").assertDoesNotExist()
+    }
+
+    @Test
+    fun `device datetime query returns real device date and never hallucinates 2024 even when db empty`() = runBlocking {
+        val manifest = loadManifest().manifest!!
+        val emptySnapshot = OperationalDataSnapshot(
+            items = emptyList(),
+            suppliers = emptyList(),
+            purchaseOrders = emptyList(),
+            sales = emptyList(),
+            syncMeta = SyncFreshnessMeta(true, "Baru saja", "2026-12-24T11:10:00", false)
+        )
+        val orchestrator = DataAnalystOrchestrator()
+        val card = orchestrator.analyzeQuestion(
+            question = "Sekarang tanggal berapa?",
+            manifest = manifest,
+            snapshot = emptySnapshot,
+            filter = AnalystContextFilter(),
+            aiConfig = AiProviderConfig(apiKey = "")
+        )
+        val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR).toString()
+        assertTrue(card.verifiedFacts.contains(currentYear))
+        assertFalse(card.verifiedFacts.contains("2024"))
+        assertTrue(card.kpis.isEmpty())
+        assertTrue(card.toolsUsed.contains("get_current_datetime"))
+    }
+
+    @Test
+    fun `web_search tool schema is included only when Tavily key is enabled`() {
+        val manifest = loadManifest().manifest!!
+        val withoutWeb = SkillPayloadBuilder.buildOpenAiToolsArray(manifest, enableWebSearch = false)
+        val withWeb = SkillPayloadBuilder.buildOpenAiToolsArray(manifest, enableWebSearch = true)
+
+        assertEquals(manifest.toolNames.size, withoutWeb.length())
+        assertEquals(manifest.toolNames.size + 1, withWeb.length())
+        val lastToolName = withWeb.getJSONObject(withWeb.length() - 1)
+            .getJSONObject("function")
+            .getString("name")
+        assertEquals("web_search", lastToolName)
+    }
+
+    @Test
+    fun `search_store_data and receivables tools return redacted accurate operational records`() {
+        val snapshot = OperationalDataSnapshot(
+            items = listOf(
+                MasterItemEntity("BRG-01", "SKU-1", name = "Beras Pandan Wangi 5kg", category = "Sembako", unit = "SAK", price = 75_000L, cost = 65_000L, stock = 12)
+            ),
+            suppliers = listOf(
+                SupplierEntity("SUP-01", "CV Beras Sejahtera", contact = "081299998888", terms = "Tempo 14 Hari", debt = 500_000L)
+            ),
+            purchaseOrders = listOf(
+                PurchaseOrderEntity("PO-01", "CV Beras Sejahtera", eta = "2026-12-30", dateIso = "2026-12-20", dueDateIso = "2026-12-28", total = 500_000L, paidAmount = 0L, status = "Diterima")
+            ),
+            sales = listOf(
+                SaleEntity("INV-01", "Toko Budi", method = "Tempo", status = "Belum Lunas", dateIso = "2026-12-20", dueDateIso = "2026-12-29", total = 300_000L, paidAmount = 100_000L, discount = 0L, tax = 0L, itemsSummary = "4x Beras Pandan Wangi 5kg")
+            ),
+            customers = listOf(
+                CustomerEntity("CUS-01", name = "Toko Budi", phone = "081377776666", tier = "Level 2", points = 120, balance = 200_000L)
+            ),
+            employees = listOf(
+                EmployeeEntity("EMP-01", name = "Siti Kasir", role = "Kasir", shift = "Pagi")
+            ),
+            bilyetGiros = listOf(
+                BilyetGiroEntity("BG-99", bankName = "BCA", supplier = "CV Beras Sejahtera", refPoNumber = "PO-01", issueDateIso = "2026-12-20", dueDateIso = "2027-01-05", amount = 500_000L)
+            ),
+            syncMeta = SyncFreshnessMeta(true, "Baru saja", "2026-12-24T11:10:00", false)
+        )
+        val executor = ReadOnlyOperationalQueryExecutor(snapshot)
+
+        val search = executor.searchStoreData(JSONObject().put("query", "Budi"))
+        assertEquals(1, search.getInt("customers_found"))
+        val custPhone = search.getJSONArray("customers").getJSONObject(0).getString("contact_redacted")
+        assertTrue(custPhone.contains("***"))
+        assertFalse(custPhone.contains("7777"))
+
+        val rp = executor.queryReceivablesPayablesAndGiro()
+        val summary = rp.getJSONObject("summary")
+        assertEquals(200_000L, summary.getLong("total_receivables_rp"))
+        assertEquals(500_000L, summary.getLong("total_payables_rp"))
+        assertEquals(500_000L, summary.getLong("total_open_giro_rp"))
     }
 }

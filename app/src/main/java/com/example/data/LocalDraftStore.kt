@@ -1,10 +1,13 @@
 package com.example.data
 
+import com.example.data.ai.DuplicateInvoiceAlert
 import com.example.data.ai.GoodsReceiptDraft
 import com.example.data.ai.GoodsReceiptLineDraft
 import com.example.data.ai.GoodsReceiptSource
 import com.example.data.ai.MatchStatus
 import com.example.data.ai.ReceiptMode
+import com.example.data.ai.ReceiptPageEntry
+import com.example.data.ai.ReceiptPageStatus
 import com.example.data.ai.StagingSupplierDraft
 import com.example.ui.ActivePurchaseDraftSession
 import org.json.JSONArray
@@ -155,7 +158,7 @@ object LocalDraftCodec {
                 receiveImmediately = o.optBoolean("receiveImmediately", true),
                 supplier = o.optString("supplier", ""),
                 warehouse = o.optString("warehouse", ""),
-                paymentMethod = o.optString("paymentMethod", "Tempo 14 Hari"),
+                paymentMethod = o.optString("paymentMethod", "Tunai"),
                 assignedBuyer = o.optString("assignedBuyer", ""),
                 eta = o.optString("eta", "27 Des 2026"),
                 notes = o.optString("notes", ""),
@@ -209,6 +212,26 @@ object LocalDraftCodec {
         draft.reportedReceiptTotal?.let { put("reportedReceiptTotal", it) }
         draft.aiConfidence?.let { put("aiConfidence", it) }
         put("aiWarnings", JSONArray().apply { draft.aiWarnings.forEach { put(it) } })
+        put("scannedPages", JSONArray().apply {
+            draft.scannedPages.forEach { p ->
+                put(JSONObject().apply {
+                    put("pageIndex", p.pageIndex)
+                    put("uriString", p.uriString)
+                    put("status", p.status.name)
+                    put("errorMsg", p.errorMsg)
+                    put("itemCount", p.itemCount)
+                })
+            }
+        })
+        draft.duplicateInvoiceAlert?.let { dup ->
+            put("duplicateInvoiceAlert", JSONObject().apply {
+                put("poNumber", dup.poNumber)
+                put("dateIso", dup.dateIso)
+                put("supplierName", dup.supplierName)
+                put("total", dup.total)
+                put("reason", dup.reason)
+            })
+        }
         put("supplier", JSONObject().apply {
             val s = draft.supplier
             put("matchStatus", s.matchStatus.name)
@@ -247,6 +270,11 @@ object LocalDraftCodec {
                     l.actualUnitPrice?.let { put("actualUnitPrice", it) }
                     put("sellPrice", l.sellPrice)
                     put("confidence", l.confidence)
+                    put("matchReason", l.matchReason)
+                    put("lineFlags", JSONArray().apply { l.lineFlags.forEach { put(it) } })
+                    put("isBonusFree", l.isBonusFree)
+                    put("lineDiscount", l.lineDiscount)
+                    put("pageIndex", l.pageIndex)
                 })
             }
         })
@@ -267,6 +295,39 @@ object LocalDraftCodec {
                     if (w.isNotBlank()) warnings.add(w)
                 }
             }
+            val scannedPages = mutableListOf<ReceiptPageEntry>()
+            o.optJSONArray("scannedPages")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val po = arr.optJSONObject(i) ?: continue
+                    val uriStr = po.optString("uriString", "")
+                    if (uriStr.isNotBlank()) {
+                        scannedPages.add(
+                            ReceiptPageEntry(
+                                pageIndex = po.optInt("pageIndex", i),
+                                uriString = uriStr,
+                                status = ReceiptPageStatus.entries.firstOrNull { it.name == po.optString("status") }
+                                    ?: ReceiptPageStatus.DONE,
+                                errorMsg = po.optString("errorMsg", ""),
+                                itemCount = po.optInt("itemCount", 0)
+                            )
+                        )
+                    }
+                }
+            }
+            val dupObj = o.optJSONObject("duplicateInvoiceAlert")
+            val duplicateAlert = dupObj?.let { d ->
+                val poNo = d.optString("poNumber", "")
+                if (poNo.isNotBlank()) {
+                    DuplicateInvoiceAlert(
+                        poNumber = poNo,
+                        dateIso = d.optString("dateIso", ""),
+                        supplierName = d.optString("supplierName", ""),
+                        total = d.optLong("total", 0L),
+                        reason = d.optString("reason", "")
+                    )
+                } else null
+            }
+
             val sObj = o.optJSONObject("supplier")
             val supplier = if (sObj != null) {
                 StagingSupplierDraft(
@@ -277,7 +338,7 @@ object LocalDraftCodec {
                     stagingName = sObj.optString("stagingName", ""),
                     stagingContact = sObj.optString("stagingContact", ""),
                     stagingCity = sObj.optString("stagingCity", ""),
-                    stagingTerms = sObj.optString("stagingTerms", "Cash"),
+                    stagingTerms = sObj.optString("stagingTerms", "Tunai"),
                     createNewMaster = sObj.optBoolean("createNewMaster", false)
                 )
             } else StagingSupplierDraft()
@@ -286,6 +347,13 @@ object LocalDraftCodec {
             o.optJSONArray("lines")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val lo = arr.optJSONObject(i) ?: continue
+                    val flags = mutableListOf<String>()
+                    lo.optJSONArray("lineFlags")?.let { fArr ->
+                        for (j in 0 until fArr.length()) {
+                            val f = fArr.optString(j, "")
+                            if (f.isNotBlank()) flags.add(f)
+                        }
+                    }
                     lines.add(
                         GoodsReceiptLineDraft(
                             lineId = lo.optString("lineId", "line-$i"),
@@ -310,7 +378,12 @@ object LocalDraftCodec {
                             estimatedUnitPrice = if (lo.has("estimatedUnitPrice")) lo.optLong("estimatedUnitPrice") else null,
                             actualUnitPrice = if (lo.has("actualUnitPrice")) lo.optLong("actualUnitPrice") else null,
                             sellPrice = lo.optLong("sellPrice", 0L),
-                            confidence = lo.optDouble("confidence", 1.0)
+                            confidence = lo.optDouble("confidence", 1.0),
+                            matchReason = lo.optString("matchReason", ""),
+                            lineFlags = flags,
+                            isBonusFree = lo.optBoolean("isBonusFree", false),
+                            lineDiscount = lo.optLong("lineDiscount", 0L),
+                            pageIndex = lo.optInt("pageIndex", 0)
                         )
                     )
                 }
@@ -324,7 +397,7 @@ object LocalDraftCodec {
                 warehouse = o.optString("warehouse", ""),
                 invoiceNumber = o.optString("invoiceNumber", ""),
                 invoiceDateIso = o.optString("invoiceDateIso", ""),
-                paymentMethod = o.optString("paymentMethod", "Cash"),
+                paymentMethod = o.optString("paymentMethod", "Tunai"),
                 dueDateIso = o.optString("dueDateIso", ""),
                 paidAmountText = o.optString("paidAmountText", ""),
                 discount = o.optLong("discount", 0L),
@@ -335,7 +408,9 @@ object LocalDraftCodec {
                 lines = lines,
                 reportedReceiptTotal = if (o.has("reportedReceiptTotal")) o.optLong("reportedReceiptTotal") else null,
                 aiConfidence = if (o.has("aiConfidence")) o.optDouble("aiConfidence") else null,
-                aiWarnings = warnings
+                aiWarnings = warnings,
+                scannedPages = scannedPages,
+                duplicateInvoiceAlert = duplicateAlert
             )
         }.getOrNull()
     }
@@ -365,9 +440,22 @@ object LocalDraftCodec {
             val count = counts.length()
             if (count <= 0) return null
             val wh = o.optString("warehouse", "").ifBlank { "Gudang aktif" }
+            val rack = o.optString("rackFilter", "").takeIf { it.isNotBlank() && it != "Semua" }
+            val div = o.optString("divisionFilter", "").takeIf { it.isNotBlank() && it != "Semua" }
+            val grp = o.optString("groupFilter", "").takeIf { it.isNotBlank() && it != "Semua" }
+            val scopeLabel = listOfNotNull(
+                rack?.let { "Rak $it" },
+                div,
+                grp
+            ).joinToString(" / ")
+            val subtitle = buildString {
+                append(wh.substringAfter(" - ", wh))
+                if (scopeLabel.isNotBlank()) append(" • $scopeLabel")
+                append(" • $count SKU terhitung")
+            }
             DraftBannerSummary(
                 title = "Lanjutkan Draf Stok Opname",
-                subtitle = "$wh • $count SKU terhitung",
+                subtitle = subtitle,
                 itemCount = count
             )
         }.getOrNull()

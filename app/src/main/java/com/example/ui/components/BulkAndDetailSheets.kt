@@ -506,7 +506,7 @@ fun SupplierBulkOptionsSheetContent(
     onApply: (SupplierBulkPatch) -> Unit
 ) {
     var chkTerms by remember { mutableStateOf(false) }
-    var terms by remember { mutableStateOf("Tempo 14 Hari") }
+    var terms by remember { mutableStateOf("Tunai") }
     var chkCity by remember { mutableStateOf(false) }
     var city by remember { mutableStateOf("") }
     var chkStatus by remember { mutableStateOf(false) }

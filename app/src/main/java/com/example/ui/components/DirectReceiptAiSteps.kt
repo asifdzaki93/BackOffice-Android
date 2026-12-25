@@ -54,8 +54,9 @@ import com.example.data.SupplierEntity
 import com.example.data.ai.GoodsReceiptDraft
 import com.example.data.ai.GoodsReceiptLineDraft
 import com.example.data.ai.MatchStatus
+import com.example.data.ai.ReceiptImageHelper
 import com.example.data.ai.ReceiptMode
-import com.example.data.ai.SumopodReceiptParserClient
+import com.example.data.ai.ReceiptPageStatus
 import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
 import com.example.ui.theme.FluentBlue
@@ -85,16 +86,19 @@ fun DirectReceiptCaptureStep(
     onDismissAiBanner: () -> Unit,
     onCaptureCamera: () -> Unit,
     onPickGallery: () -> Unit,
+    onAppendPageCamera: (() -> Unit)? = null,
+    onAppendPageGallery: (() -> Unit)? = null,
+    onRetryPage: ((Int) -> Unit)? = null,
     onOpenAiConfig: () -> Unit,
     onSkipToManual: () -> Unit
 ) {
     val colors = FluentTheme.colors
     val alias = FluentTheme.alias
 
-    val keySourceTag = when {
-        aiApiKeyOverride.isNotBlank() -> "Override Lokal"
-        aiKeyFromSecrets -> "Secrets"
-        else -> "Belum diatur"
+    val aiStatusText = if (aiApiKey.isNotBlank()) {
+        "Siap membaca foto struk panjang (1–${ReceiptImageHelper.MAX_RECEIPT_PAGES} halaman)"
+    } else {
+        "Koneksi AI belum diatur"
     }
 
     LazyColumn(
@@ -189,7 +193,7 @@ fun DirectReceiptCaptureStep(
                                 .testTag("ai_receipt_camera_btn")
                         )
                         FluentSecondaryButton(
-                            text = "Galeri",
+                            text = "Galeri (1–5)",
                             leadingIcon = FluentIcons.Image,
                             enabled = !isAiScanning && !isBusy,
                             onClick = onPickGallery,
@@ -207,23 +211,137 @@ fun DirectReceiptCaptureStep(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "$aiModel • ${SumopodReceiptParserClient.maskApiKey(aiApiKey)} ($keySourceTag)",
+                            text = aiStatusText,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (aiApiKey.isNotBlank()) MaterialTheme.colorScheme.onSurfaceVariant else colors.amberText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(
                             onClick = onOpenAiConfig,
-                            modifier = Modifier.testTag("goods_receipt_ai_config_btn")
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("goods_receipt_ai_config_btn")
                         ) {
                             Text(
-                                text = if (aiApiKey.isBlank()) "Atur AI" else "Config AI",
+                                text = "Atur AI",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = alias.brandForeground1
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Antrean & Status Multi-Halaman Struk (tampil bila ada halaman)
+        if (draft.scannedPages.isNotEmpty()) {
+            item(key = "capture_pages_queue") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("direct_receipt_pages_queue"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, colors.cardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "HALAMAN STRUK (${draft.scannedPages.size}/${ReceiptImageHelper.MAX_RECEIPT_PAGES})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (draft.scannedPages.size < ReceiptImageHelper.MAX_RECEIPT_PAGES && !isAiScanning && !isBusy && onAppendPageCamera != null) {
+                                TextButton(
+                                    onClick = onAppendPageCamera,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("direct_receipt_add_page_step1_btn")
+                                ) {
+                                    Text(
+                                        text = "+ Tambah Hal.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = alias.brandForeground1
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            draft.scannedPages.sortedBy { it.pageIndex }.forEach { page ->
+                                val (fg, bg) = when (page.status) {
+                                    ReceiptPageStatus.DONE -> colors.emeraldText to colors.emeraldBg
+                                    ReceiptPageStatus.FAILED -> colors.roseText to colors.roseBg
+                                    ReceiptPageStatus.SCANNING -> alias.brandForeground1 to alias.brandBackground2.copy(alpha = 0.7f)
+                                    ReceiptPageStatus.PENDING -> MaterialTheme.colorScheme.onSurfaceVariant to colors.inputBackground
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = bg,
+                                    border = BorderStroke(1.dp, fg.copy(alpha = 0.25f)),
+                                    modifier = Modifier.testTag("direct_receipt_page_chip_${page.pageIndex}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Column {
+                                            Text(
+                                                text = "Hal. ${page.pageIndex + 1}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = fg
+                                            )
+                                            Text(
+                                                text = if (page.status == ReceiptPageStatus.DONE && page.itemCount > 0) {
+                                                    "${page.itemCount} barang"
+                                                } else {
+                                                    page.status.label
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = fg.copy(alpha = 0.9f)
+                                            )
+                                        }
+                                        if (page.status == ReceiptPageStatus.FAILED && !isAiScanning && onRetryPage != null) {
+                                            Surface(
+                                                onClick = { onRetryPage(page.pageIndex) },
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.surface,
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("direct_receipt_retry_page_${page.pageIndex}")
+                                            ) {
+                                                Text(
+                                                    text = "Ulangi",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = fg,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -251,15 +369,15 @@ fun DirectReceiptCaptureStep(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Hasil Ekstraksi Siap Dicek",
+                                text = "Hasil Baca Siap Dicek",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.emeraldText
                             )
-                            draft.aiConfidence?.let { conf ->
+                            if (draft.scannedPages.size > 1) {
                                 Text(
-                                    text = "OCR ${(conf * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    text = "${draft.scannedPages.size} halaman",
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.emeraldText
                                 )
@@ -268,7 +386,7 @@ fun DirectReceiptCaptureStep(
                         Text(
                             text = buildString {
                                 append(draft.supplier.effectiveName.ifBlank { "Pemasok belum dikenali" })
-                                append(" • ${draft.lines.size} item")
+                                append(" • ${draft.lines.size} barang")
                                 val total = draft.grandTotalFor(ReceiptMode.ACTUAL)
                                 if (total > 0L) append(" • ${FormatUtils.formatRupiah(total)}")
                             },
@@ -342,6 +460,19 @@ fun DirectReceiptSupplierStep(
             .testTag("direct_receipt_step2_supplier"),
         contentPadding = PaddingValues(bottom = 18.dp)
     ) {
+        // Peringatan Dini Nota / Faktur Ganda
+        draft.duplicateInvoiceAlert?.let { dup ->
+            item(key = "sup_duplicate_warning") {
+                Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp)) {
+                    FluentInfoBar(
+                        message = "Nota mirip sudah ada (${dup.poNumber}, ${FormatUtils.formatRupiah(dup.total)}). ${dup.reason}.",
+                        severity = InfoBarSeverity.WARNING,
+                        modifier = Modifier.testTag("duplicate_invoice_warning_step2")
+                    )
+                }
+            }
+        }
+
         // Header Pemasok Aktif / Terdeteksi
         item(key = "sup_header_card") {
             Surface(
@@ -599,10 +730,14 @@ fun DirectReceiptSupplierStep(
 fun DirectReceiptItemsStep(
     draft: GoodsReceiptDraft,
     onDraftChange: (GoodsReceiptDraft) -> Unit,
+    isAiScanning: Boolean = false,
+    aiScanStageLabel: String? = null,
     onJumpToSupplier: () -> Unit,
     onOpenWarehousePicker: () -> Unit,
     onOpenPaymentPicker: () -> Unit,
     onOpenAddItemDrawer: () -> Unit,
+    onAppendPageCamera: (() -> Unit)? = null,
+    onAppendPageGallery: (() -> Unit)? = null,
     onOpenRescan: () -> Unit,
     onSelectLineToEdit: (GoodsReceiptLineDraft) -> Unit
 ) {
@@ -642,6 +777,35 @@ fun DirectReceiptItemsStep(
                 onClickWarehouse = onOpenWarehousePicker,
                 onClickPayment = onOpenPaymentPicker
             )
+        }
+
+        if (isAiScanning) {
+            item(key = "items_appending_progress") {
+                Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = alias.brandBackground2.copy(alpha = if (alias.isDark) 0.35f else 0.72f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = alias.brandForeground1
+                            )
+                            Text(
+                                text = aiScanStageLabel?.takeIf { it.isNotBlank() } ?: "Membaca halaman tambahan…",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = alias.brandForeground1
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // Banner Peringatan AI / Auto-Math Check Selisih Total Struk
@@ -741,7 +905,60 @@ fun DirectReceiptItemsStep(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (draft.scannedPages.size < ReceiptImageHelper.MAX_RECEIPT_PAGES && onAppendPageCamera != null) {
+                            Surface(
+                                onClick = { if (!isAiScanning) onAppendPageCamera() },
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("direct_receipt_append_page_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    FluentIcon(
+                                        resId = FluentIcons.AddSmall,
+                                        contentDescription = "Tambah halaman struk dari kamera",
+                                        tint = alias.brandForeground1,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Hal.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = alias.brandForeground1
+                                    )
+                                }
+                            }
+                        }
+                        if (draft.scannedPages.size < ReceiptImageHelper.MAX_RECEIPT_PAGES && onAppendPageGallery != null) {
+                            Surface(
+                                onClick = { if (!isAiScanning) onAppendPageGallery() },
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("direct_receipt_append_gallery_btn")
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    FluentIcon(
+                                        resId = FluentIcons.Image,
+                                        contentDescription = "Tambah halaman struk dari galeri",
+                                        tint = alias.brandForeground1,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
                         Surface(
                             onClick = onOpenAddItemDrawer,
                             shape = RoundedCornerShape(8.dp),
@@ -929,6 +1146,17 @@ fun DirectReceiptReviewStep(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Peringatan Dini Nota / Faktur Ganda
+        draft.duplicateInvoiceAlert?.let { dup ->
+            item(key = "review_duplicate_warning") {
+                FluentInfoBar(
+                    message = "Kemungkinan nota ganda (${dup.poNumber}, ${FormatUtils.formatRupiah(dup.total)}). ${dup.reason}.",
+                    severity = InfoBarSeverity.WARNING,
+                    modifier = Modifier.testTag("duplicate_invoice_warning_step4")
+                )
+            }
+        }
+
         // 1. Kartu Ringkasan Pemasok & Barang (pintasan ubah cepat)
         item(key = "review_identity_card") {
             Surface(

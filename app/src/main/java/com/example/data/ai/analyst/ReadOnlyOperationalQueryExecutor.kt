@@ -1,21 +1,29 @@
 package com.example.data.ai.analyst
 
+import com.example.data.BilyetGiroEntity
+import com.example.data.CustomerEntity
+import com.example.data.EmployeeEntity
 import com.example.data.MasterItemEntity
 import com.example.data.PurchaseOrderEntity
 import com.example.data.PurchasePriceHistoryEntity
 import com.example.data.SaleEntity
 import com.example.data.SupplierEntity
 import com.example.data.TransactionReturnEntity
+import com.example.data.api.HomeDashboardSnapshot
+import com.example.data.api.HomeRecentPurchaseItem
+import com.example.data.api.HomeRecentSaleItem
+import com.example.data.api.HomeReminderItem
 import com.example.data.api.MasterLookupRegistry
 import com.example.data.api.MasterLookupStore
 import com.example.ui.FilterDateUtils
 import org.json.JSONArray
 import org.json.JSONObject
-import java.time.LocalDate
+import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.ceil
-import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 data class OperationalDataSnapshot(
@@ -28,7 +36,14 @@ data class OperationalDataSnapshot(
     val opnameDraftJson: String = "",
     val unitConversions: List<UnitConversionEntry> = emptyList(),
     val lookups: MasterLookupRegistry = MasterLookupStore.current,
-    val syncMeta: SyncFreshnessMeta
+    val syncMeta: SyncFreshnessMeta,
+    val customers: List<CustomerEntity> = emptyList(),
+    val employees: List<EmployeeEntity> = emptyList(),
+    val bilyetGiros: List<BilyetGiroEntity> = emptyList(),
+    val homeDashboard: HomeDashboardSnapshot? = null,
+    val homeReminders: List<HomeReminderItem> = emptyList(),
+    val recentSales: List<HomeRecentSaleItem> = emptyList(),
+    val recentPurchases: List<HomeRecentPurchaseItem> = emptyList()
 )
 
 data class OpnameDraftParsed(
@@ -39,31 +54,412 @@ data class OpnameDraftParsed(
 )
 
 /**
- * Eksekutor query READ-ONLY deterministik lintas seluruh 11 entitas operasional.
+ * Eksekutor query READ-ONLY deterministik lintas data HP (lokal) & jembatan API server toko (live).
  * Tidak pernah menulis atau memutasi database; seluruh keluaran dipaginasi dan disanitasi (PII redacted).
  */
 class ReadOnlyOperationalQueryExecutor(
-    private val snapshot: OperationalDataSnapshot
+    private val snapshot: OperationalDataSnapshot,
+    private val liveBridge: LiveStoreToolBridge? = null,
+    private val webSearchProvider: WebSearchToolProvider? = null
 ) {
     private val conversionsByItemId: Map<String, List<UnitConversionEntry>> =
         snapshot.unitConversions.groupBy { it.itemId }
 
     fun executeTool(toolName: String, argumentsJson: String): JSONObject {
-        val args = runCatching {
-            if (argumentsJson.isBlank()) JSONObject() else JSONObject(argumentsJson)
-        }.getOrElse { JSONObject() }
+        val args = parseArgs(argumentsJson)
+        return executeSyncTool(toolName.trim(), args) ?: JSONObject().apply {
+            put("error", "Alat '$toolName' membutuhkan eksekusi asinkron atau tidak dikenali.")
+            put("allowed_tools", JSONArray(ALLOWED_TOOLS))
+        }
+    }
 
-        return when (toolName.trim()) {
+    suspend fun executeToolAsync(toolName: String, argumentsJson: String): JSONObject {
+        val cleanName = toolName.trim()
+        val args = parseArgs(argumentsJson)
+        executeSyncTool(cleanName, args)?.let { return it }
+
+        return when (cleanName) {
+            "fetch_live_store_summary" -> fetchLiveStoreSummary(args)
+            "fetch_live_store_reminders" -> fetchLiveStoreReminders()
+            "fetch_live_warehouse_stock_and_card" -> fetchLiveWarehouseStockAndCard(args)
+            "fetch_live_finance_and_promo" -> fetchLiveFinanceAndPromo(args)
+            "web_search" -> executeWebSearch(args)
+            else -> JSONObject().apply {
+                put("error", "Tool read-only '$cleanName' tidak dikenali.")
+                put("allowed_tools", JSONArray(ALLOWED_TOOLS))
+            }
+        }
+    }
+
+    private fun parseArgs(argumentsJson: String): JSONObject = runCatching {
+        if (argumentsJson.isBlank()) JSONObject() else JSONObject(argumentsJson)
+    }.getOrElse { JSONObject() }
+
+    private fun executeSyncTool(cleanName: String, args: JSONObject): JSONObject? {
+        return when (cleanName) {
+            "get_current_datetime" -> getCurrentDateTime()
+            "search_store_data" -> searchStoreData(args)
+            "query_receivables_payables_and_giro" -> queryReceivablesPayablesAndGiro(args)
+            "query_expiring_items" -> queryExpiringItems(args)
             "get_sync_and_data_health" -> getSyncAndDataHealth(args)
             "query_inventory_and_units" -> queryInventoryAndUnits(args)
             "query_stock_opname_progress" -> queryStockOpnameProgress(args)
             "query_sales_and_margin" -> querySalesAndMargin(args)
             "query_purchasing_and_suppliers" -> queryPurchasingAndSuppliers(args)
             "compute_abc_turnover_and_rop" -> computeAbcTurnoverAndRop(args)
-            else -> JSONObject().apply {
-                put("error", "Tool read-only '$toolName' tidak dikenali.")
-                put("allowed_tools", JSONArray(ALLOWED_TOOLS))
+            else -> null
+        }
+    }
+
+    fun getCurrentDateTime(nowMillis: Long = System.currentTimeMillis()): JSONObject {
+        val tz = TimeZone.getDefault()
+        val cal = Calendar.getInstance(tz).apply { timeInMillis = nowMillis }
+        val idLocale = Locale("id", "ID")
+        val isoDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }.format(cal.time)
+        val timeStr = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = tz }.format(cal.time)
+        val fullIndonesian = SimpleDateFormat("EEEE, d MMMM yyyy", idLocale).apply { timeZone = tz }.format(cal.time)
+        val dayName = SimpleDateFormat("EEEE", idLocale).apply { timeZone = tz }.format(cal.time)
+        val monthYear = SimpleDateFormat("MMMM yyyy", idLocale).apply { timeZone = tz }.format(cal.time)
+        val yesterdayCal = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, -1) }
+        val yesterdayIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }.format(yesterdayCal.time)
+
+        return JSONObject().apply {
+            put("iso_date", isoDate)
+            put("yesterday_iso", yesterdayIso)
+            put("time_hhmm", timeStr)
+            put("indonesian_date", fullIndonesian)
+            put("day_name", dayName)
+            put("month_year", monthYear)
+            put("year", cal.get(Calendar.YEAR))
+            put("timezone", tz.id)
+        }
+    }
+
+    fun searchStoreData(args: JSONObject = JSONObject()): JSONObject {
+        val query = args.optString("query", "").trim().lowercase()
+        val scope = args.optString("scope", "all").trim().lowercase()
+        val limit = args.optInt("limit", 12).coerceIn(1, 30)
+
+        val itemMatches = if (scope in setOf("all", "items", "barang", "produk")) {
+            snapshot.items.filter { item ->
+                query.isBlank() ||
+                    item.name.lowercase().contains(query) ||
+                    item.sku.lowercase().contains(query) ||
+                    item.id.lowercase().contains(query) ||
+                    item.factoryBarcode.lowercase().contains(query) ||
+                    item.category.lowercase().contains(query) ||
+                    item.supplier.lowercase().contains(query)
+            }.take(limit)
+        } else emptyList()
+
+        val customerMatches = if (scope in setOf("all", "customers", "pelanggan", "member")) {
+            snapshot.customers.filter { c ->
+                query.isBlank() ||
+                    c.name.lowercase().contains(query) ||
+                    c.id.lowercase().contains(query) ||
+                    c.city.lowercase().contains(query)
+            }.take(limit)
+        } else emptyList()
+
+        val supplierMatches = if (scope in setOf("all", "suppliers", "pemasok")) {
+            snapshot.suppliers.filter { s ->
+                query.isBlank() ||
+                    s.name.lowercase().contains(query) ||
+                    s.id.lowercase().contains(query) ||
+                    s.city.lowercase().contains(query)
+            }.take(limit)
+        } else emptyList()
+
+        val employeeMatches = if (scope in setOf("all", "employees", "karyawan", "staf")) {
+            snapshot.employees.filter { e ->
+                query.isBlank() ||
+                    e.name.lowercase().contains(query) ||
+                    e.role.lowercase().contains(query) ||
+                    e.shift.lowercase().contains(query)
+            }.take(limit)
+        } else emptyList()
+
+        return JSONObject().apply {
+            put("query", query)
+            put("items_found", itemMatches.size)
+            put("customers_found", customerMatches.size)
+            put("suppliers_found", supplierMatches.size)
+            put("employees_found", employeeMatches.size)
+            put("items", JSONArray().apply {
+                itemMatches.forEach { item ->
+                    put(JSONObject().apply {
+                        put("id", item.id)
+                        put("sku", item.sku.ifBlank { item.id })
+                        put("name", item.name)
+                        put("unit", item.unit.ifBlank { "PCS" })
+                        put("category", snapshot.lookups.resolveDivisionName(item.category, item.category))
+                        put("rack", item.rack.ifBlank { "-" })
+                        put("supplier", item.supplier.ifBlank { "-" })
+                        put("stock", item.stock)
+                        put("min_stock", item.minStock)
+                        put("cost_rp", item.cost)
+                        put("price_rp", item.price)
+                    })
+                }
+            })
+            put("customers", JSONArray().apply {
+                customerMatches.forEach { c ->
+                    put(JSONObject().apply {
+                        put("id", c.id)
+                        put("name", c.name)
+                        put("tier", c.tier)
+                        put("city", c.city.ifBlank { "-" })
+                        put("points", c.points)
+                        put("balance_rp", c.balance)
+                        put("exp_date_iso", c.expiryDate.ifBlank { "-" })
+                        put("contact_redacted", redactPhone(c.phone))
+                    })
+                }
+            })
+            put("suppliers", JSONArray().apply {
+                supplierMatches.forEach { s ->
+                    put(JSONObject().apply {
+                        put("id", s.id)
+                        put("name", s.name)
+                        put("city", s.city.ifBlank { "-" })
+                        put("terms", s.terms)
+                        put("debt_rp", s.debt)
+                        put("contact_redacted", redactPhone(s.contact))
+                    })
+                }
+            })
+            put("employees", JSONArray().apply {
+                employeeMatches.forEach { e ->
+                    put(JSONObject().apply {
+                        put("id", e.id)
+                        put("name", e.name)
+                        put("role", e.role)
+                        put("shift", e.shift)
+                        put("is_active", e.isActive)
+                    })
+                }
+            })
+        }
+    }
+
+    fun queryReceivablesPayablesAndGiro(args: JSONObject = JSONObject()): JSONObject {
+        val kind = args.optString("kind", "all").trim().lowercase()
+        val limit = args.optInt("limit", 15).coerceIn(1, 40)
+        val todayIso = FilterDateUtils.REFERENCE_TODAY_ISO
+
+        val openReceivables = if (kind in setOf("all", "receivables", "piutang")) {
+            snapshot.sales.filter { !it.status.equals("Batal", true) && it.remainingBalance > 0L }
+                .sortedBy { it.dueDateIso.ifBlank { "9999-12-31" } }
+        } else emptyList()
+
+        val openPayables = if (kind in setOf("all", "payables", "hutang")) {
+            snapshot.purchaseOrders.filter { it.remainingDebt > 0L }
+                .sortedBy { it.dueDateIso.ifBlank { "9999-12-31" } }
+        } else emptyList()
+
+        val openGiros = if (kind in setOf("all", "giro", "payables", "receivables")) {
+            snapshot.bilyetGiros.filter { !it.status.equals("Cair", true) && !it.status.equals("Batal", true) }
+                .sortedBy { it.dueDateIso.ifBlank { "9999-12-31" } }
+        } else emptyList()
+
+        val overdueReceivablesCount = openReceivables.count { it.dueDateIso.isNotBlank() && it.dueDateIso < todayIso }
+        val overduePayablesCount = openPayables.count { it.dueDateIso.isNotBlank() && it.dueDateIso < todayIso }
+
+        return JSONObject().apply {
+            put("today_iso", todayIso)
+            put("summary", JSONObject().apply {
+                put("receivables_count", openReceivables.size)
+                put("receivables_overdue_count", overdueReceivablesCount)
+                put("total_receivables_rp", openReceivables.sumOf { it.remainingBalance })
+                put("payables_count", openPayables.size)
+                put("payables_overdue_count", overduePayablesCount)
+                put("total_payables_rp", openPayables.sumOf { it.remainingDebt })
+                put("open_giro_count", openGiros.size)
+                put("total_open_giro_rp", openGiros.sumOf { it.amount })
+            })
+            put("receivables", JSONArray().apply {
+                openReceivables.take(limit).forEach { s ->
+                    put(JSONObject().apply {
+                        put("id", s.id)
+                        put("customer", s.customer)
+                        put("date_iso", s.dateIso)
+                        put("due_date_iso", s.dueDateIso.ifBlank { "-" })
+                        put("is_overdue", s.dueDateIso.isNotBlank() && s.dueDateIso < todayIso)
+                        put("total_rp", s.total)
+                        put("remaining_rp", s.remainingBalance)
+                    })
+                }
+            })
+            put("payables", JSONArray().apply {
+                openPayables.take(limit).forEach { po ->
+                    put(JSONObject().apply {
+                        put("po_number", po.poNumber)
+                        put("supplier", po.supplier)
+                        put("date_iso", po.dateIso)
+                        put("due_date_iso", po.dueDateIso.ifBlank { "-" })
+                        put("is_overdue", po.dueDateIso.isNotBlank() && po.dueDateIso < todayIso)
+                        put("total_rp", po.total)
+                        put("remaining_debt_rp", po.remainingDebt)
+                    })
+                }
+            })
+            put("giros", JSONArray().apply {
+                openGiros.take(limit).forEach { g ->
+                    put(JSONObject().apply {
+                        put("giro_number", g.giroNumber)
+                        put("party", g.supplier.ifBlank { g.refPoNumber.ifBlank { "-" } })
+                        put("ref_po", g.refPoNumber.ifBlank { "-" })
+                        put("bank", g.bankName)
+                        put("due_date_iso", g.dueDateIso)
+                        put("amount_rp", g.amount)
+                        put("status", g.status)
+                    })
+                }
+            })
+        }
+    }
+
+    fun queryExpiringItems(args: JSONObject = JSONObject()): JSONObject {
+        val withinDays = args.optInt("within_days", 30).coerceIn(1, 365)
+        val limit = args.optInt("limit", 20).coerceIn(1, 50)
+        val todayIso = FilterDateUtils.REFERENCE_TODAY_ISO
+
+        val serverExpiredReminders = snapshot.homeReminders
+            .filter { it.category.equals("EXPIRING", ignoreCase = true) }
+            .take(limit)
+
+        val expiringMembers = snapshot.customers.mapNotNull { c ->
+            val exp = c.expiryDate.trim()
+            if (exp.isBlank()) return@mapNotNull null
+            val days = FilterDateUtils.daysFromToday(exp) ?: return@mapNotNull null
+            if (days <= withinDays) Triple(c, exp, days) else null
+        }.sortedBy { it.third }.take(limit)
+
+        return JSONObject().apply {
+            put("today_iso", todayIso)
+            put("within_days", withinDays)
+            put("server_reminder_count", serverExpiredReminders.size)
+            put("expiring_members_count", expiringMembers.size)
+            put("reminders", JSONArray().apply {
+                serverExpiredReminders.forEach { r ->
+                    put(JSONObject().apply {
+                        put("title", r.title)
+                        put("subtitle", r.subtitle)
+                        put("badge", r.badgeText)
+                        put("target_code", r.targetCode)
+                    })
+                }
+            })
+            put("members_expiring", JSONArray().apply {
+                expiringMembers.forEach { (c, exp, days) ->
+                    put(JSONObject().apply {
+                        put("id", c.id)
+                        put("name", c.name)
+                        put("tier", c.tier)
+                        put("expire_date_iso", exp)
+                        put("days_remaining", days)
+                    })
+                }
+            })
+        }
+    }
+
+    private suspend fun fetchLiveStoreSummary(args: JSONObject): JSONObject {
+        val periodKey = args.optString("period", "TODAY").trim().uppercase().ifBlank { "TODAY" }
+        val customFrom = args.optString("from_iso", "").trim().ifBlank { null }
+        val customTo = args.optString("to_iso", "").trim().ifBlank { null }
+        val bridge = liveBridge
+        if (bridge != null && snapshot.syncMeta.isOnline) {
+            runCatching { bridge.fetchLiveStoreSummary(periodKey, customFrom, customTo) }
+                .getOrNull()
+                ?.let { if (it.length() > 0) return it }
+        }
+        val dash = snapshot.homeDashboard
+        return JSONObject().apply {
+            put("source", "snapshot_fallback")
+            put("period", periodKey)
+            if (dash != null) {
+                put("sales_revenue_rp", dash.revenue)
+                put("sales_delta_pct", dash.revenueDeltaPct ?: 0.0)
+                put("gross_profit_rp", dash.profit)
+                put("margin_pct", dash.trendMarginPct)
+                put("transactions_count", dash.txCount)
+                put("low_stock_count", dash.lowStockCount ?: 0)
+                put("open_po_count", dash.activePoCount ?: 0)
+                put("open_po_value_rp", dash.activePoValue ?: 0L)
+                put("stock_value_rp", dash.stockValue ?: 0L)
             }
+            put("recent_sales_count", snapshot.recentSales.size)
+            put("recent_purchases_count", snapshot.recentPurchases.size)
+        }
+    }
+
+    private suspend fun fetchLiveStoreReminders(): JSONObject {
+        val bridge = liveBridge
+        if (bridge != null && snapshot.syncMeta.isOnline) {
+            runCatching { bridge.fetchLiveStoreReminders() }
+                .getOrNull()
+                ?.let { if (it.length() > 0) return it }
+        }
+        return JSONObject().apply {
+            put("source", "snapshot_fallback")
+            put("reminders_count", snapshot.homeReminders.size)
+            put("reminders", JSONArray().apply {
+                snapshot.homeReminders.take(20).forEach { r ->
+                    put(JSONObject().apply {
+                        put("category", r.category)
+                        put("title", r.title)
+                        put("subtitle", r.subtitle)
+                        put("badge", r.badgeText)
+                        put("target_code", r.targetCode)
+                        put("is_receivable", r.isReceivable)
+                        put("is_giro", r.isGiro)
+                    })
+                }
+            })
+        }
+    }
+
+    private suspend fun fetchLiveWarehouseStockAndCard(args: JSONObject): JSONObject {
+        val warehouse = args.optString("warehouse", "").trim().ifBlank { null }
+        val query = args.optString("query", "").trim().ifBlank { null }
+        val itemCode = args.optString("item_code", "").trim().ifBlank { null }
+        val bridge = liveBridge
+        if (bridge != null && snapshot.syncMeta.isOnline) {
+            runCatching { bridge.fetchLiveWarehouseStockAndCard(warehouse, query, itemCode) }
+                .getOrNull()
+                ?.let { if (it.length() > 0) return it }
+        }
+        return queryInventoryAndUnits(JSONObject().apply {
+            put("query", query ?: itemCode ?: "")
+            put("limit", 15)
+        })
+    }
+
+    private suspend fun fetchLiveFinanceAndPromo(args: JSONObject): JSONObject {
+        val supplierQuery = args.optString("supplier_query", "").trim().ifBlank { null }
+        val bridge = liveBridge
+        if (bridge != null && snapshot.syncMeta.isOnline) {
+            runCatching { bridge.fetchLiveFinanceAndPromos(supplierQuery) }
+                .getOrNull()
+                ?.let { if (it.length() > 0) return it }
+        }
+        return queryPurchasingAndSuppliers(JSONObject().apply {
+            put("supplier_query", supplierQuery ?: "")
+        })
+    }
+
+    private suspend fun executeWebSearch(args: JSONObject): JSONObject {
+        val provider = webSearchProvider
+        if (provider == null || !provider.isConfigured) {
+            return JSONObject().put("error", "Pencarian web belum diaktifkan di Pengaturan AI.")
+        }
+        val query = args.optString("query", "").trim()
+        val maxResults = args.optInt("max_results", 4).coerceIn(1, 5)
+        return runCatching {
+            JSONObject(provider.searchJson(query = query, maxResults = maxResults))
+        }.getOrElse { err ->
+            JSONObject().put("error", "Pencarian web gagal: ${err.message ?: "kesalahan jaringan"}")
         }
     }
 
@@ -188,6 +584,7 @@ class ReadOnlyOperationalQueryExecutor(
         val category = args.optString("category", "").trim()
         val lowStockOnly = args.optBoolean("low_stock_only", false)
         val negativeOnly = args.optBoolean("negative_only", false)
+        val onlyMissingConversion = args.optBoolean("only_missing_conversion", false)
         val includeUnits = args.optBoolean("include_unit_conversions", true)
         val limit = args.optInt("limit", 20).coerceIn(1, 50)
         val offset = args.optInt("offset", 0).coerceAtLeast(0)
@@ -204,7 +601,13 @@ class ReadOnlyOperationalQueryExecutor(
             val threshold = item.minStock.coerceAtLeast(5)
             val matchLow = !lowStockOnly || item.stock <= threshold
             val matchNeg = !negativeOnly || item.stock < 0
-            matchQ && matchCat && matchLow && matchNeg
+            val unitLabel = item.unit.ifBlank { "PCS" }
+            val convs = conversionsByItemId[item.id].orEmpty()
+            val primaryConv = convs.firstOrNull()
+            val convMissing = (primaryConv != null && primaryConv.isMissing) ||
+                (primaryConv == null && isBulkPackagingUnit(unitLabel))
+            val matchMissingConv = !onlyMissingConversion || convMissing
+            matchQ && matchCat && matchLow && matchNeg && matchMissingConv
         }.sortedWith(compareBy<MasterItemEntity> { it.stock }.thenBy { it.name })
 
         val paged = filtered.drop(offset).take(limit)
@@ -351,15 +754,21 @@ class ReadOnlyOperationalQueryExecutor(
     }
 
     fun querySalesAndMargin(args: JSONObject = JSONObject()): JSONObject {
-        val dateFrom = args.optString("date_from", "").trim()
-        val dateTo = args.optString("date_to", "").trim()
+        val singleDate = args.optString("date_iso", "").trim()
+        val resolvedSingleDate = when (singleDate.lowercase()) {
+            "today", "hari ini" -> FilterDateUtils.REFERENCE_TODAY_ISO
+            "yesterday", "kemarin" -> FilterDateUtils.plusDaysIso(days = -1)
+            else -> singleDate
+        }
+        val dateFrom = args.optString("date_from", "").trim().ifBlank { resolvedSingleDate }
+        val dateTo = args.optString("date_to", "").trim().ifBlank { resolvedSingleDate }
         val sortBy = args.optString("sort_by", "revenue_desc").trim()
         val limit = args.optInt("limit", 15).coerceIn(1, 50)
 
         val activeSales = snapshot.sales.filter { sale ->
             !sale.status.equals("Batal", ignoreCase = true) &&
-                (dateFrom.isBlank() || sale.dateIso.isBlank() || sale.dateIso >= dateFrom) &&
-                (dateTo.isBlank() || sale.dateIso.isBlank() || sale.dateIso <= dateTo)
+                (dateFrom.isBlank() || sale.dateIso.isBlank() || sale.dateIso.take(10) >= dateFrom.take(10)) &&
+                (dateTo.isBlank() || sale.dateIso.isBlank() || sale.dateIso.take(10) <= dateTo.take(10))
         }
         val itemByNormName = snapshot.items.associateBy { it.name.trim().lowercase() }
 
@@ -528,8 +937,7 @@ class ReadOnlyOperationalQueryExecutor(
         val category = args.optString("category", "").trim()
         val limit = args.optInt("limit", 15).coerceIn(1, 50)
 
-        val today = runCatching { LocalDate.parse(FilterDateUtils.REFERENCE_TODAY_ISO) }.getOrNull()
-        val cutoffIso = today?.minusDays(periodDays.toLong())?.toString().orEmpty()
+        val cutoffIso = FilterDateUtils.plusDaysIso(days = -periodDays)
         val recentSales = snapshot.sales.filter { sale ->
             !sale.status.equals("Batal", ignoreCase = true) &&
                 (cutoffIso.isBlank() || sale.dateIso.isBlank() || sale.dateIso >= cutoffIso)
@@ -648,12 +1056,21 @@ class ReadOnlyOperationalQueryExecutor(
 
     companion object {
         val ALLOWED_TOOLS = listOf(
+            "get_current_datetime",
+            "search_store_data",
+            "query_receivables_payables_and_giro",
+            "query_expiring_items",
             "get_sync_and_data_health",
             "query_inventory_and_units",
             "query_stock_opname_progress",
             "query_sales_and_margin",
             "query_purchasing_and_suppliers",
-            "compute_abc_turnover_and_rop"
+            "compute_abc_turnover_and_rop",
+            "fetch_live_store_summary",
+            "fetch_live_store_reminders",
+            "fetch_live_warehouse_stock_and_card",
+            "fetch_live_finance_and_promo",
+            "web_search"
         )
 
         private val BULK_UNITS = setOf("DUS", "BOX", "KARTON", "CTN", "PACK", "PAK", "LUSIN", "LSN", "BAL", "SAK", "SLOP")

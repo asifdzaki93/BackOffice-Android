@@ -107,6 +107,15 @@ fun GoodsReceiptEditorScreen(
                 onScanReceiptUri = { uri, currentDraft ->
                     viewModel.scanReceiptPhotoForDraft(context, uri, currentDraft)
                 },
+                onScanReceiptUris = { uris, currentDraft ->
+                    viewModel.scanReceiptPagesForDraft(context, uris, currentDraft)
+                },
+                onAppendReceiptUri = { uri, currentDraft ->
+                    viewModel.appendReceiptPageToDraft(context, uri, currentDraft)
+                },
+                onRetryReceiptPage = { pageIndex, currentDraft ->
+                    viewModel.retryReceiptPageForDraft(context, pageIndex, currentDraft)
+                },
                 onSaveAiConfig = { baseUrl, apiKey, model ->
                     viewModel.saveAiProviderConfig(baseUrl, apiKey, model)
                 },

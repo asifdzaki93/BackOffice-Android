@@ -274,6 +274,36 @@ data class BranchMutationRow(
     val catatan: String
 )
 
+data class InventoryOverviewSummary(
+    val totalStockValue: Long = 0L,
+    val outOfStockCount: Int = 0,
+    val lowStockCount: Int = 0,
+    val needsReorderCount: Int = 0,
+    val fromServer: Boolean = false
+)
+
+enum class InventoryStockStatusFilter(val label: String) {
+    ALL("Semua"),
+    OUT_OF_STOCK("Habis"),
+    LOW_STOCK("Menipis"),
+    SAFE("Aman")
+}
+
+enum class InventoryStockSort(
+    val label: String,
+    val sortBy: String?,
+    val sortDir: String?
+) {
+    NAME_ASC("Nama A–Z", "nama", "asc"),
+    STOCK_ASC("Stok Terkecil", "stok", "asc"),
+    STOCK_DESC("Stok Terbesar", "stok", "desc")
+}
+
+enum class OpnameScanMode(val label: String) {
+    QUICK_PLUS_ONE("+1 Cepat"),
+    QTY_INPUT("Input Qty")
+}
+
 enum class PromoCategory(val label: String) {
     QTY("Diskon Qty"),
     PROMO("Diskon Promo"),
@@ -404,6 +434,15 @@ data class HomeRecentSaleItem(
     val id: String,
     val timeLabel: String,
     val customer: String,
+    val method: String,
+    val status: String,
+    val total: Long
+)
+
+data class HomeRecentPurchaseItem(
+    val id: String,
+    val timeLabel: String,
+    val supplier: String,
     val method: String,
     val status: String,
     val total: Long

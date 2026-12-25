@@ -114,12 +114,16 @@ class PurchaseAutoMasterCoordinator(
                 .map { it to it }
         }
         val supMap = linkedMapOf<String, String>()
-        suppliers.filter { it.isActive }.forEach { s ->
-            if (s.id.isNotBlank() && s.name.isNotBlank()) supMap[s.id] = s.name
-        }
-        lookups.suppliers.allPairs().forEach { (code, name) ->
-            if (code.isNotBlank() && name.isNotBlank()) supMap.putIfAbsent(code, name)
-        }
+        suppliers.filter { it.isActive }
+            .sortedBy { it.name.lowercase() }
+            .forEach { s ->
+                if (s.id.isNotBlank() && s.name.isNotBlank()) supMap[s.id] = s.name
+            }
+        lookups.suppliers.allPairs()
+            .sortedBy { it.second.lowercase() }
+            .forEach { (code, name) ->
+                if (code.isNotBlank() && name.isNotBlank()) supMap.putIfAbsent(code, name)
+            }
         val itemTypes = lookups.enums.itemTypes.ifEmpty { lookups.itemTypes.allNames() }
         return AiReferenceContext(
             divisions = divisions,
@@ -374,7 +378,8 @@ class PurchaseAutoMasterCoordinator(
                     rawItemName = line.displayName,
                     catalogItems = mergedCatalog.values.toList(),
                     cleanNameHint = line.stagingName,
-                    barcodeHint = line.stagingBarcode
+                    barcodeHint = line.stagingBarcode,
+                    unitHint = line.stagingUnit
                 )
                 if (match.status == MatchStatus.MATCHED && match.matchedItem != null) {
                     existing = match.matchedItem
@@ -448,7 +453,8 @@ class PurchaseAutoMasterCoordinator(
                     price = effectiveSell,
                     cost = unitPrice,
                     stock = 0,
-                    isActive = true
+                    isActive = true,
+                    createdAtIso = FlexibleJson.nowIsoDateTime()
                 )
 
                 onProgress("2/3 Menyiapkan produk (${i + 1}/${updatedLines.size}): ${desiredName.take(18)}...")

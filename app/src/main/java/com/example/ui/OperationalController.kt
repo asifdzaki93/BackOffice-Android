@@ -1,7 +1,9 @@
 package com.example.ui
 
 import com.example.data.AppPreferencesStore
+import com.example.data.MasterItemEntity
 import com.example.data.OperationalRepository
+import com.example.data.StockPolicy
 import com.example.data.api.AdminMenuEntry
 import com.example.data.api.AdminUserRow
 import com.example.data.api.ApiResult
@@ -13,7 +15,10 @@ import com.example.data.api.CashDepositRow
 import com.example.data.api.CashShiftRow
 import com.example.data.api.CloseShiftRequest
 import com.example.data.api.GudangStockRow
+import com.example.data.api.InventoryOverviewSummary
+import com.example.data.api.InventoryStockSort
 import com.example.data.api.KartuStokRow
+import com.example.data.api.LowStockSuggestionRow
 import com.example.data.api.PettyCashRequest
 import com.example.data.api.PettyCashRow
 import com.example.data.api.PromoQtyRequest
@@ -46,9 +51,12 @@ import java.io.File
 
 data class OperationalUiState(
     // Inventory
+    val inventorySummary: InventoryOverviewSummary? = null,
+    val isInventorySummaryLoading: Boolean = false,
     val gudangStock: List<GudangStockRow> = emptyList(),
     val gudangStockPage: Int = 1,
     val gudangStockHasMore: Boolean = false,
+    val gudangStockSort: InventoryStockSort = InventoryStockSort.NAME_ASC,
     val isGudangStockLoading: Boolean = false,
     val gudangStockError: String? = null,
 
@@ -56,8 +64,18 @@ data class OperationalUiState(
     val kartuStokRows: List<KartuStokRow> = emptyList(),
     val kartuStokPage: Int = 1,
     val kartuStokHasMore: Boolean = false,
+    val kartuStokSortDesc: Boolean = true,
     val isKartuStokLoading: Boolean = false,
     val kartuStokError: String? = null,
+
+    val lowStockSuggestions: List<LowStockSuggestionRow> = emptyList(),
+    val isLowStockSuggestionsLoading: Boolean = false,
+    val lowStockSuggestionsError: String? = null,
+    val lowStockFromServer: Boolean = false,
+
+    val opnameWarehouseStockMap: Map<String, Int> = emptyMap(),
+    val opnameWarehouseStockCode: String = "",
+    val isOpnameWarehouseStockLoading: Boolean = false,
 
     val branchMutations: List<BranchMutationRow> = emptyList(),
     val isBranchMutationsLoading: Boolean = false,
@@ -192,11 +210,38 @@ class OperationalController(
         }
     }
 
-    // ─── Inventory: Gudang Stock, Kartu Stok, Mutations ──────────────────────
-    fun loadGudangStock(gudang: String? = null, query: String? = null, page: Int = 1) {
+    // ─── Inventory: Overview, Gudang Stock, Kartu Stok, Restock, Mutations ───
+    fun loadInventoryOverview(catalogItems: List<MasterItemEntity>) {
         scope.launch {
-            _state.update { it.copy(isGudangStockLoading = true, gudangStockError = null) }
-            when (val res = repo.fetchGudangStock(gudang, query, page = page)) {
+            _state.update { it.copy(isInventorySummaryLoading = true) }
+            val summary = repo.fetchInventoryOverview(catalogItems)
+            _state.update { it.copy(inventorySummary = summary, isInventorySummaryLoading = false) }
+        }
+    }
+
+    fun loadGudangStock(
+        gudang: String? = null,
+        query: String? = null,
+        page: Int = 1,
+        sort: InventoryStockSort = _state.value.gudangStockSort
+    ) {
+        scope.launch {
+            _state.update {
+                it.copy(
+                    isGudangStockLoading = true,
+                    gudangStockError = null,
+                    gudangStockSort = sort
+                )
+            }
+            when (
+                val res = repo.fetchGudangStock(
+                    gudang = gudang,
+                    query = query,
+                    page = page,
+                    sortBy = sort.sortBy,
+                    sortDir = sort.sortDir
+                )
+            ) {
                 is ApiResult.Success -> _state.update {
                     it.copy(
                         gudangStock = res.data.rows,
@@ -219,18 +264,30 @@ class OperationalController(
         }
     }
 
-    fun loadKartuStok(kodeBarang: String, page: Int = 1) {
+    fun loadKartuStok(
+        kodeBarang: String,
+        page: Int = 1,
+        sortDesc: Boolean = _state.value.kartuStokSortDesc
+    ) {
         val clean = kodeBarang.trim()
         if (clean.isEmpty()) return
         scope.launch {
             _state.update {
                 it.copy(
                     kartuStokCode = clean,
+                    kartuStokSortDesc = sortDesc,
                     isKartuStokLoading = true,
                     kartuStokError = null
                 )
             }
-            when (val res = repo.fetchKartuStok(clean, page = page)) {
+            when (
+                val res = repo.fetchKartuStok(
+                    kodeBarang = clean,
+                    page = page,
+                    sortBy = "tgl_trans",
+                    sortDir = if (sortDesc) "desc" else "asc"
+                )
+            ) {
                 is ApiResult.Success -> _state.update {
                     it.copy(
                         kartuStokRows = res.data.rows,
@@ -248,6 +305,108 @@ class OperationalController(
                 }
                 is ApiResult.NetworkError -> _state.update {
                     it.copy(isKartuStokLoading = false, kartuStokError = res.message)
+                }
+            }
+        }
+    }
+
+    fun loadLowStockSuggestions(
+        catalogItems: List<MasterItemEntity>,
+        supplier: String? = null,
+        divisi: String? = null,
+        kelompok: String? = null
+    ) {
+        scope.launch {
+            _state.update { it.copy(isLowStockSuggestionsLoading = true, lowStockSuggestionsError = null) }
+            when (
+                val res = repo.fetchLowStockSuggestions(
+                    supplierCodeOrName = supplier,
+                    divisi = divisi?.takeIf { it.isNotBlank() && it != "Semua" },
+                    kelompok = kelompok?.takeIf { it.isNotBlank() && it != "Semua" }
+                )
+            ) {
+                is ApiResult.Success -> {
+                    if (res.data.isNotEmpty()) {
+                        _state.update {
+                            it.copy(
+                                lowStockSuggestions = res.data,
+                                lowStockFromServer = true,
+                                isLowStockSuggestionsLoading = false
+                            )
+                        }
+                    } else {
+                        val fallback = buildLocalRestockSuggestions(catalogItems, supplier, divisi)
+                        _state.update {
+                            it.copy(
+                                lowStockSuggestions = fallback,
+                                lowStockFromServer = false,
+                                isLowStockSuggestionsLoading = false
+                            )
+                        }
+                    }
+                }
+                is ApiResult.Unauthorized -> {
+                    _state.update { it.copy(isLowStockSuggestionsLoading = false) }
+                    onUnauthorized()
+                }
+                is ApiResult.HttpError, is ApiResult.NetworkError -> {
+                    val fallback = buildLocalRestockSuggestions(catalogItems, supplier, divisi)
+                    _state.update {
+                        it.copy(
+                            lowStockSuggestions = fallback,
+                            lowStockFromServer = false,
+                            isLowStockSuggestionsLoading = false,
+                            lowStockSuggestionsError = if (fallback.isEmpty()) "Belum bisa mengambil usulan restok dari server." else "Menampilkan usulan dari data stok tersimpan."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildLocalRestockSuggestions(
+        catalogItems: List<MasterItemEntity>,
+        supplier: String?,
+        divisi: String?
+    ): List<LowStockSuggestionRow> = catalogItems
+        .filter { item ->
+            StockPolicy.isNeedsReorder(item) &&
+                (supplier.isNullOrBlank() || supplier == "Semua" || item.supplier.equals(supplier, true)) &&
+                (divisi.isNullOrBlank() || divisi == "Semua" || item.category.equals(divisi, true))
+        }
+        .sortedBy { it.stock }
+        .map { item ->
+            LowStockSuggestionRow(
+                kodeBarang = item.id,
+                namaBarang = item.name,
+                satuan = item.unit,
+                stokAkhir = item.stock,
+                stokMin = item.minStock,
+                suggestedQty = StockPolicy.suggestedReorderQty(item),
+                hargaBeli = item.cost,
+                pemasok = item.supplier.ifBlank { "-" }
+            )
+        }
+
+    fun loadOpnameWarehouseStock(kodeGudang: String) {
+        val code = kodeGudang.substringBefore(" - ").trim()
+        if (code.isBlank()) return
+        scope.launch {
+            _state.update { it.copy(isOpnameWarehouseStockLoading = true) }
+            when (val res = repo.fetchGudangStockMap(code)) {
+                is ApiResult.Success -> _state.update {
+                    it.copy(
+                        opnameWarehouseStockMap = res.data,
+                        opnameWarehouseStockCode = code,
+                        isOpnameWarehouseStockLoading = false
+                    )
+                }
+                is ApiResult.Unauthorized -> {
+                    _state.update { it.copy(isOpnameWarehouseStockLoading = false) }
+                    onUnauthorized()
+                }
+                is ApiResult.HttpError, is ApiResult.NetworkError -> _state.update {
+                    it.copy(isOpnameWarehouseStockLoading = false)
                 }
             }
         }

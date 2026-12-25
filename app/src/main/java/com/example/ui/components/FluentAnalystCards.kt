@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -17,10 +16,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -33,6 +35,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,20 +43,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.ai.analyst.AnalystChatMessage
 import com.example.data.ai.analyst.AnalystContextFilter
 import com.example.data.ai.analyst.AnalystKpiMetric
+import com.example.data.ai.analyst.AnalystResponseParser
 import com.example.data.ai.analyst.AnalystStructuredCard
 import com.example.data.ai.analyst.AnalystTone
 import com.example.data.ai.analyst.DataAnalystSkillManifest
 import com.example.ui.theme.FluentBlue
 import com.example.ui.theme.FluentTheme
+import kotlinx.coroutines.delay
 
 @Composable
 fun AnalystUserBubble(
@@ -61,8 +73,8 @@ fun AnalystUserBubble(
     modifier: Modifier = Modifier
 ) {
     val alias = FluentTheme.alias
-    val bubbleBg = alias.brandBackground2.copy(alpha = if (alias.isDark) 0.32f else 0.72f)
-    val bubbleBorder = FluentBlue.copy(alpha = if (alias.isDark) 0.35f else 0.25f)
+    val bubbleBg = alias.brandBackground2.copy(alpha = if (alias.isDark) 0.34f else 0.78f)
+    val bubbleBorder = FluentBlue.copy(alpha = if (alias.isDark) 0.36f else 0.22f)
 
     Box(
         modifier = modifier.fillMaxWidth(),
@@ -73,17 +85,17 @@ fun AnalystUserBubble(
                 .widthIn(max = 310.dp)
                 .testTag("analyst_user_bubble_${message.id}"),
             shape = RoundedCornerShape(
-                topStart = 14.dp,
+                topStart = 16.dp,
                 topEnd = 4.dp,
-                bottomStart = 14.dp,
-                bottomEnd = 14.dp
+                bottomStart = 16.dp,
+                bottomEnd = 16.dp
             ),
             color = bubbleBg,
             border = BorderStroke(1.dp, bubbleBorder)
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
                     text = message.text,
@@ -102,13 +114,9 @@ fun AnalystUserBubble(
 }
 
 /**
- * Kartu respons terstruktur Microsoft Fluent 2 untuk Asisten AI (Analis Data):
- * 1) Header Sparkle + Asisten AI • Analis Data + pil status
- * 2) Catatan Kualitas Data & Anomali (wajib tampil duluan sebelum rekomendasi)
- * 3) KPI Strip 3-kolom terbagi + footer audit (Periode • Filter • n=...)
- * 4) Fakta Terverifikasi vs Estimasi/Proyeksi
- * 5) Tabel ringkas padat dengan pil semantik
- * 6) Rekomendasi draf + Bar tombol aksi (Buka Cart PO, Detail Opname, Ekspor CSV)
+ * Tampilan pesan asisten gaya ChatGPT / Fluent 2 yang bersih dan mudah dibaca pedagang:
+ * teks rapi dengan pemformatan ringan (**tebal**, poin, nomor, link) serta
+ * kartu angka/tabel selektif yang hanya tampil bila memang relevan.
  */
 @Composable
 fun AnalystResponseCard(
@@ -121,76 +129,104 @@ fun AnalystResponseCard(
 ) {
     val colors = FluentTheme.colors
     val alias = FluentTheme.alias
+    val clipboard = LocalClipboardManager.current
+    var copiedRecently by remember { mutableStateOf(false) }
 
-    val statusBg = when {
-        card.isMutationRefused -> colors.roseBg
-        card.isOfflineFallback -> colors.amberBg
-        else -> alias.brandBackground2.copy(alpha = if (alias.isDark) 0.35f else 0.72f)
+    LaunchedEffect(copiedRecently) {
+        if (copiedRecently) {
+            delay(1800L)
+            copiedRecently = false
+        }
     }
-    val statusFg = when {
-        card.isMutationRefused -> colors.roseText
-        card.isOfflineFallback -> colors.amberText
-        else -> alias.brandForeground1
+
+    val showKpis = card.kpis.isNotEmpty() &&
+        !(card.tableRows.isEmpty() && card.kpis.all { AnalystResponseParser.isZeroOrBlankKpi(it.value) })
+
+    val visibleAlerts = remember(card.dataQualityAlerts) {
+        card.dataQualityAlerts.filter {
+            it.isNotBlank() &&
+                !it.contains("sinkron", ignoreCase = true) &&
+                !it.contains("Room DB", ignoreCase = true)
+        }
+    }
+
+    val copyableText = remember(card, message.text) {
+        buildString {
+            if (card.verifiedFacts.isNotBlank()) appendLine(card.verifiedFacts)
+            if (card.estimatesAndProjections.isNotBlank()) appendLine(card.estimatesAndProjections)
+            if (card.recommendation.isNotBlank()) appendLine(card.recommendation)
+            if (isBlank()) append(message.text)
+        }.trim()
     }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("analyst_response_card_${message.id}"),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = colors.cardBackground,
-        border = BorderStroke(1.dp, colors.cardBorder)
+        border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.75f))
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 1. Header Kartu
+            // 1. Header bersih ala ChatGPT
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = alias.brandForeground1,
-                    modifier = Modifier.size(17.dp)
-                )
-                Text(
-                    text = "Asisten AI • Analis Data",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = alias.brandForeground1,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Surface(shape = RoundedCornerShape(10.dp), color = statusBg) {
-                    Text(
-                        text = card.modeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = statusFg,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(alias.brandBackground2.copy(alpha = if (alias.isDark) 0.4f else 0.85f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = alias.brandForeground1,
+                        modifier = Modifier.size(14.dp)
                     )
                 }
+                Text(
+                    text = "Asisten Toko",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = message.timestampLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
-            // 2. Catatan Kualitas Data & Anomali (Tampil Pertama Sebelum Rekomendasi)
-            if (card.dataQualityAlerts.isNotEmpty()) {
+            // 2. Peringatan penting saja (jika ada)
+            if (visibleAlerts.isNotEmpty()) {
                 val alertSeverity = if (card.isMutationRefused) InfoBarSeverity.ERROR else InfoBarSeverity.WARNING
                 FluentInfoBar(
-                    message = card.dataQualityAlerts.joinToString(" • "),
+                    message = visibleAlerts.joinToString(" • "),
                     severity = alertSeverity,
                     modifier = Modifier.testTag("analyst_card_quality_alert")
                 )
             }
 
-            // 3. 3-Column Divided KPI Strip
-            if (card.kpis.isNotEmpty()) {
+            // 3. Jawaban teks rapi bergaya percakapan
+            val bodyText = card.verifiedFacts.ifBlank { message.text }.trim()
+            if (bodyText.isNotBlank()) {
+                AnalystMarkdownText(text = bodyText)
+            }
+
+            // 4. Kartu ringkas angka KPI (hanya bila ada data nyata)
+            if (showKpis) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp),
@@ -219,31 +255,7 @@ fun AnalystResponseCard(
                 }
             }
 
-            // Audit Metadata (Periode, Filter, Sampel n)
-            Text(
-                text = "Periode: ${card.auditMeta.period} • ${card.auditMeta.activeFilters} • n=${card.auditMeta.sampleSizeN}",
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            // 4. Fakta Terverifikasi
-            if (card.verifiedFacts.isNotBlank()) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "FAKTA TERVERIFIKASI",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = card.verifiedFacts,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-
-            // 5. Tabel Data Ringkas Fluent
+            // 5. Tabel ringkas selektif (hanya bila ada baris)
             if (card.tableHeaders.isNotEmpty() && card.tableRows.isNotEmpty()) {
                 AnalystCompactDataTable(
                     headers = card.tableHeaders,
@@ -251,7 +263,7 @@ fun AnalystResponseCard(
                 )
             }
 
-            // 6. Estimasi / Proyeksi (Terpisah Tegas dari Fakta)
+            // 6. Catatan perkiraan (hanya bila diisi)
             if (card.estimatesAndProjections.isNotBlank()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -259,103 +271,301 @@ fun AnalystResponseCard(
                     color = colors.inputBackground
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = "ESTIMASI & PROYEKSI",
+                            text = "Perkiraan",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = alias.brandForeground1
                         )
-                        Text(
+                        AnalystMarkdownText(
                             text = card.estimatesAndProjections,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
+                            isCompact = true
                         )
                     }
                 }
             }
 
-            // 7. Rekomendasi Draf
+            // 7. Saran tindak lanjut
             if (card.recommendation.isNotBlank()) {
-                Text(
-                    text = card.recommendation,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                AnalystMarkdownText(text = card.recommendation)
             }
 
-            // 8. Bar Tombol Aksi (Buka Cart PO | Detail Opname | Ekspor CSV)
+            // 8. Tombol aksi + salin teks
             val showPoBtn = card.suggestedPoLines.isNotEmpty() || card.isMutationRefused
             val showOpnameBtn = card.showOpnameAction
             val showCsvBtn = card.tableRows.isNotEmpty()
-            if (showPoBtn || showOpnameBtn || showCsvBtn) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (showPoBtn) {
-                        AnalystActionPill(
-                            label = "Buka Cart PO",
-                            isPrimary = true,
-                            icon = {
-                                FluentIcon(
-                                    resId = FluentIcons.CartRegular,
-                                    contentDescription = null,
-                                    tint = alias.brandForeground1,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            },
-                            onClick = { onOpenPoCart(card) },
-                            modifier = Modifier.testTag("analyst_action_open_po_cart")
-                        )
-                    }
-                    if (showOpnameBtn) {
-                        AnalystActionPill(
-                            label = "Detail Opname",
-                            isPrimary = false,
-                            icon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.FormatListBulleted,
-                                    contentDescription = null,
-                                    tint = alias.brandForeground1,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            },
-                            onClick = onOpenOpnameDetail,
-                            modifier = Modifier.testTag("analyst_action_detail_opname")
-                        )
-                    }
-                    if (showCsvBtn) {
-                        AnalystActionPill(
-                            label = "Ekspor CSV",
-                            isPrimary = false,
-                            icon = {
-                                FluentIcon(
-                                    resId = FluentIcons.Download,
-                                    contentDescription = null,
-                                    tint = alias.brandForeground1,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            },
-                            onClick = { onExportCsv(card) },
-                            modifier = Modifier.testTag("analyst_action_export_csv")
-                        )
-                    }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (showPoBtn) {
+                    AnalystActionPill(
+                        label = "Buat Draf Belanja",
+                        isPrimary = true,
+                        icon = {
+                            FluentIcon(
+                                resId = FluentIcons.CartRegular,
+                                contentDescription = null,
+                                tint = alias.brandForeground1,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        },
+                        onClick = { onOpenPoCart(card) },
+                        modifier = Modifier.testTag("analyst_action_open_po_cart")
+                    )
                 }
+                if (showOpnameBtn) {
+                    AnalystActionPill(
+                        label = "Cek Stok Opname",
+                        isPrimary = false,
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Rounded.FormatListBulleted,
+                                contentDescription = null,
+                                tint = alias.brandForeground1,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        },
+                        onClick = onOpenOpnameDetail,
+                        modifier = Modifier.testTag("analyst_action_detail_opname")
+                    )
+                }
+                if (showCsvBtn) {
+                    AnalystActionPill(
+                        label = "Simpan Tabel CSV",
+                        isPrimary = false,
+                        icon = {
+                            FluentIcon(
+                                resId = FluentIcons.Download,
+                                contentDescription = null,
+                                tint = alias.brandForeground1,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        },
+                        onClick = { onExportCsv(card) },
+                        modifier = Modifier.testTag("analyst_action_export_csv")
+                    )
+                }
+                AnalystActionPill(
+                    label = if (copiedRecently) "Disalin" else "Salin",
+                    isPrimary = false,
+                    icon = {
+                        Icon(
+                            imageVector = if (copiedRecently) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = "Salin jawaban",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    },
+                    onClick = {
+                        if (copyableText.isNotBlank()) {
+                            clipboard.setText(AnnotatedString(copyableText))
+                            copiedRecently = true
+                        }
+                    },
+                    modifier = Modifier.testTag("analyst_action_copy")
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Fallback tampilan jawaban teks polos saat pesan asisten belum memiliki kartu terstruktur (`card == null`),
+ * sehingga tidak ada jawaban AI yang terlewat dari layar percakapan.
+ */
+@Composable
+fun AnalystPlainResponse(
+    message: AnalystChatMessage,
+    modifier: Modifier = Modifier
+) {
+    val colors = FluentTheme.colors
+    val alias = FluentTheme.alias
+    val clipboard = LocalClipboardManager.current
+    var copiedRecently by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedRecently) {
+        if (copiedRecently) {
+            delay(1800L)
+            copiedRecently = false
+        }
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("analyst_plain_response_${message.id}"),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.cardBackground,
+        border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.75f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(alias.brandBackground2.copy(alpha = if (alias.isDark) 0.4f else 0.85f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = alias.brandForeground1,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(
+                    text = "Asisten Toko",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = message.timestampLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
-            // 9. Footer Audit Stamp
-            Text(
-                text = "${message.timestampLabel} • Terverifikasi Room DB • ${if (card.isOfflineFallback) "Mode Lokal" else "SumoPod AI"}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            AnalystMarkdownText(text = message.text.ifBlank { "Siap membantu." })
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AnalystActionPill(
+                    label = if (copiedRecently) "Disalin" else "Salin",
+                    isPrimary = false,
+                    icon = {
+                        Icon(
+                            imageVector = if (copiedRecently) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = "Salin jawaban",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    },
+                    onClick = {
+                        if (message.text.isNotBlank()) {
+                            clipboard.setText(AnnotatedString(message.text))
+                            copiedRecently = true
+                        }
+                    }
+                )
+            }
         }
+    }
+}
+
+@Composable
+fun AnalystMarkdownText(
+    text: String,
+    isCompact: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val lines = remember(text) { text.lines() }
+    val baseStyle = if (isCompact) {
+        MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp)
+    } else {
+        MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp)
+    }
+    val linkColor = FluentTheme.alias.brandForeground1
+    val textColor = MaterialTheme.colorScheme.onSurface
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        lines.forEach { rawLine ->
+            val line = rawLine.trimEnd()
+            if (line.isBlank()) {
+                Box(modifier = Modifier.height(2.dp))
+            } else {
+                val trimmed = line.trimStart()
+                val isBullet = trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ")
+                val numberedMatch = Regex("^(\\d+[.)])\\s+(.+)$").find(trimmed)
+                val cleanBody = when {
+                    isBullet -> trimmed.drop(2).trimStart()
+                    numberedMatch != null -> numberedMatch.groupValues[2]
+                    trimmed.startsWith("### ") -> "**${trimmed.removePrefix("### ").trim()}**"
+                    trimmed.startsWith("## ") -> "**${trimmed.removePrefix("## ").trim()}**"
+                    else -> trimmed
+                }
+                val annotated = remember(cleanBody, linkColor) {
+                    buildMarkdownAnnotatedString(cleanBody, linkColor)
+                }
+
+                if (isBullet || numberedMatch != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = numberedMatch?.groupValues?.get(1) ?: "•",
+                            style = baseStyle,
+                            fontWeight = FontWeight.SemiBold,
+                            color = linkColor
+                        )
+                        Text(
+                            text = annotated,
+                            style = baseStyle,
+                            color = textColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else {
+                    Text(
+                        text = annotated,
+                        style = baseStyle,
+                        color = textColor,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun buildMarkdownAnnotatedString(
+    raw: String,
+    linkColor: androidx.compose.ui.graphics.Color
+): AnnotatedString = buildAnnotatedString {
+    val tokenRegex = Regex("(\\*\\*[^*]+\\*\\*|https?://[^\\s)]+)")
+    var cursor = 0
+    for (m in tokenRegex.findAll(raw)) {
+        if (m.range.first > cursor) {
+            append(raw.substring(cursor, m.range.first))
+        }
+        val token = m.value
+        if (token.startsWith("**") && token.endsWith("**") && token.length > 4) {
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                append(token.substring(2, token.length - 2))
+            }
+        } else {
+            withStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)) {
+                append(token)
+            }
+        }
+        cursor = m.range.last + 1
+    }
+    if (cursor < raw.length) {
+        append(raw.substring(cursor))
     }
 }
 
@@ -412,7 +622,6 @@ private fun AnalystCompactDataTable(
         border = BorderStroke(1.dp, colors.cardBorder)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Header Row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -438,7 +647,7 @@ private fun AnalystCompactDataTable(
                     )
                 }
             }
-            rows.forEachIndexed { rowIdx, row ->
+            rows.forEach { row ->
                 HorizontalDivider(color = colors.dividerColor)
                 Row(
                     modifier = Modifier
@@ -528,7 +737,7 @@ private fun AnalystActionPill(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = alias.brandForeground1,
+                color = if (isPrimary) alias.brandForeground1 else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1
             )
         }
@@ -536,7 +745,7 @@ private fun AnalystActionPill(
 }
 
 /**
- * Micro-sheet Filter Konteks & Template Analisis (dibuka dari tombol '+' di composer).
+ * Pengaturan rentang cek data & pertanyaan cepat (dibuka dari tombol '+' di kolom ketik).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -571,14 +780,14 @@ fun AnalystContextFilterDrawer(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Konteks Analisis & Template Cepat",
+                text = "Pengaturan Cek Data Toko",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                FluentFieldLabel("Periode Analisis")
+                FluentFieldLabel("Rentang Waktu Data")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(7, 30, 90).forEach { days ->
                         val active = periodDays == days
@@ -601,7 +810,7 @@ fun AnalystContextFilterDrawer(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                FluentFieldLabel("Lead Time Simulasi ROP")
+                FluentFieldLabel("Perkiraan Lama Kirim Pemasok")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(3, 5, 7, 14).forEach { lt ->
                         val active = leadTimeDays == lt
@@ -625,7 +834,7 @@ fun AnalystContextFilterDrawer(
 
             if (warehouses.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FluentFieldLabel("Filter Gudang")
+                    FluentFieldLabel("Pilih Gudang")
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -654,12 +863,12 @@ fun AnalystContextFilterDrawer(
 
             HorizontalDivider(color = colors.dividerColor)
 
-            FluentFieldLabel("Template Analisis Siap Pakai")
+            FluentFieldLabel("Contoh Pertanyaan Cepat")
             val templates = listOf(
-                "Audit kualitas data lengkap (stok negatif, HPP 0, harga < HPP, konversi hilang)",
-                "Evaluasi selisih stok opname berjalan dan saran draf PO",
-                "Analisis ABC/Pareto, turnover, dan simulasi ROP",
-                "Cek anomali lonjakan harga beli & PO belum diterima"
+                "Cek barang yang stoknya minus atau harga modalnya masih kosong",
+                "Cek selisih stok opname berjalan dan barang apa yang perlu dibeli",
+                "Barang apa saja yang paling laris dan stoknya hampir habis?",
+                "Cek tagihan pemasok dan perubahan harga beli terbaru"
             )
             templates.forEach { tpl ->
                 Surface(
@@ -684,7 +893,7 @@ fun AnalystContextFilterDrawer(
             }
 
             FluentPrimaryButton(
-                text = "Terapkan Filter",
+                text = "Simpan Pengaturan",
                 leadingIcon = FluentIcons.Checkmark,
                 onClick = {
                     onApply(AnalystContextFilter(periodDays, warehouse, leadTimeDays))
@@ -730,14 +939,14 @@ fun AnalystSkillInfoSheet(
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
-                    text = "Asisten AI • Analis Data (Read-Only)",
+                    text = "Tentang Asisten Toko",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
             Text(
-                text = "Satu skill tunggal mandiri (${manifest?.skillId ?: "data_analyst_pro"} v${manifest?.version ?: "1.0.0"}) dengan akses baca aman lintas 11 tabel operasional. Mutasi stok & transaksi langsung diblokir otomatis.",
+                text = "Asisten membantu Anda mengecek stok, barang hampir habis, hitungan untung-rugi, tagihan utang-piutang, stok opname, tanggal sekarang, hingga hitungan dagang harian. Asisten hanya membaca data sehingga stok dan harga toko tetap aman.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -751,15 +960,13 @@ fun AnalystSkillInfoSheet(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "CAKUPAN BACA TERVERIFIKASI",
+                        text = "YANG BISA DIBANTU",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = alias.brandForeground1
                     )
                     Text(
-                        text = (manifest?.entityNames ?: emptyList()).joinToString(" • ").ifBlank {
-                            "products • unit_conversions • warehouses_and_racks • suppliers • opname_sessions • opname_items • purchase_orders • po_items • sales_orders • sales_items • sync_metadata"
-                        },
+                        text = "Stok & gudang • Penjualan & margin • Piutang, hutang & giro • Stok opname • Barang hampir kedaluwarsa • Draf belanja PO • Tanggal & hitungan usaha",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )

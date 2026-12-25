@@ -139,7 +139,7 @@ fun PurchasingScreen(
         purchaseOrders, q, uiState.poSupplierFilter, uiState.poPayableStatusFilter, uiState.poSortOption
     ) {
         val base = purchaseOrders.filter { p ->
-            p.status == "Diterima" &&
+            p.isPayable &&
                 (uiState.poSupplierFilter == "Semua" || p.supplier == uiState.poSupplierFilter) &&
                 when (uiState.poPayableStatusFilter) {
                     "Belum Lunas" -> p.remainingDebt > 0L
@@ -249,7 +249,7 @@ fun PurchasingScreen(
         )
     }
 
-    val allPayables = remember(purchaseOrders) { purchaseOrders.filter { it.status == "Diterima" } }
+    val allPayables = remember(purchaseOrders) { purchaseOrders.filter { it.isPayable } }
     val visibleSelectableIds = when (uiState.purchasingTab) {
         PurchasingTab.RECEIPTS_PO -> filteredPos.map { it.poNumber }
         PurchasingTab.PAYABLES -> filteredPayables.map { it.poNumber }
@@ -345,7 +345,7 @@ fun PurchasingScreen(
             val totalKnownPo = maxOf(totalPurchaseDocs, purchaseOrders.size, uiState.poTotalCount)
             val countText = when (uiState.purchasingTab) {
                 PurchasingTab.RECEIPTS_PO -> "Menampilkan ${FormatUtils.formatNumber(filteredPos.size)} dari ${FormatUtils.formatNumber(totalKnownPo)} trx belanja ($periodLabel) • Tahan untuk GRN/CSV"
-                PurchasingTab.PAYABLES -> "Menampilkan ${FormatUtils.formatNumber(filteredPayables.size)} faktur pembelian • Ketuk faktur untuk bayar / lunasi hutang"
+                PurchasingTab.PAYABLES -> "Menampilkan ${FormatUtils.formatNumber(filteredPayables.size)} transaksi hutang • Ketuk faktur untuk bayar / lunasi hutang"
                 PurchasingTab.RETURNS -> "Menampilkan ${FormatUtils.formatNumber(filteredReturns.size)} retur pembelian • Tahan untuk ekspor CSV"
             }
             Column {

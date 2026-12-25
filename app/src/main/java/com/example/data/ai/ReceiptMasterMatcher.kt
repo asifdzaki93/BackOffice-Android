@@ -13,13 +13,15 @@ enum class MatchStatus(val label: String) {
 data class SupplierMatchResult(
     val status: MatchStatus,
     val matchedSupplier: SupplierEntity? = null,
-    val candidates: List<SupplierEntity> = emptyList()
+    val candidates: List<SupplierEntity> = emptyList(),
+    val reason: String = ""
 )
 
 data class ItemMatchResult(
     val status: MatchStatus,
     val matchedItem: MasterItemEntity? = null,
-    val candidates: List<MasterItemEntity> = emptyList()
+    val candidates: List<MasterItemEntity> = emptyList(),
+    val reason: String = ""
 )
 
 /**
@@ -101,6 +103,83 @@ object ReceiptMasterMatcher {
         }.toSet()
     }
 
+    private fun normalizeSizeToBase(token: String): Pair<String, Double>? {
+        val m = Regex("^(\\d+(?:\\.\\d+)?)(kg|g|ml|l)$").matchEntire(token.lowercase(Locale.ROOT))
+            ?: return null
+        val num = m.groupValues[1].toDoubleOrNull() ?: return null
+        return when (m.groupValues[2]) {
+            "kg" -> "mass" to (num * 1000.0)
+            "g" -> "mass" to num
+            "l" -> "vol" to (num * 1000.0)
+            "ml" -> "vol" to num
+            else -> null
+        }
+    }
+
+    fun hasSizeConflict(rawA: String, rawB: String): Boolean {
+        val sizesA = extractSizeTokens(rawA).mapNotNull(::normalizeSizeToBase)
+        val sizesB = extractSizeTokens(rawB).mapNotNull(::normalizeSizeToBase)
+        if (sizesA.isEmpty() || sizesB.isEmpty()) return false
+        val byDimA = sizesA.groupBy { it.first }
+        val byDimB = sizesB.groupBy { it.first }
+        for ((dim, listA) in byDimA) {
+            val listB = byDimB[dim] ?: continue
+            val valuesA = listA.map { it.second }
+            val valuesB = listB.map { it.second }
+            val anyOverlap = valuesA.any { va -> valuesB.any { vb -> kotlin.math.abs(va - vb) <= 1.0 } }
+            if (!anyOverlap) return true
+        }
+        return false
+    }
+
+    fun normalizeUnitFamily(raw: String): String {
+        val u = raw.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z]"), "")
+        return when (u) {
+            "pcs", "pc", "buah", "bh", "unit", "biji", "bj", "ea" -> "PCS"
+            "dus", "karton", "ctn", "box", "dos", "krt" -> "DUS"
+            "pak", "pack", "pck" -> "PAK"
+            "bks", "bungkus" -> "BKS"
+            "btl", "botol" -> "BTL"
+            "rtg", "renceng", "rcg" -> "RTG"
+            "slop", "slp" -> "SLOP"
+            "kg", "kilo", "kilogram" -> "KG"
+            "gr", "gram", "g" -> "G"
+            "ltr", "liter", "l" -> "L"
+            "ml" -> "ML"
+            "lusin", "lsn", "doz" -> "LSN"
+            "sak", "zak", "karung", "krg" -> "SAK"
+            "kaleng", "klg" -> "KLG"
+            "sachet", "sct" -> "SCT"
+            "" -> ""
+            else -> u.uppercase(Locale.ROOT)
+        }
+    }
+
+    fun hasUnitConflict(unitA: String, unitB: String): Boolean {
+        val famA = normalizeUnitFamily(unitA)
+        val famB = normalizeUnitFamily(unitB)
+        if (famA.isBlank() || famB.isBlank()) return false
+        return famA != famB
+    }
+
+    /**
+     * Mengembalikan alasan konflik ukuran/satuan (jika ada) untuk mencegah pencocokan otomatis
+     * yang keliru seperti 500g vs 1kg atau DUS vs PCS.
+     */
+    fun conflictReasonBetween(
+        inputName: String,
+        inputUnit: String,
+        candidate: MasterItemEntity
+    ): String? {
+        if (hasSizeConflict(inputName, "${candidate.name} ${candidate.alias}")) {
+            return "Beda ukuran"
+        }
+        if (hasUnitConflict(inputUnit, candidate.unit)) {
+            return "Beda satuan"
+        }
+        return null
+    }
+
     fun normalizeItemCoreName(raw: String): String {
         val cleaned = normalizeEntityName(raw)
             .replace(Regex("\\b\\d+\\s*(x|pcs|gr|gram|g|ml|kg|ltr|liter|l)\\b"), " ")
@@ -175,14 +254,16 @@ object ReceiptMasterMatcher {
             return SupplierMatchResult(
                 status = MatchStatus.MATCHED,
                 matchedSupplier = exactMatches.first(),
-                candidates = exactMatches
+                candidates = exactMatches,
+                reason = "Cocok nama"
             )
         }
         if (exactMatches.size > 1) {
             return SupplierMatchResult(
                 status = MatchStatus.AMBIGUOUS,
                 matchedSupplier = exactMatches.first(),
-                candidates = exactMatches.take(6)
+                candidates = exactMatches.take(6),
+                reason = "Ada beberapa pemasok mirip"
             )
         }
 
@@ -202,7 +283,7 @@ object ReceiptMasterMatcher {
         }.sortedByDescending { it.second }
 
         if (scored.isEmpty()) {
-            return SupplierMatchResult(status = MatchStatus.NEW)
+            return SupplierMatchResult(status = MatchStatus.NEW, reason = "Pemasok baru")
         }
         val top = scored.first()
         val secondScore = scored.getOrNull(1)?.second ?: 0.0
@@ -210,13 +291,15 @@ object ReceiptMasterMatcher {
             SupplierMatchResult(
                 status = MatchStatus.MATCHED,
                 matchedSupplier = top.first,
-                candidates = scored.take(5).map { it.first }
+                candidates = scored.take(5).map { it.first },
+                reason = "Cocok nama"
             )
         } else {
             SupplierMatchResult(
                 status = MatchStatus.AMBIGUOUS,
                 matchedSupplier = top.first,
-                candidates = scored.take(5).map { it.first }
+                candidates = scored.take(5).map { it.first },
+                reason = "Perlu dicek"
             )
         }
     }
@@ -225,19 +308,21 @@ object ReceiptMasterMatcher {
         rawItemName: String,
         catalogItems: List<MasterItemEntity>,
         cleanNameHint: String = "",
-        barcodeHint: String = ""
+        barcodeHint: String = "",
+        unitHint: String = ""
     ): ItemMatchResult {
         val trimmed = rawItemName.trim()
         val cleanHint = cleanNameHint.trim()
         val cleanBarcode = barcodeHint.trim()
+        val combinedNameForSize = "$trimmed $cleanHint"
         val normInput = normalizeEntityName(trimmed)
         val normHint = normalizeEntityName(cleanHint)
         if ((normInput.isBlank() && normHint.isBlank() && cleanBarcode.isBlank()) || catalogItems.isEmpty()) {
-            return ItemMatchResult(status = MatchStatus.NEW)
+            return ItemMatchResult(status = MatchStatus.NEW, reason = "Barang baru")
         }
         val coreInput = normalizeItemCoreName(trimmed)
         val coreHint = normalizeItemCoreName(cleanHint)
-        val inputSizes = extractSizeTokens("$trimmed $cleanHint")
+        val inputSizes = extractSizeTokens(combinedNameForSize)
 
         // 1. Exact ID / SKU / Barcode / Alias / Normalized Name
         if (cleanBarcode.isNotBlank()) {
@@ -247,11 +332,23 @@ object ReceiptMasterMatcher {
                     (item.factoryBarcode.isNotBlank() && item.factoryBarcode.equals(cleanBarcode, ignoreCase = true))
             }
             if (byBarcode.size == 1) {
-                return ItemMatchResult(
-                    status = MatchStatus.MATCHED,
-                    matchedItem = byBarcode.first(),
-                    candidates = byBarcode
-                )
+                val cand = byBarcode.first()
+                val conflict = conflictReasonBetween(combinedNameForSize, unitHint, cand)
+                return if (conflict != null) {
+                    ItemMatchResult(
+                        status = MatchStatus.AMBIGUOUS,
+                        matchedItem = cand,
+                        candidates = byBarcode,
+                        reason = conflict
+                    )
+                } else {
+                    ItemMatchResult(
+                        status = MatchStatus.MATCHED,
+                        matchedItem = cand,
+                        candidates = byBarcode,
+                        reason = "Cocok barcode"
+                    )
+                }
             }
         }
 
@@ -269,17 +366,30 @@ object ReceiptMasterMatcher {
                 (coreHint.isNotBlank() && itemCore == coreHint)
         }
         if (exact.size == 1) {
-            return ItemMatchResult(
-                status = MatchStatus.MATCHED,
-                matchedItem = exact.first(),
-                candidates = exact
-            )
+            val cand = exact.first()
+            val conflict = conflictReasonBetween(combinedNameForSize, unitHint, cand)
+            return if (conflict != null) {
+                ItemMatchResult(
+                    status = MatchStatus.AMBIGUOUS,
+                    matchedItem = cand,
+                    candidates = exact,
+                    reason = conflict
+                )
+            } else {
+                ItemMatchResult(
+                    status = MatchStatus.MATCHED,
+                    matchedItem = cand,
+                    candidates = exact,
+                    reason = "Cocok nama"
+                )
+            }
         }
         if (exact.size > 1) {
             return ItemMatchResult(
                 status = MatchStatus.AMBIGUOUS,
                 matchedItem = exact.first(),
-                candidates = exact.take(6)
+                candidates = exact.take(6),
+                reason = "Ada beberapa barang mirip"
             )
         }
 
@@ -300,7 +410,9 @@ object ReceiptMasterMatcher {
                 else -> 0.0
             }
             val itemSizes = extractSizeTokens("${item.name} ${item.alias}")
+            val sizeConflict = hasSizeConflict(combinedNameForSize, "${item.name} ${item.alias}")
             val sizeDelta = when {
+                sizeConflict -> -0.25
                 inputSizes.isNotEmpty() && itemSizes.isNotEmpty() && inputSizes.intersect(itemSizes).isNotEmpty() -> 0.12
                 inputSizes.isNotEmpty() && itemSizes.isNotEmpty() -> -0.15
                 else -> 0.0
@@ -310,22 +422,30 @@ object ReceiptMasterMatcher {
         }.sortedByDescending { it.second }
 
         if (scored.isEmpty()) {
-            return ItemMatchResult(status = MatchStatus.NEW)
+            return ItemMatchResult(status = MatchStatus.NEW, reason = "Barang baru")
         }
 
         val top = scored.first()
         val secondScore = scored.getOrNull(1)?.second ?: 0.0
-        return if (top.second >= 0.82 && (top.second - secondScore) >= 0.15) {
-            ItemMatchResult(
-                status = MatchStatus.MATCHED,
-                matchedItem = top.first,
-                candidates = scored.take(6).map { it.first }
-            )
-        } else {
-            ItemMatchResult(
+        val conflict = conflictReasonBetween(combinedNameForSize, unitHint, top.first)
+        return when {
+            conflict != null -> ItemMatchResult(
                 status = MatchStatus.AMBIGUOUS,
                 matchedItem = top.first,
-                candidates = scored.take(6).map { it.first }
+                candidates = scored.take(6).map { it.first },
+                reason = conflict
+            )
+            top.second >= 0.82 && (top.second - secondScore) >= 0.15 -> ItemMatchResult(
+                status = MatchStatus.MATCHED,
+                matchedItem = top.first,
+                candidates = scored.take(6).map { it.first },
+                reason = "Cocok nama"
+            )
+            else -> ItemMatchResult(
+                status = MatchStatus.AMBIGUOUS,
+                matchedItem = top.first,
+                candidates = scored.take(6).map { it.first },
+                reason = "Perlu dicek"
             )
         }
     }

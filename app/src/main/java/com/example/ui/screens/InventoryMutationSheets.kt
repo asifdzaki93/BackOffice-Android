@@ -65,12 +65,21 @@ internal fun WarehouseMutationSheet(
     warehouses: List<String>,
     catalogItems: List<MasterItemEntity>,
     isSubmitting: Boolean,
+    initialItemCode: String? = null,
     onDismiss: () -> Unit,
     onSubmit: (WarehouseMutationRequest) -> Unit
 ) {
     var fromWh by remember(warehouses) { mutableStateOf(warehouses.firstOrNull().orEmpty()) }
     var toWh by remember(warehouses) { mutableStateOf(warehouses.getOrElse(1) { warehouses.firstOrNull().orEmpty() }) }
-    val cartLines = remember { mutableStateListOf<DraftMutationLine>() }
+    val cartLines = remember(initialItemCode) {
+        mutableStateListOf<DraftMutationLine>().apply {
+            val code = initialItemCode?.trim().orEmpty()
+            if (code.isNotBlank()) {
+                val found = catalogItems.firstOrNull { it.id.equals(code, true) }
+                add(DraftMutationLine(kodeBarang = found?.id ?: code, namaBarang = found?.name ?: code, qty = 1))
+            }
+        }
+    }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(

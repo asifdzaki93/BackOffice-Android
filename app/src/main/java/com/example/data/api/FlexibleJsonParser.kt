@@ -113,6 +113,11 @@ class JsonNode(val raw: JSONObject) {
         return FlexibleJson.normalizeIsoDate(rawStr).ifBlank { default }
     }
 
+    fun isoDateTime(vararg aliases: String, default: String = ""): String {
+        val rawStr = str(*aliases, default = "")
+        return FlexibleJson.normalizeIsoDateTime(rawStr).ifBlank { default }
+    }
+
     fun obj(vararg aliases: String): JsonNode? {
         val key = resolveKey(*aliases) ?: return null
         val o = raw.optJSONObject(key) ?: return null
@@ -284,6 +289,35 @@ object FlexibleJson {
         }
         val dateOnly = normalizeIsoDate(trimmed)
         return if (dateOnly.isNotBlank()) "${dateOnly}T00:00:00" else null
+    }
+
+    fun normalizeIsoDateTime(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("0001-01-01")) return ""
+        val isoDt = Regex("^(\\d{4}-\\d{2}-\\d{2})[T ](\\d{2}):(\\d{2})(?::(\\d{2}))?").find(trimmed)
+        if (isoDt != null) {
+            val datePart = isoDt.groupValues[1]
+            val hh = isoDt.groupValues[2]
+            val mm = isoDt.groupValues[3]
+            val ss = isoDt.groupValues[4].ifBlank { "00" }
+            return "${datePart}T$hh:$mm:$ss"
+        }
+        val idDt = Regex("^(\\d{1,2})[/-](\\d{1,2})[/-](\\d{4})(?:[T ](\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?").find(trimmed)
+        if (idDt != null) {
+            val d = idDt.groupValues[1].padStart(2, '0')
+            val m = idDt.groupValues[2].padStart(2, '0')
+            val y = idDt.groupValues[3]
+            val hh = idDt.groupValues[4].takeIf { it.isNotBlank() }?.padStart(2, '0')
+            val mm = idDt.groupValues[5].takeIf { it.isNotBlank() }?.padStart(2, '0')
+            val ss = idDt.groupValues[6].ifBlank { "00" }.padStart(2, '0')
+            return if (hh != null && mm != null) "$y-$m-${d}T$hh:$mm:$ss" else "$y-$m-$d"
+        }
+        return normalizeIsoDate(trimmed)
+    }
+
+    fun nowIsoDateTime(): String {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
+        return sdf.format(java.util.Date())
     }
 }
 

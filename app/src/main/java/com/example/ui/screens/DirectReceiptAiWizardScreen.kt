@@ -41,6 +41,7 @@ import com.example.data.MasterItemEntity
 import com.example.data.SupplierEntity
 import com.example.data.ai.GoodsReceiptDraft
 import com.example.data.ai.GoodsReceiptLineDraft
+import com.example.data.ai.ReceiptImageHelper
 import com.example.data.ai.ReceiptMode
 import com.example.data.ai.SumopodReceiptParserClient
 import com.example.data.api.MasterLookupStore
@@ -95,6 +96,9 @@ fun DirectReceiptAiWizardScreen(
     submitError: String?,
     onDraftChange: (GoodsReceiptDraft) -> Unit,
     onScanReceiptUri: (Uri, GoodsReceiptDraft) -> Unit,
+    onScanReceiptUris: ((List<Uri>, GoodsReceiptDraft) -> Unit)? = null,
+    onAppendReceiptUri: ((Uri, GoodsReceiptDraft) -> Unit)? = null,
+    onRetryReceiptPage: ((Int, GoodsReceiptDraft) -> Unit)? = null,
     onSaveAiConfig: (baseUrl: String, apiKey: String, model: String) -> Unit,
     onDismissAiBanner: () -> Unit,
     onRequestExit: () -> Unit,
@@ -160,13 +164,32 @@ fun DirectReceiptAiWizardScreen(
         }
     }
 
-    // Zero-permission Photo Picker & Runtime Camera Permission
+    var cameraAppendMode by remember { mutableStateOf(false) }
+
+    // Zero-permission Photo Picker (multi-page 1–5) & Runtime Camera Permission
     val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(ReceiptImageHelper.MAX_RECEIPT_PAGES)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            stepValidationError = null
+            if (onScanReceiptUris != null) {
+                onScanReceiptUris(uris, draft)
+            } else {
+                onScanReceiptUri(uris.first(), draft)
+            }
+        }
+    }
+
+    val appendGalleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             stepValidationError = null
-            onScanReceiptUri(uri, draft)
+            if (onAppendReceiptUri != null) {
+                onAppendReceiptUri(uri, draft)
+            } else {
+                onScanReceiptUri(uri, draft)
+            }
         }
     }
 
@@ -176,11 +199,13 @@ fun DirectReceiptAiWizardScreen(
         if (granted) {
             showReceiptCamera = true
         } else {
+            cameraAppendMode = false
             stepValidationError = "Izin kamera ditolak. Anda tetap bisa memilih foto struk dari galeri atau isi manual."
         }
     }
 
-    val launchCamera = {
+    val launchCameraForMode: (Boolean) -> Unit = { appendMode ->
+        cameraAppendMode = appendMode
         val hasCamPerm = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.CAMERA
@@ -192,13 +217,22 @@ fun DirectReceiptAiWizardScreen(
         }
     }
 
+    val launchCamera = { launchCameraForMode(false) }
+    val launchAppendCamera = { launchCameraForMode(true) }
+
     val launchGallery = {
         galleryLauncher.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
         )
     }
 
-    // Back sistem pada langkah 2-4 mundur 1 langkah; di langkah 1 memicu drawer konfirmasi keluar
+    val launchAppendGallery = {
+        appendGalleryLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
+    // Back sistem pada langkah 2-5 mundur 1 langkah; di langkah 1 memicu drawer konfirmasi keluar
     BackHandler(enabled = !isBusy && !isAiScanning) {
         if (activeStep != DirectReceiptStep.CAPTURE) {
             stepValidationError = null
@@ -212,15 +246,26 @@ fun DirectReceiptAiWizardScreen(
     if (showReceiptCamera) {
         ReceiptCameraCaptureDialog(
             onCapturedUri = { capturedUri ->
+                val isAppend = cameraAppendMode
                 showReceiptCamera = false
+                cameraAppendMode = false
                 stepValidationError = null
-                onScanReceiptUri(capturedUri, draft)
+                if (isAppend && onAppendReceiptUri != null) {
+                    onAppendReceiptUri(capturedUri, draft)
+                } else {
+                    onScanReceiptUri(capturedUri, draft)
+                }
             },
             onPickFromGallery = {
+                val isAppend = cameraAppendMode
                 showReceiptCamera = false
-                launchGallery()
+                cameraAppendMode = false
+                if (isAppend) launchAppendGallery() else launchGallery()
             },
-            onDismiss = { showReceiptCamera = false }
+            onDismiss = {
+                showReceiptCamera = false
+                cameraAppendMode = false
+            }
         )
     }
 
@@ -422,8 +467,8 @@ fun DirectReceiptAiWizardScreen(
 
     val topSubtitle = buildString {
         append("Langkah ${activeStep.number} dari ${DirectReceiptStep.entries.size} • ${activeStep.fullLabel}")
-        draft.aiConfidence?.let { conf ->
-            append(" • OCR ${(conf * 100).toInt()}%")
+        if (draft.scannedPages.size > 1) {
+            append(" • ${draft.scannedPages.size} halaman")
         }
     }
 
@@ -533,6 +578,11 @@ fun DirectReceiptAiWizardScreen(
                             onDismissAiBanner = onDismissAiBanner,
                             onCaptureCamera = launchCamera,
                             onPickGallery = launchGallery,
+                            onAppendPageCamera = launchAppendCamera,
+                            onAppendPageGallery = launchAppendGallery,
+                            onRetryPage = { pageIdx ->
+                                onRetryReceiptPage?.invoke(pageIdx, draft)
+                            },
                             onOpenAiConfig = { showAiConfigDialog = true },
                             onSkipToManual = {
                                 stepValidationError = null
@@ -549,6 +599,8 @@ fun DirectReceiptAiWizardScreen(
                         DirectReceiptStep.ITEMS -> DirectReceiptItemsStep(
                             draft = draft,
                             onDraftChange = onDraftChange,
+                            isAiScanning = isAiScanning,
+                            aiScanStageLabel = aiScanStageLabel,
                             onJumpToSupplier = {
                                 stepValidationError = null
                                 activeStep = DirectReceiptStep.SUPPLIER
@@ -556,6 +608,8 @@ fun DirectReceiptAiWizardScreen(
                             onOpenWarehousePicker = { activePicker = DirectReceiptPickerKind.WAREHOUSE },
                             onOpenPaymentPicker = { activePicker = DirectReceiptPickerKind.PAYMENT },
                             onOpenAddItemDrawer = { showAddItemDrawer = true },
+                            onAppendPageCamera = launchAppendCamera,
+                            onAppendPageGallery = launchAppendGallery,
                             onOpenRescan = {
                                 stepValidationError = null
                                 activeStep = DirectReceiptStep.CAPTURE

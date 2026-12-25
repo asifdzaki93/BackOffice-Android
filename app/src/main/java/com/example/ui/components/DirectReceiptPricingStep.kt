@@ -82,7 +82,15 @@ fun DirectReceiptPricingStep(
         validLines.count { line ->
             val buy = line.unitPriceFor(ReceiptMode.ACTUAL) ?: 0L
             val sell = line.effectiveSellPrice
-            buy > 0L && sell < buy
+            !line.isBonusFree && buy > 0L && sell < buy
+        }
+    }
+    val priceJumpCount = remember(validLines) {
+        validLines.count { line ->
+            val buy = line.unitPriceFor(ReceiptMode.ACTUAL) ?: 0L
+            val prev = line.previousBuyPrice
+            !line.isBonusFree && prev > 0L && buy > prev &&
+                ((buy - prev).toDouble() / prev.toDouble()) >= 0.10
         }
     }
     val totalEstGrossProfit = remember(validLines) {
@@ -103,7 +111,7 @@ fun DirectReceiptPricingStep(
                 PricingBulkScope.ALL -> true
                 PricingBulkScope.NEW_ONLY -> line.createNewMaster && line.matchedItemId == null
             }
-            if (!targeted) {
+            if (!targeted || line.isBonusFree) {
                 line
             } else {
                 val buy = line.unitPriceFor(ReceiptMode.ACTUAL) ?: 0L
@@ -179,6 +187,18 @@ fun DirectReceiptPricingStep(
                             onDraftChange(draft.multiplySuspiciousSmallPricesByThousand())
                         },
                         testTagPrefix = "pricing"
+                    )
+                }
+            }
+        }
+
+        if (priceJumpCount > 0) {
+            item(key = "pricing_jump_alert") {
+                Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp)) {
+                    FluentInfoBar(
+                        message = "$priceJumpCount barang mengalami kenaikan harga beli ≥ 10% dari pembelian sebelumnya. Cek harga jual agar untung tetap aman.",
+                        severity = InfoBarSeverity.WARNING,
+                        modifier = Modifier.testTag("pricing_price_jump_banner")
                     )
                 }
             }

@@ -194,7 +194,7 @@ fun PurchaseMetadataStrip(
                 )
 
                 MetadataDropdownPill(
-                    text = paymentMethod.ifBlank { "Tempo 14 Hari" },
+                    text = paymentMethod.ifBlank { "Tunai" },
                     highlightMissing = false,
                     onClick = onClickPayment,
                     modifier = Modifier.testTag("po_meta_payment")

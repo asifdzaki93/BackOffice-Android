@@ -219,7 +219,7 @@ fun DirectReceiptCompactItemRow(
         line.matchedItemId != null && line.matchStatus == MatchStatus.MATCHED ->
             Triple("Cocok", colors.emeraldText, colors.emeraldBg)
         line.matchStatus == MatchStatus.AMBIGUOUS ->
-            Triple("Perlu Pilih", colors.amberText, colors.amberBg)
+            Triple("Perlu Cek", colors.amberText, colors.amberBg)
         else ->
             Triple("Baru", alias.brandForeground1, alias.brandBackground2.copy(alpha = if (alias.isDark) 0.35f else 0.72f))
     }
@@ -242,7 +242,7 @@ fun DirectReceiptCompactItemRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Kolom Kiri: Nama item + harga satuan + teks struk asli
+                // Kolom Kiri: Nama item + harga satuan + teks struk asli + lencana alasan/peringatan
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -256,9 +256,13 @@ fun DirectReceiptCompactItemRow(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "@ ${if (unitPrice > 0L) FormatUtils.formatRupiah(unitPrice) else "Rp 0"}/$unitDisplay",
+                        text = if (line.isBonusFree) {
+                            "Bonus / Gratis"
+                        } else {
+                            "@ ${if (unitPrice > 0L) FormatUtils.formatRupiah(unitPrice) else "Rp 0"}/$unitDisplay"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (line.isBonusFree) colors.emeraldText else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -271,28 +275,76 @@ fun DirectReceiptCompactItemRow(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    val metaCue = remember(line.stagingDivision, line.stagingGroup, line.aiMatchNote, line.createNewMaster) {
-                        val lookups = MasterLookupStore.current
-                        when {
-                            line.aiMatchNote.isNotBlank() -> line.aiMatchNote
-                            line.createNewMaster && (line.stagingDivision.isNotBlank() || line.stagingGroup.isNotBlank()) -> {
-                                val divLabel = line.stagingDivision.takeIf { it.isNotBlank() }
-                                    ?.let { lookups.resolveDivisionName(it, fallback = it) }
-                                val grpLabel = line.stagingGroup.takeIf { it.isNotBlank() }
-                                    ?.let { lookups.resolveGroupName(it, fallback = it) }
-                                listOfNotNull(divLabel, grpLabel).joinToString(" • ")
+                    val reasonChips = remember(line.matchReason, line.lineFlags, line.aiMatchNote) {
+                        buildList {
+                            line.lineFlags.forEach { if (it.isNotBlank()) add(it) }
+                            val note = line.matchReason.ifBlank { line.aiMatchNote }
+                            if (note.isNotBlank() &&
+                                note != "Barang baru" &&
+                                none { it.equals(note, ignoreCase = true) }
+                            ) {
+                                add(note)
                             }
-                            else -> ""
-                        }
+                        }.distinct().take(2)
                     }
-                    if (metaCue.isNotBlank()) {
-                        Text(
-                            text = metaCue,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = alias.brandForeground1.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (reasonChips.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(top = 2.dp)
+                        ) {
+                            reasonChips.forEach { chip ->
+                                val isWarning = chip.contains("Beda", true) ||
+                                    chip.contains("selisih", true) ||
+                                    chip.contains("naik", true) ||
+                                    chip.contains("cek", true)
+                                val isGood = chip.contains("bonus", true) ||
+                                    chip.contains("barcode", true) ||
+                                    chip.contains("turun", true)
+                                val fg = when {
+                                    isWarning -> colors.amberText
+                                    isGood -> colors.emeraldText
+                                    else -> alias.brandForeground1
+                                }
+                                val bg = when {
+                                    isWarning -> colors.amberBg
+                                    isGood -> colors.emeraldBg
+                                    else -> alias.brandBackground2.copy(alpha = if (alias.isDark) 0.35f else 0.72f)
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = bg
+                                ) {
+                                    Text(
+                                        text = chip,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = fg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else if (line.createNewMaster && (line.stagingDivision.isNotBlank() || line.stagingGroup.isNotBlank())) {
+                        val metaCue = remember(line.stagingDivision, line.stagingGroup) {
+                            val lookups = MasterLookupStore.current
+                            val divLabel = line.stagingDivision.takeIf { it.isNotBlank() }
+                                ?.let { lookups.resolveDivisionName(it, fallback = it) }
+                            val grpLabel = line.stagingGroup.takeIf { it.isNotBlank() }
+                                ?.let { lookups.resolveGroupName(it, fallback = it) }
+                            listOfNotNull(divLabel, grpLabel).joinToString(" • ")
+                        }
+                        if (metaCue.isNotBlank()) {
+                            Text(
+                                text = metaCue,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = alias.brandForeground1.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 

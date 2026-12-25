@@ -128,7 +128,10 @@ fun FilterDrawerHost(
                         "Nonaktif" -> !item.isActive
                         else -> true
                     }
-                    matchQ && matchCat && matchGroup && matchUnit && matchRack && matchSup && matchSt && matchType && matchCons && matchStatus
+                    val matchCodes = uiState.itemCodesFilter.isEmpty() ||
+                        item.id.trim().uppercase() in uiState.itemCodesFilter ||
+                        item.sku.trim().uppercase() in uiState.itemCodesFilter
+                    matchQ && matchCat && matchGroup && matchUnit && matchRack && matchSup && matchSt && matchType && matchCons && matchStatus && matchCodes
                 }
             }
             FilterDrawerType.CUSTOMERS -> {
@@ -250,7 +253,7 @@ fun FilterDrawerHost(
                             (q.isEmpty() || p.poNumber.lowercase().contains(q) || p.supplier.lowercase().contains(q) || p.warehouse.lowercase().contains(q) || p.paymentMethod.lowercase().contains(q))
                     }
                     PurchasingTab.PAYABLES -> purchaseOrders.count { p ->
-                        p.status == "Diterima" &&
+                        p.isPayable &&
                             (uiState.poSupplierFilter == "Semua" || p.supplier == uiState.poSupplierFilter) &&
                             when (uiState.poPayableStatusFilter) {
                                 "Belum Lunas" -> p.remainingDebt > 0L
@@ -590,7 +593,7 @@ private fun ItemsFilterContent(
         FilterGroupHeader("Stok & Status")
         LabeledChipGroup(
             label = "Status Stok",
-            options = listOf("Semua", "Tersedia", "Menipis", "Habis", "Over Stok"),
+            options = listOf("Semua", "Tersedia", "Menipis", "Habis", "Perlu Restok", "Over Stok"),
             selectedOption = uiState.itemStockFilter,
             onSelect = { viewModel.updateItemStockFilter(it) }
         )
@@ -617,7 +620,7 @@ private fun ItemsFilterContent(
             onSelect = { label ->
                 ItemSortOption.entries.firstOrNull { it.label == label }?.let(viewModel::updateItemSort)
             },
-            defaultValue = ItemSortOption.NAME_ASC.label,
+            defaultValue = ItemSortOption.NEWEST.label,
             modifier = Modifier.fillMaxWidth()
         )
     }

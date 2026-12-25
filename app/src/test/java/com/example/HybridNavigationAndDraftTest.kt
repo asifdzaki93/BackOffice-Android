@@ -239,7 +239,7 @@ class HybridNavigationAndDraftTest {
         composeRule.onNodeWithTag("line_note_save_button").performClick()
         composeRule.waitForIdle()
         assertTrue(latestDraftJson.contains("Kemasan penyok"))
-        composeRule.onNodeWithText("Catatan: Kemasan penyok").assertIsDisplayed()
+        composeRule.onNodeWithText("Catatan: Kemasan penyok").performScrollTo().assertIsDisplayed()
 
         // 3. Tap back on top bar -> UnsavedChangesDialog appears (does NOT immediately exit)
         composeRule.onNodeWithTag("editor_topbar_back_button").performClick()

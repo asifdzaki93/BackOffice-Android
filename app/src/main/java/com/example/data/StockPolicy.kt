@@ -50,6 +50,7 @@ object StockPolicy {
         "Tersedia" -> isAvailable(item)
         "Menipis" -> isLowStock(item)
         "Habis" -> isOutOfStock(item)
+        "Perlu Restok" -> isNeedsReorder(item)
         "Over Stok" -> isOverStock(item)
         else -> true
     }

@@ -24,8 +24,13 @@ import kotlin.math.roundToInt
  * sebelum dikirim ke SumoPod /v1/chat/completions (`image_url`).
  */
 object ReceiptImageHelper {
-    private const val MAX_DIMENSION_PX = 1024
-    private const val TARGET_MAX_BYTES = 380 * 1024
+    const val MAX_RECEIPT_PAGES = 5
+    private const val MAX_NORMAL_DIMENSION_PX = 1280
+    private const val MAX_TALL_DIMENSION_PX = 1800
+    private const val MAX_TALL_WIDTH_PX = 1080
+    private const val TALL_ASPECT_THRESHOLD = 1.8f
+    private const val NORMAL_TARGET_MAX_BYTES = 380 * 1024
+    private const val TALL_TARGET_MAX_BYTES = 480 * 1024
 
     fun createTempReceiptFile(context: Context): File {
         val dir = File(context.cacheDir, "receipt_captures").apply {
@@ -39,22 +44,44 @@ object ReceiptImageHelper {
         return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     }
 
+    internal fun computeAdaptiveTargetSize(width: Int, height: Int): Pair<Int, Int> {
+        if (width <= 0 || height <= 0) return width.coerceAtLeast(1) to height.coerceAtLeast(1)
+        val isTall = height > width && (height.toFloat() / width.toFloat()) > TALL_ASPECT_THRESHOLD
+        val scale = if (isTall) {
+            minOf(
+                1f,
+                MAX_TALL_DIMENSION_PX.toFloat() / height.toFloat(),
+                MAX_TALL_WIDTH_PX.toFloat() / width.toFloat()
+            )
+        } else {
+            val largest = max(width, height)
+            if (largest > MAX_NORMAL_DIMENSION_PX) MAX_NORMAL_DIMENSION_PX.toFloat() / largest.toFloat() else 1f
+        }
+        return (width * scale).roundToInt().coerceAtLeast(1) to (height * scale).roundToInt().coerceAtLeast(1)
+    }
+
+    internal fun targetMaxBytesFor(width: Int, height: Int): Int {
+        val isTall = width > 0 && height > width && (height.toFloat() / width.toFloat()) > TALL_ASPECT_THRESHOLD
+        return if (isTall) TALL_TARGET_MAX_BYTES else NORMAL_TARGET_MAX_BYTES
+    }
+
     suspend fun compressUriToBase64Jpeg(
         context: Context,
         uri: Uri
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val bitmap = decodeScaledBitmap(context, uri)
+            val targetMaxBytes = targetMaxBytesFor(bitmap.width, bitmap.height)
             val bytes = try {
                 ByteArrayOutputStream().use { out ->
-                    var quality = 78
+                    var quality = 82
                     var data: ByteArray
                     do {
                         out.reset()
                         bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
                         data = out.toByteArray()
-                        quality -= 12
-                    } while (data.size > TARGET_MAX_BYTES && quality >= 46)
+                        quality -= 10
+                    } while (data.size > targetMaxBytes && quality >= 48)
                     data
                 }
             } finally {
@@ -78,19 +105,19 @@ object ReceiptImageHelper {
             if (localFile == null || !localFile.exists() || localFile.length() <= 0L) {
                 error("Berkas foto struk tidak ditemukan atau kosong.")
             }
-            tryImageDecoderFromFile(localFile)?.let { return scaleDownIfNeeded(it, MAX_DIMENSION_PX) }
+            tryImageDecoderFromFile(localFile)?.let { return scaleDownIfNeeded(it) }
             return decodeViaBitmapFactoryFromFile(localFile)
         }
 
         // API 28+: ImageDecoder langsung menangani HEIC/PNG/WebP/JPEG & orientasi EXIF dari URI
         tryImageDecoderFromUri(context.contentResolver, uri)?.let { decoded ->
-            return scaleDownIfNeeded(decoded, MAX_DIMENSION_PX)
+            return scaleDownIfNeeded(decoded)
         }
 
         // Fallback: salin stream URI (openInputStream / openAssetFileDescriptor) ke berkas cache sementara
         val tempCopy = copyUriToTempFile(context, uri)
         return try {
-            tryImageDecoderFromFile(tempCopy)?.let { return scaleDownIfNeeded(it, MAX_DIMENSION_PX) }
+            tryImageDecoderFromFile(tempCopy)?.let { return scaleDownIfNeeded(it) }
             decodeViaBitmapFactoryFromFile(tempCopy)
         } finally {
             runCatching { tempCopy.delete() }
@@ -119,13 +146,9 @@ object ReceiptImageHelper {
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             val w = info.size.width
             val h = info.size.height
-            val largest = max(w, h)
-            if (largest > MAX_DIMENSION_PX && largest > 0) {
-                val ratio = MAX_DIMENSION_PX.toFloat() / largest.toFloat()
-                decoder.setTargetSize(
-                    (w * ratio).roundToInt().coerceAtLeast(1),
-                    (h * ratio).roundToInt().coerceAtLeast(1)
-                )
+            val (targetW, targetH) = computeAdaptiveTargetSize(w, h)
+            if (targetW < w || targetH < h) {
+                decoder.setTargetSize(targetW, targetH)
             }
         }
         return if (bitmap.width > 0 && bitmap.height > 0) bitmap else null
@@ -157,7 +180,14 @@ object ReceiptImageHelper {
             error("Format gambar struk tidak dikenali.")
         }
 
-        val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, MAX_DIMENSION_PX)
+        val maxDim = if (bounds.outHeight > bounds.outWidth &&
+            bounds.outHeight.toFloat() / bounds.outWidth.toFloat() > TALL_ASPECT_THRESHOLD
+        ) {
+            MAX_TALL_DIMENSION_PX
+        } else {
+            MAX_NORMAL_DIMENSION_PX
+        }
+        val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
             ?: error("Gagal mendecode gambar struk.")
@@ -172,7 +202,7 @@ object ReceiptImageHelper {
             decoded
         }
 
-        val scaled = scaleDownIfNeeded(rotated, MAX_DIMENSION_PX)
+        val scaled = scaleDownIfNeeded(rotated)
         if (scaled != rotated) rotated.recycle()
         return scaled
     }
@@ -203,12 +233,9 @@ object ReceiptImageHelper {
         return inSampleSize
     }
 
-    private fun scaleDownIfNeeded(bitmap: Bitmap, maxDim: Int): Bitmap {
-        val largest = max(bitmap.width, bitmap.height)
-        if (largest <= maxDim) return bitmap
-        val ratio = maxDim.toFloat() / largest.toFloat()
-        val targetW = (bitmap.width * ratio).roundToInt().coerceAtLeast(1)
-        val targetH = (bitmap.height * ratio).roundToInt().coerceAtLeast(1)
+    private fun scaleDownIfNeeded(bitmap: Bitmap): Bitmap {
+        val (targetW, targetH) = computeAdaptiveTargetSize(bitmap.width, bitmap.height)
+        if (targetW >= bitmap.width && targetH >= bitmap.height) return bitmap
         return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
     }
 }

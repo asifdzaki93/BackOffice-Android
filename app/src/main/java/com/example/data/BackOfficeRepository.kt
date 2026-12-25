@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import com.example.data.ai.AiAmbiguousLineQuery
 import com.example.data.ai.AiCandidateOption
 import com.example.data.ai.AiProviderConfig
+import com.example.data.ai.AiReferenceContext
 import com.example.data.ai.GoodsReceiptCommitResult
 import com.example.data.ai.GoodsReceiptDraft
 import com.example.data.ai.GoodsReceiptLineDraft
@@ -15,6 +16,8 @@ import com.example.data.ai.ParsedReceiptResult
 import com.example.data.ai.PurchaseAutoMasterCoordinator
 import com.example.data.ai.ReceiptMasterMatcher
 import com.example.data.ai.ReceiptMode
+import com.example.data.ai.ReceiptMultiPageMerger
+import com.example.data.ai.ReceiptPageEntry
 import com.example.data.ai.ReceiptParseOutcome
 import com.example.data.ai.StagingSupplierDraft
 import com.example.data.ai.SumopodBalanceInfo
@@ -448,7 +451,14 @@ class BackOfficeRepository(
         when (itemsRes) {
             is ConditionalJsonResult.Modified -> {
                 SyncCacheState.itemsEtag = itemsRes.etag
-                val parsed = KasirDtoMappers.parseItems(itemsRes.body, activeLookups)
+                val existingCreatedById = dao.observeItems().first()
+                    .associate { it.id to it.createdAtIso }
+                val parsed = KasirDtoMappers.parseItems(itemsRes.body, activeLookups).map { item ->
+                    if (item.createdAtIso.isBlank()) {
+                        val prevTs = existingCreatedById[item.id].orEmpty()
+                        if (prevTs.isNotBlank()) item.copy(createdAtIso = prevTs) else item
+                    } else item
+                }
                 dao.replaceAllItems(parsed)
                 itemsCount = parsed.size
             }
@@ -955,10 +965,19 @@ class BackOfficeRepository(
 
     // ─── Master CRUD + Bulk (Remote-first + Room Cache) ──────────────────────
     suspend fun saveItem(item: MasterItemEntity): MutationResult {
-        val remote = runRemoteMutation {
-            apiClient.api.upsertItem(KasirDtoMappers.toUpsertItemRequest(item))
+        val enrichedItem = if (item.createdAtIso.isBlank()) {
+            val existingTs = dao.observeItems().first()
+                .firstOrNull { it.id == item.id }
+                ?.createdAtIso
+                .orEmpty()
+            item.copy(createdAtIso = existingTs.ifBlank { FlexibleJson.nowIsoDateTime() })
+        } else {
+            item
         }
-        if (!remote.rejected) dao.upsertItem(item)
+        val remote = runRemoteMutation {
+            apiClient.api.upsertItem(KasirDtoMappers.toUpsertItemRequest(enrichedItem))
+        }
+        if (!remote.rejected) dao.upsertItem(enrichedItem)
         return remote
     }
 
@@ -1274,7 +1293,7 @@ class BackOfficeRepository(
                     }
                 }
             }
-            val paid = if (po.paymentMethod.equals("Cash", ignoreCase = true)) po.total else po.paidAmount
+            val paid = if (po.paymentMethod.equals("Cash", ignoreCase = true) || po.paymentMethod.equals("Tunai", ignoreCase = true)) po.total else po.paidAmount
             po.copy(status = "Diterima", paidAmount = paid)
         }
 
@@ -1304,23 +1323,48 @@ class BackOfficeRepository(
     }
 
     // ─── AI Receipt Scanner (SumoPod OpenAI-Compatible) & Goods Receipt Draft ─
+    suspend fun buildAiReferenceContext(
+        suppliers: List<SupplierEntity> = emptyList(),
+        catalogItems: List<MasterItemEntity> = emptyList()
+    ): AiReferenceContext = autoMasterCoordinator.buildAiReferenceContext(
+        suppliers = suppliers,
+        catalogItems = catalogItems
+    )
+
     suspend fun analyzeReceiptWithAi(
         config: AiProviderConfig,
         imageBase64Jpeg: String,
         suppliers: List<SupplierEntity> = emptyList(),
         catalogItems: List<MasterItemEntity> = emptyList(),
+        prefetchedReferenceContext: AiReferenceContext? = null,
+        includeReferenceContext: Boolean = true,
+        pageIndex: Int = 0,
+        totalPages: Int = 1,
         onProgress: (String) -> Unit = {}
     ): ReceiptParseOutcome {
-        onProgress("Menyiapkan referensi master…")
-        val refContext = autoMasterCoordinator.buildAiReferenceContext(
-            suppliers = suppliers,
-            catalogItems = catalogItems
+        val refContext = if (prefetchedReferenceContext != null) {
+            prefetchedReferenceContext
+        } else {
+            onProgress("Menyiapkan daftar produk toko…")
+            autoMasterCoordinator.buildAiReferenceContext(
+                suppliers = suppliers,
+                catalogItems = catalogItems
+            )
+        }
+        onProgress(
+            if (totalPages > 1) {
+                "Membaca halaman ${pageIndex + 1} dari $totalPages…"
+            } else {
+                "Membaca nama barang, qty & harga…"
+            }
         )
-        onProgress("Membaca teks, qty & harga struk dengan AI…")
         return sumopodClient.parseReceiptImage(
             config = config,
             imageBase64Jpeg = imageBase64Jpeg,
-            referenceContext = refContext
+            referenceContext = refContext,
+            includeReferenceContext = includeReferenceContext,
+            pageIndex = pageIndex,
+            totalPages = totalPages
         )
     }
 
@@ -1385,7 +1429,7 @@ class BackOfficeRepository(
             )
         }
 
-        val defaultPaid = if (po.paymentMethod.equals("Cash", true) || po.paymentMethod.equals("Tunai", true)) {
+        val defaultPaid = if (po.paymentMethod.isBlank() || po.paymentMethod.equals("Cash", true) || po.paymentMethod.equals("Tunai", true)) {
             val estTotal = lines.sumOf { (it.estimatedUnitPrice ?: 0L) * it.qty }.takeIf { it > 0L } ?: po.total
             estTotal.toString()
         } else {
@@ -1400,7 +1444,7 @@ class BackOfficeRepository(
             warehouse = po.warehouse.ifBlank { MasterLookupStore.current.defaultWarehouseName() },
             invoiceNumber = "",
             invoiceDateIso = po.dateIso,
-            paymentMethod = po.paymentMethod.ifBlank { "Tempo 14 Hari" },
+            paymentMethod = po.paymentMethod.ifBlank { "Tunai" },
             dueDateIso = po.dueDateIso.ifBlank { FilterDateUtils.REFERENCE_TODAY_ISO },
             paidAmountText = defaultPaid,
             notes = po.notes,
@@ -1416,9 +1460,11 @@ class BackOfficeRepository(
         suppliers: List<SupplierEntity>,
         warehouse: String = MasterLookupStore.current.defaultWarehouseName(),
         aiConfig: AiProviderConfig? = null,
+        existingOrders: List<PurchaseOrderEntity> = emptyList(),
+        scannedPages: List<ReceiptPageEntry> = emptyList(),
         onProgress: (String) -> Unit = {}
     ): GoodsReceiptDraft {
-        onProgress("Mencocokkan katalog lokal…")
+        onProgress("Mencocokkan dengan barang toko…")
         val history = dao.getAllPurchasePriceHistory()
         val priceById = history.associate { it.itemId to it.lastUnitPrice }.toMutableMap()
         val priceByNormName = history.associate { ReceiptMasterMatcher.normalizeEntityName(it.itemName) to it.lastUnitPrice }
@@ -1439,7 +1485,8 @@ class BackOfficeRepository(
                 rawItemName = item.rawName,
                 catalogItems = catalogItems,
                 cleanNameHint = item.cleanName,
-                barcodeHint = item.barcode
+                barcodeHint = item.barcode,
+                unitHint = item.unit
             )
         }
         val unmatchedIndices = localItemMatches.mapIndexedNotNull { idx, match ->
@@ -1563,7 +1610,8 @@ class BackOfficeRepository(
                     rawItemName = item.rawName,
                     catalogItems = catalogValues,
                     cleanNameHint = item.cleanName,
-                    barcodeHint = item.barcode
+                    barcodeHint = item.barcode,
+                    unitHint = item.unit
                 )
             }
         }
@@ -1646,6 +1694,29 @@ class BackOfficeRepository(
             val existingSell = resolvedExisting?.price?.takeIf { it > 0L }
             val defaultSell = existingSell ?: computedSuggestedSell
 
+            val computedLineFlags = buildList {
+                if (item.isBonusFree) add("Barang bonus")
+                if (item.lineDiscount > 0L && !item.isBonusFree) add("Diskon baris")
+                if (item.lineMathMismatch) add("Hitung baris selisih")
+                val prevBuy = estPrice ?: resolvedExisting?.cost ?: 0L
+                if (!item.isBonusFree && prevBuy > 0L && actualPrice != null && actualPrice > 0L) {
+                    val deltaPct = ((actualPrice - prevBuy).toDouble() / prevBuy.toDouble()) * 100.0
+                    if (deltaPct >= 10.0) {
+                        add("Harga naik +${deltaPct.roundToLong()}%")
+                    } else if (deltaPct <= -10.0) {
+                        add("Harga turun ${deltaPct.roundToLong()}%")
+                    }
+                }
+                if (match.status == MatchStatus.AMBIGUOUS && match.reason.isNotBlank()) {
+                    if (match.reason == "Beda ukuran" || match.reason == "Beda satuan") {
+                        add(match.reason)
+                    }
+                }
+                if (item.confidence in 0.01..0.59) {
+                    add("Perlu dicek")
+                }
+            }.distinct()
+
             GoodsReceiptLineDraft(
                 lineId = "ai_line_${idx}_${System.nanoTime()}",
                 rawName = item.rawName,
@@ -1663,8 +1734,10 @@ class BackOfficeRepository(
                 stagingRack = validRack,
                 stagingAlias = item.alias.trim().ifBlank { item.rawName.trim().take(24) },
                 stagingBarcode = item.barcode.trim(),
-                aiMatchNote = if (match.status == MatchStatus.MATCHED && item.barcode.isNotBlank()) {
-                    "Cocok otomatis (nama/barcode)"
+                aiMatchNote = if (match.status == MatchStatus.MATCHED && match.reason.isNotBlank()) {
+                    match.reason
+                } else if (match.status == MatchStatus.AMBIGUOUS && match.reason.isNotBlank()) {
+                    match.reason
                 } else "",
                 previousSellPrice = existingSell ?: 0L,
                 previousBuyPrice = estPrice ?: resolvedExisting?.cost ?: 0L,
@@ -1672,17 +1745,24 @@ class BackOfficeRepository(
                 estimatedUnitPrice = estPrice,
                 actualUnitPrice = actualPrice,
                 sellPrice = defaultSell,
-                confidence = item.confidence
+                confidence = item.confidence,
+                matchReason = match.reason,
+                lineFlags = computedLineFlags,
+                isBonusFree = item.isBonusFree,
+                lineDiscount = item.lineDiscount,
+                pageIndex = item.pageIndex
             )
         }.toMutableList()
 
-        // 4. Tahap disambiguasi AI kedua selektif dengan batas timeout agar Tahap 1 tetap cepat
+        // 4. Tahap disambiguasi AI kedua untuk SEMUA item ragu (dikelompokkan per 10 baris di client)
         if (aiConfig != null && aiConfig.isConfigured && ambiguousQueries.isNotEmpty()) {
-            onProgress("Menyempurnakan ${ambiguousQueries.size} item meragukan dengan AI…")
-            val aiDecisions = withTimeoutOrNull(12_000L) {
+            val chunkCount = (ambiguousQueries.size + 9) / 10
+            val timeoutMs = (12_000L * chunkCount).coerceAtMost(36_000L)
+            onProgress("Memastikan ${ambiguousQueries.size} barang yang mirip…")
+            val aiDecisions = withTimeoutOrNull(timeoutMs) {
                 sumopodClient.reconcileAmbiguousItemsWithAi(
                     config = aiConfig,
-                    queries = ambiguousQueries.take(8)
+                    queries = ambiguousQueries
                 )
             }.orEmpty()
             aiDecisions.values.forEach { decision ->
@@ -1693,8 +1773,26 @@ class BackOfficeRepository(
                 val verifiedCandidate = line.candidates.firstOrNull {
                     it.id.equals(chosenCode, ignoreCase = true)
                 } ?: return@forEach
+                // Pengaman akhir: AI tidak boleh memaksa cocok bila ukuran atau satuan bentrok
+                val conflict = ReceiptMasterMatcher.conflictReasonBetween(
+                    inputName = "${line.rawName} ${line.stagingName}",
+                    inputUnit = line.stagingUnit,
+                    candidate = verifiedCandidate
+                )
+                if (conflict != null) {
+                    val mergedFlags = (line.lineFlags + conflict).distinct()
+                    initialLines[idx] = line.copy(
+                        matchStatus = MatchStatus.AMBIGUOUS,
+                        matchedItemId = null,
+                        matchReason = conflict,
+                        aiMatchNote = conflict,
+                        lineFlags = mergedFlags
+                    )
+                    return@forEach
+                }
                 val prevSell = verifiedCandidate.price.takeIf { it > 0L } ?: line.sellPrice
                 val prevBuy = priceById[verifiedCandidate.id] ?: verifiedCandidate.cost.takeIf { it > 0L } ?: line.previousBuyPrice
+                val updatedFlags = line.lineFlags.filterNot { it == "Perlu dicek" }
                 initialLines[idx] = line.copy(
                     matchStatus = MatchStatus.MATCHED,
                     matchedItemId = verifiedCandidate.id,
@@ -1708,7 +1806,9 @@ class BackOfficeRepository(
                     previousBuyPrice = prevBuy,
                     sellPrice = prevSell,
                     stagingSellPrice = prevSell,
-                    aiMatchNote = decision.reason.ifBlank { "Dicocokkan AI (${(decision.confidence * 100).toInt()}%)" },
+                    matchReason = decision.reason.ifBlank { "Cocok AI" },
+                    aiMatchNote = decision.reason.ifBlank { "Cocok AI" },
+                    lineFlags = updatedFlags,
                     confidence = maxOf(line.confidence, decision.confidence)
                 )
             }
@@ -1718,6 +1818,14 @@ class BackOfficeRepository(
         val totalActual = (lines.sumOf { it.lineTotal(ReceiptMode.ACTUAL) } - (parsed.header.discount ?: 0L) + (parsed.header.tax ?: 0L))
             .coerceAtLeast(0L)
         val paidDefault = (parsed.header.total ?: totalActual).takeIf { it > 0L }?.toString().orEmpty()
+        val resolvedInvoiceDate = parsed.header.invoiceDateIso.ifBlank { FilterDateUtils.REFERENCE_TODAY_ISO }
+        val duplicateAlert = ReceiptMultiPageMerger.detectDuplicateInvoice(
+            invoiceNumber = parsed.header.invoiceNumber,
+            invoiceDateIso = resolvedInvoiceDate,
+            supplierName = supplierDraft.effectiveName.ifBlank { supName },
+            total = parsed.header.total ?: totalActual,
+            existingOrders = existingOrders
+        )
 
         return GoodsReceiptDraft(
             draftId = "grn_ai_${System.currentTimeMillis()}",
@@ -1725,22 +1833,98 @@ class BackOfficeRepository(
             initialMode = ReceiptMode.ACTUAL,
             warehouse = warehouse.ifBlank { MasterLookupStore.current.defaultWarehouseName() },
             invoiceNumber = parsed.header.invoiceNumber,
-            invoiceDateIso = parsed.header.invoiceDateIso.ifBlank { FilterDateUtils.REFERENCE_TODAY_ISO },
-            paymentMethod = "Cash",
-            dueDateIso = parsed.header.invoiceDateIso.ifBlank { FilterDateUtils.REFERENCE_TODAY_ISO },
+            invoiceDateIso = resolvedInvoiceDate,
+            paymentMethod = "Tunai",
+            dueDateIso = resolvedInvoiceDate,
             paidAmountText = paidDefault,
             discount = parsed.header.discount ?: 0L,
             otherCost = parsed.header.tax ?: 0L,
             notes = if (parsed.header.invoiceNumber.isNotBlank()) {
-                "Beli langsung via Foto Struk AI (${parsed.header.invoiceNumber})"
+                "Beli langsung via Foto Struk (${parsed.header.invoiceNumber})"
             } else {
-                "Beli langsung via Foto Struk AI"
+                "Beli langsung via Foto Struk"
             },
             supplier = supplierDraft,
             lines = lines,
             reportedReceiptTotal = parsed.header.total,
             aiConfidence = parsed.header.confidence,
-            aiWarnings = parsed.warnings
+            aiWarnings = parsed.warnings,
+            scannedPages = scannedPages,
+            duplicateInvoiceAlert = duplicateAlert
+        )
+    }
+
+    /**
+     * Menggabungkan baris hasil scan halaman tambahan ke draf aktif tanpa menghapus edit manual pengguna.
+     */
+    suspend fun appendParsedPageToDraft(
+        currentDraft: GoodsReceiptDraft,
+        parsedPage: ParsedReceiptResult,
+        pageEntry: ReceiptPageEntry,
+        catalogItems: List<MasterItemEntity>,
+        suppliers: List<SupplierEntity>,
+        existingOrders: List<PurchaseOrderEntity> = emptyList(),
+        aiConfig: AiProviderConfig? = null,
+        onProgress: (String) -> Unit = {}
+    ): GoodsReceiptDraft {
+        val overlap = ReceiptMultiPageMerger.findDraftAppendOverlap(
+            existingLines = currentDraft.lines,
+            newItems = parsedPage.items
+        )
+        val nonOverlapItems = parsedPage.items.drop(overlap)
+        val tempParsed = parsedPage.copy(items = nonOverlapItems)
+        val newChunkDraft = if (nonOverlapItems.isNotEmpty()) {
+            buildGoodsReceiptDraftFromParsedReceipt(
+                parsed = tempParsed,
+                catalogItems = catalogItems,
+                suppliers = suppliers,
+                warehouse = currentDraft.warehouse,
+                aiConfig = aiConfig,
+                existingOrders = emptyList(),
+                onProgress = onProgress
+            )
+        } else {
+            null
+        }
+        val appendedLines = newChunkDraft?.lines?.map { it.copy(pageIndex = pageEntry.pageIndex) }.orEmpty()
+        val combinedLines = currentDraft.lines + appendedLines
+        val newDiscount = if (currentDraft.discount > 0L) currentDraft.discount else (parsedPage.header.discount ?: 0L)
+        val newOtherCost = if (currentDraft.otherCost > 0L) currentDraft.otherCost else (parsedPage.header.tax ?: 0L)
+        val newReportedTotal = parsedPage.header.total ?: currentDraft.reportedReceiptTotal
+        val newInvoiceNo = currentDraft.invoiceNumber.ifBlank { parsedPage.header.invoiceNumber }
+        val newDate = currentDraft.invoiceDateIso.ifBlank { parsedPage.header.invoiceDateIso }
+        val newWarnings = buildList {
+            addAll(currentDraft.aiWarnings)
+            addAll(parsedPage.warnings)
+            if (overlap > 0) add("$overlap baris yang sama di batas halaman otomatis dilewati.")
+        }.distinct()
+        val updatedPages = (currentDraft.scannedPages + pageEntry.copy(itemCount = appendedLines.size))
+            .distinctBy { it.pageIndex }
+            .sortedBy { it.pageIndex }
+        val newGrandTotal = (combinedLines.sumOf { it.lineTotal(ReceiptMode.ACTUAL) } - newDiscount + newOtherCost)
+            .coerceAtLeast(0L)
+        val duplicateAlert = ReceiptMultiPageMerger.detectDuplicateInvoice(
+            invoiceNumber = newInvoiceNo,
+            invoiceDateIso = newDate,
+            supplierName = currentDraft.supplier.effectiveName,
+            total = newReportedTotal ?: newGrandTotal,
+            existingOrders = existingOrders
+        )
+        return currentDraft.copy(
+            invoiceNumber = newInvoiceNo,
+            invoiceDateIso = newDate,
+            discount = newDiscount,
+            otherCost = newOtherCost,
+            reportedReceiptTotal = newReportedTotal,
+            paidAmountText = if (currentDraft.paymentMethod.equals("Cash", true) || currentDraft.paymentMethod.equals("Tunai", true)) {
+                (newReportedTotal ?: newGrandTotal).takeIf { it > 0L }?.toString() ?: currentDraft.paidAmountText
+            } else {
+                currentDraft.paidAmountText
+            },
+            lines = combinedLines,
+            aiWarnings = newWarnings,
+            scannedPages = updatedPages,
+            duplicateInvoiceAlert = duplicateAlert
         )
     }
 
@@ -1756,7 +1940,7 @@ class BackOfficeRepository(
             initialMode = ReceiptMode.ACTUAL,
             warehouse = warehouse.ifBlank { MasterLookupStore.current.defaultWarehouseName() },
             invoiceDateIso = FilterDateUtils.REFERENCE_TODAY_ISO,
-            paymentMethod = "Cash",
+            paymentMethod = "Tunai",
             dueDateIso = FilterDateUtils.REFERENCE_TODAY_ISO,
             supplier = StagingSupplierDraft(
                 matchStatus = if (defaultSup != null) MatchStatus.MATCHED else MatchStatus.NEW,
@@ -2773,7 +2957,9 @@ class BackOfficeRepository(
                 activePoValue = currentMetrics?.activePoValue ?: activePoFromApi?.second,
                 trendPoints = trendPoints,
                 groupSlices = groupSlices,
-                isFromServer = true
+                isFromServer = true,
+                isCachedSnapshot = false,
+                cachedAtEpochMs = System.currentTimeMillis()
             )
         )
     } }

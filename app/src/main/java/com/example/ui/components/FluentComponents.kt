@@ -11,6 +11,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,6 +60,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -73,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ui.theme.BackdropSurface
 import com.example.ui.theme.FluentBlue
 import com.example.ui.theme.FluentBlueDark
@@ -141,24 +145,19 @@ fun FluentLogoBadge(
     size: Dp = 32.dp,
     cornerRadius: Dp = 8.dp
 ) {
+    val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = Modifier
             .size(size)
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(FluentBlue, FluentBlueDark),
-                    start = Offset.Zero,
-                    end = Offset(0f, 100f)
-                )
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(cornerRadius)),
+            .clip(shape)
+            .border(1.dp, Color.White.copy(alpha = 0.22f), shape),
         contentAlignment = Alignment.Center
     ) {
-        FluentIcon(
-            resId = FluentIcons.GridFilled,
-            tint = Color.White,
-            modifier = Modifier.size(size * 0.56f)
+        Image(
+            painter = painterResource(id = R.drawable.ic_mariz_logo),
+            contentDescription = "Logo BackOffice",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
         )
     }
 }

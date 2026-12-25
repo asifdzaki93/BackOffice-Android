@@ -336,7 +336,8 @@ fun ItemEditorSheetContent(
                         category = category,
                         price = priceVal,
                         cost = costVal,
-                        stock = stockText.toIntOrNull() ?: 0
+                        stock = stockText.toIntOrNull() ?: 0,
+                        createdAtIso = com.example.data.api.FlexibleJson.nowIsoDateTime()
                     )).copy(
                         id = finalCode,
                         sku = finalSku,
@@ -1162,7 +1163,7 @@ fun SupplierEditorSheetContent(
     var contact by remember(supplier) { mutableStateOf(supplier?.contact.orEmpty()) }
     var whatsapp by remember(supplier) { mutableStateOf(supplier?.whatsapp.orEmpty()) }
     var email by remember(supplier) { mutableStateOf(supplier?.email.orEmpty()) }
-    var terms by remember(supplier) { mutableStateOf(supplier?.terms ?: "Tempo 14 Hari") }
+    var terms by remember(supplier) { mutableStateOf(supplier?.terms ?: "Tunai") }
     var establishedDate by remember(supplier) { mutableStateOf(supplier?.establishedDate.orEmpty()) }
     var creditLimitText by remember(supplier) { mutableStateOf((supplier?.creditLimit ?: 0L).toString()) }
     var debtText by remember(supplier) { mutableStateOf((supplier?.debt ?: 0L).toString()) }

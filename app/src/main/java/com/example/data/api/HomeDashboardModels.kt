@@ -98,7 +98,9 @@ data class HomeDashboardSnapshot(
     val activePoValue: Long? = null,
     val trendPoints: List<HomeTrendPoint> = emptyList(),
     val groupSlices: List<HomeGroupSlice> = emptyList(),
-    val isFromServer: Boolean = false
+    val isFromServer: Boolean = false,
+    val isCachedSnapshot: Boolean = false,
+    val cachedAtEpochMs: Long = 0L
 ) {
     val totalTrendRevenue: Long
         get() = if (trendPoints.isNotEmpty()) trendPoints.sumOf { it.revenue } else revenue

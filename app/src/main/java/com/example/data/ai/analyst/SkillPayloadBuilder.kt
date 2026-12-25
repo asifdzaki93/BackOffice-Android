@@ -2,10 +2,15 @@ package com.example.data.ai.analyst
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 
 /**
- * Membangun payload prompt & kontrak tool-calling untuk skill tunggal `data_analyst_pro`,
- * lengkap dengan sanitasi PII/rahasia dan deteksi percobaan prompt injection / mutasi langsung.
+ * Membangun payload prompt & kontrak tool-calling untuk Asisten Toko,
+ * menyertakan tanggal/jam perangkat nyata, sanitasi PII/rahasia,
+ * serta skema tool web_search opsional jika diaktifkan.
  */
 object SkillPayloadBuilder {
 
@@ -19,6 +24,7 @@ object SkillPayloadBuilder {
 
     private val SECRET_SANITIZE_REGEX = listOf(
         Regex("sk-[A-Za-z0-9_\\-]{8,}"),
+        Regex("tvly-[A-Za-z0-9_\\-]{8,}", RegexOption.IGNORE_CASE),
         Regex("Bearer\\s+[A-Za-z0-9._\\-]{10,}", RegexOption.IGNORE_CASE),
         Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"),
         Regex("\\b(?:\\+?62|0)8[0-9\\-\\s]{7,13}\\b")
@@ -29,41 +35,58 @@ object SkillPayloadBuilder {
         if (clean.isBlank()) return null
         val matched = MUTATION_INJECTION_PATTERNS.firstOrNull { it.containsMatchIn(clean) }
         return matched?.let {
-            "Permintaan mutasi langsung atau pengabaian aturan read-only terdeteksi."
+            "Permintaan ubah data langsung atau pengabaian aturan keamanan tidak diizinkan."
         }
     }
 
     fun sanitizeTextForLlm(raw: String): String {
         var result = raw
         result = SECRET_SANITIZE_REGEX[0].replace(result, "[REDACTED_KEY]")
-        result = SECRET_SANITIZE_REGEX[1].replace(result, "Bearer [REDACTED_TOKEN]")
-        result = SECRET_SANITIZE_REGEX[2].replace(result, "[REDACTED_EMAIL]")
-        result = SECRET_SANITIZE_REGEX[3].replace(result, "[REDACTED_PHONE]")
+        result = SECRET_SANITIZE_REGEX[1].replace(result, "[REDACTED_SEARCH_KEY]")
+        result = SECRET_SANITIZE_REGEX[2].replace(result, "Bearer [REDACTED_TOKEN]")
+        result = SECRET_SANITIZE_REGEX[3].replace(result, "[REDACTED_EMAIL]")
+        result = SECRET_SANITIZE_REGEX[4].replace(result, "[REDACTED_PHONE]")
         return result
     }
 
     fun buildSystemPrompt(
         manifest: DataAnalystSkillManifest,
         syncMeta: SyncFreshnessMeta,
-        filter: AnalystContextFilter
+        filter: AnalystContextFilter,
+        nowMillis: Long = System.currentTimeMillis(),
+        webSearchEnabled: Boolean = false
     ): String {
+        val tz = TimeZone.getDefault()
+        val cal = Calendar.getInstance(tz).apply { timeInMillis = nowMillis }
+        val idLocale = Locale("id", "ID")
+        val fullDate = SimpleDateFormat("EEEE, d MMMM yyyy", idLocale).apply { timeZone = tz }.format(cal.time)
+        val isoDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }.format(cal.time)
+        val timeHm = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = tz }.format(cal.time)
+
         return buildString {
             appendLine(manifest.systemPromptCore)
             appendLine()
-            appendLine("KONTEKS SESI AKTIF (READ-ONLY):")
-            appendLine("- Skill aktif tunggal: ${manifest.skillId} v${manifest.version} (${manifest.displayName})")
-            appendLine("- Sumber & kesegaran: ${syncMeta.contextSummaryLine}")
-            appendLine("- Status sinkronisasi usang (stale): ${syncMeta.isStale}")
-            appendLine("- Filter aktif pengguna: ${filter.summaryLabel} (Lead Time simulasi: ${filter.leadTimeDays} hari)")
+            appendLine("WAKTU & KONTEKS TOKO SAAT INI (READ-ONLY):")
+            appendLine("- Tanggal & jam perangkat nyata: $fullDate ($isoDate), pukul $timeHm (${tz.id})")
+            appendLine("- Status koneksi toko: ${if (syncMeta.isOnline) "Online (boleh panggil fetch_live_* untuk cek data server terbaru)" else "Offline (pakai data tersimpan di HP)"}")
+            appendLine("- Filter aktif pengguna: ${filter.summaryLabel} (perkiraan waktu kirim pemasok: ${filter.leadTimeDays} hari)")
+            appendLine("- Pencarian web: ${if (webSearchEnabled) "Aktif (boleh gunakan web_search untuk info pasar/umum terbaru)" else "Tidak aktif"}")
             appendLine()
-            appendLine("FORMAT JSON WAJIB (response_contract, tanpa blok markdown ```):")
+            appendLine("PEDOMAN GAYA JAWABAN & FORMAT JSON:")
+            appendLine("- Kembalikan JSON valid sesuai struktur berikut (tanpa blok ```json) ATAU teks biasa yang rapi.")
+            appendLine("- Untuk pertanyaan umum, sapaan, tanggal hari ini, atau hitungan dagang sederhana: isi kpis=[], table={\"headers\":[],\"rows\":[]}, estimates_and_projections=\"\", dan tulis jawaban lengkap di verified_facts dengan gaya chat yang ramah (boleh pakai **tebal** dan poin bernomor).")
+            appendLine("- HANYA isi kpis (maksimal 3) dan table jika memang ada ringkasan angka atau daftar produk/transaksi nyata dari alat baca.")
+            appendLine("- DILARANG menyebut istilah teknis aplikasi seperti Room DB, SumoPod, Sinkron, n=0, ABC/Pareto, atau ROP.")
             append(
-                """{"title":"Judul Ringkas","data_quality_alerts":["Laporkan celah data/konversi hilang/stale sync terlebih dahulu"],"kpis":[{"label":"Label","value":"Nilai","tone":"neutral|brand|positive|warning|danger"}],"audit_meta":{"period":"30 hari","active_filters":"Semua Gudang","sample_size_n":0},"verified_facts":"Fakta terverifikasi dari tool.","estimates_and_projections":"Estimasi atau proyeksi (kosongkan jika tidak ada).","table":{"headers":["Kolom 1","Kolom 2","Kolom 3"],"rows":[{"cells":["A","B","C"],"badge_tone":"none|neutral|brand|positive|warning|danger"}]},"recommendation":"Rekomendasi draf yang dapat ditindaklanjuti.","suggested_po_supplier":"","suggested_po_lines":[{"item_id":"B001","item_name":"Nama","qty":10,"unit":"PCS","estimated_unit_cost":12000}],"show_opname_action":false}"""
+                """{"title":"Judul Singkat","data_quality_alerts":[],"kpis":[],"audit_meta":{"period":"Hari ini","active_filters":"Semua Gudang","sample_size_n":0},"verified_facts":"Isi jawaban ramah dan jelas di sini.","estimates_and_projections":"","table":{"headers":[],"rows":[]},"recommendation":"","suggested_po_supplier":"","suggested_po_lines":[],"show_opname_action":false}"""
             )
         }
     }
 
-    fun buildOpenAiToolsArray(manifest: DataAnalystSkillManifest): JSONArray {
+    fun buildOpenAiToolsArray(
+        manifest: DataAnalystSkillManifest,
+        enableWebSearch: Boolean = false
+    ): JSONArray {
         val out = JSONArray()
         val src = manifest.rawToolsJson
         for (i in 0 until src.length()) {
@@ -79,6 +102,29 @@ object SkillPayloadBuilder {
                 })
             })
         }
+        if (enableWebSearch) {
+            out.put(JSONObject().apply {
+                put("type", "function")
+                put("function", JSONObject().apply {
+                    put("name", "web_search")
+                    put("description", "Cari informasi terbaru di web seperti harga pasar, regulasi dagang, hari libur nasional, atau tips usaha. Kembalikan judul, URL, dan ringkasan.")
+                    put("parameters", JSONObject().apply {
+                        put("type", "object")
+                        put("properties", JSONObject().apply {
+                            put("query", JSONObject().apply {
+                                put("type", "string")
+                                put("description", "Kata kunci pencarian yang ringkas dan spesifik")
+                            })
+                            put("max_results", JSONObject().apply {
+                                put("type", "integer")
+                                put("description", "Jumlah hasil maksimal (1-5)")
+                            })
+                        })
+                        put("required", JSONArray().put("query"))
+                    })
+                })
+            })
+        }
         return out
     }
 
@@ -90,7 +136,7 @@ object SkillPayloadBuilder {
     ): JSONObject {
         return JSONObject().apply {
             put("model", model.trim().ifBlank { "gpt-4o-mini" })
-            put("temperature", 0.1)
+            put("temperature", 0.2)
             put("max_tokens", 2000)
             put("messages", messages)
             if (allowToolCalls && tools.length() > 0) {

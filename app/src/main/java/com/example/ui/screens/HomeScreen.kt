@@ -22,12 +22,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +61,7 @@ import com.example.data.PurchaseOrderEntity
 import com.example.data.api.HomeDashboardParser
 import com.example.data.api.HomeDashboardSnapshot
 import com.example.data.api.HomePeriod
+import com.example.data.api.HomeRecentPurchaseItem
 import com.example.data.api.HomeRecentSaleItem
 import com.example.data.api.HomeReminderItem
 import com.example.ui.AppDestination
@@ -94,17 +92,21 @@ fun HomeScreen(
     dashboard: HomeDashboardSnapshot,
     reminders: List<HomeReminderItem> = emptyList(),
     recentSales: List<HomeRecentSaleItem> = emptyList(),
+    recentPurchases: List<HomeRecentPurchaseItem> = emptyList(),
     items: List<MasterItemEntity>,
     purchaseOrders: List<PurchaseOrderEntity>,
     isSyncing: Boolean = false,
+    refreshingTargetLabel: String? = null,
     onSelectPeriod: (HomePeriod) -> Unit,
     onApplyCustomRange: (String, String) -> Unit,
     onDismissBanner: () -> Unit,
     onOpenKartuStok: (String) -> Unit = {},
     onOpenSaleRef: (String) -> Unit = {},
+    onOpenPurchaseRef: (String) -> Unit = {},
+    onOpenAllLowStock: () -> Unit = {},
+    onOpenAllExpiring: (List<String>) -> Unit = {},
     onOpenSalesReceivables: () -> Unit = {},
     onOpenPurchasingPayables: () -> Unit = {},
-    onOpenAiAssistant: (String?) -> Unit = {},
     onNavigate: (AppDestination) -> Unit
 ) {
     val colors = FluentTheme.colors
@@ -163,7 +165,7 @@ fun HomeScreen(
         deltaTintColor(dashboard.txDeltaPct)
     }
 
-    val revenueTitle = when (selectedPeriod) {
+    val revenueTitle = when (dashboard.window.period) {
         HomePeriod.TODAY -> "Omzet Hari Ini"
         HomePeriod.YESTERDAY -> "Omzet Kemarin"
         HomePeriod.THIS_WEEK -> "Omzet Minggu Ini"
@@ -172,17 +174,44 @@ fun HomeScreen(
         HomePeriod.CUSTOM -> "Omzet Periode"
     }
 
-    val showInitialShimmer = isSyncing && !dashboard.isFromServer && dashboard.revenue == 0L && dashboard.trendPoints.isEmpty()
+    val hasRenderedData = dashboard.isFromServer ||
+        dashboard.isCachedSnapshot ||
+        dashboard.revenue > 0L ||
+        dashboard.trendPoints.isNotEmpty()
+    val showInitialShimmer = isSyncing && !hasRenderedData
+
+    val customChipRangeLabel = remember(selectedPeriod, dashboard.window, customFromIso, customToIso) {
+        if (selectedPeriod != HomePeriod.CUSTOM) {
+            null
+        } else if (dashboard.window.period == HomePeriod.CUSTOM) {
+            dashboard.window.rangeLabel
+        } else if (customFromIso.isNotBlank() && customToIso.isNotBlank()) {
+            HomeDashboardParser.resolveDateWindow(HomePeriod.CUSTOM, customFromIso, customToIso).rangeLabel
+        } else {
+            null
+        }
+    }
+
+    val freshnessSuffix = remember(dashboard.cachedAtEpochMs, dashboard.isCachedSnapshot, dashboard.isFromServer) {
+        val hhmm = com.example.data.HomeDashboardCacheCodec.formatTimeHHmm(dashboard.cachedAtEpochMs)
+        when {
+            hhmm.isBlank() -> ""
+            dashboard.isCachedSnapshot -> " · Cache $hhmm"
+            dashboard.isFromServer -> " · Live $hhmm"
+            else -> ""
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 104.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 116.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             AnimatedVisibility(visible = showConnectionBanner) {
                 ConnectionInfoBar(
                     isServerOnline = isServerOnline,
+                    hasCachedData = hasRenderedData,
                     lastSyncLabel = lastSyncLabel,
                     onDismiss = onDismissBanner
                 )
@@ -192,7 +221,7 @@ fun HomeScreen(
         item {
             HomePeriodFilterBar(
                 selectedPeriod = selectedPeriod,
-                customRangeLabel = if (selectedPeriod == HomePeriod.CUSTOM) dashboard.window.rangeLabel else null,
+                customRangeLabel = customChipRangeLabel,
                 onSelectPeriod = { period ->
                     if (period == HomePeriod.CUSTOM) {
                         showCustomRangeSheet = true
@@ -205,14 +234,27 @@ fun HomeScreen(
 
         if (isSyncing && !showInitialShimmer) {
             item {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                    color = colors.accentBlue,
-                    trackColor = colors.navPillActiveBg.copy(alpha = 0.45f)
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = colors.accentBlue,
+                        trackColor = colors.navPillActiveBg.copy(alpha = 0.45f)
+                    )
+                    if (!refreshingTargetLabel.isNullOrBlank()) {
+                        Text(
+                            text = "Memuat data $refreshingTargetLabel...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accentBlue,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -223,7 +265,7 @@ fun HomeScreen(
         } else {
             item {
                 Text(
-                    text = "RINGKASAN · ${dashboard.window.period.headerLabel} (${dashboard.window.rangeLabel})",
+                    text = "RINGKASAN · ${dashboard.window.period.headerLabel} (${dashboard.window.rangeLabel})$freshnessSuffix",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -307,14 +349,6 @@ fun HomeScreen(
             }
 
             item {
-                HomeAsistenAiShortcutCard(
-                    lowStockCount = effectiveLowStockCount,
-                    onOpen = { onOpenAiAssistant(null) },
-                    onQuickPrompt = { prompt -> onOpenAiAssistant(prompt) }
-                )
-            }
-
-            item {
                 TrendAreaChart(
                     points = dashboard.trendPoints,
                     totalRevenue = dashboard.totalTrendRevenue,
@@ -346,15 +380,22 @@ fun HomeScreen(
                             rem.isReceivable -> onOpenSalesReceivables()
                             else -> onOpenPurchasingPayables()
                         }
-                    }
+                    },
+                    onSeeAllLowStock = onOpenAllLowStock,
+                    onSeeAllReceivables = onOpenSalesReceivables,
+                    onSeeAllPayables = onOpenPurchasingPayables,
+                    onSeeAllExpiring = onOpenAllExpiring
                 )
             }
 
             item {
-                HomeRecentSalesCard(
+                HomeRecentTransactionsCard(
                     recentSales = recentSales,
+                    recentPurchases = recentPurchases,
                     onSaleClick = { saleId -> onOpenSaleRef(saleId) },
-                    onViewAll = { onNavigate(AppDestination.SALES) }
+                    onPurchaseClick = { poId -> onOpenPurchaseRef(poId) },
+                    onViewAllSales = { onNavigate(AppDestination.SALES) },
+                    onViewAllPurchases = { onNavigate(AppDestination.PURCHASING) }
                 )
             }
         }
@@ -608,6 +649,7 @@ private fun DateFieldButton(
 @Composable
 private fun ConnectionInfoBar(
     isServerOnline: Boolean,
+    hasCachedData: Boolean,
     lastSyncLabel: String,
     onDismiss: () -> Unit
 ) {
@@ -617,10 +659,10 @@ private fun ConnectionInfoBar(
     val contentColor = if (isServerOnline) colors.emeraldText else colors.amberText
     val iconRes = if (isServerOnline) FluentIcons.CheckmarkCircleFilled else FluentIcons.WarningFilled
     val titleText = if (isServerOnline) stringResource(R.string.conn_title) else "Server Offline • Tidak Terjangkau"
-    val subtitleText = if (isServerOnline) {
-        "Sinkronisasi terakhir: $lastSyncLabel"
-    } else {
-        "Menampilkan data nyata (0) • Terakhir: $lastSyncLabel"
+    val subtitleText = when {
+        isServerOnline -> "Sinkronisasi terakhir: $lastSyncLabel"
+        hasCachedData -> "Menampilkan cache terakhir • Terakhir: $lastSyncLabel"
+        else -> "Menampilkan data nyata (0) • Terakhir: $lastSyncLabel"
     }
 
     Surface(
@@ -752,7 +794,11 @@ private fun KpiCard(
 @Composable
 private fun HomeOperationalRemindersCard(
     reminders: List<HomeReminderItem>,
-    onReminderClick: (HomeReminderItem) -> Unit
+    onReminderClick: (HomeReminderItem) -> Unit,
+    onSeeAllLowStock: () -> Unit,
+    onSeeAllReceivables: () -> Unit,
+    onSeeAllPayables: () -> Unit,
+    onSeeAllExpiring: (List<String>) -> Unit
 ) {
     val colors = FluentTheme.colors
     var selectedTab by remember { mutableStateOf(0) } // 0 = LOW_STOCK, 1 = DUE, 2 = EXPIRING
@@ -766,6 +812,8 @@ private fun HomeOperationalRemindersCard(
         1 -> dueList
         else -> expiringList
     }
+    val hasReceivablesDue = remember(dueList) { dueList.any { it.isReceivable } }
+    val hasPayablesDue = remember(dueList) { dueList.any { !it.isReceivable } }
 
     FluentCard(
         modifier = Modifier.fillMaxWidth().testTag("home_reminders_card"),
@@ -852,19 +900,88 @@ private fun HomeOperationalRemindersCard(
                     }
                 }
             }
+
+            when (selectedTab) {
+                0 -> FluentSecondaryButton(
+                    text = "Lihat Semua Stok Kritis",
+                    leadingIcon = FluentIcons.BoxRegular,
+                    onClick = onSeeAllLowStock,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_reminders_see_all_low_stock")
+                )
+                1 -> if (hasReceivablesDue && hasPayablesDue) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FluentSecondaryButton(
+                            text = "Lihat Piutang",
+                            leadingIcon = FluentIcons.ReceiptRegular,
+                            onClick = onSeeAllReceivables,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_reminders_see_all_receivables")
+                        )
+                        FluentSecondaryButton(
+                            text = "Lihat Hutang",
+                            leadingIcon = FluentIcons.CartRegular,
+                            onClick = onSeeAllPayables,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_reminders_see_all_payables")
+                        )
+                    }
+                } else if (hasPayablesDue) {
+                    FluentSecondaryButton(
+                        text = "Lihat Semua Hutang",
+                        leadingIcon = FluentIcons.CartRegular,
+                        onClick = onSeeAllPayables,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_reminders_see_all_payables")
+                    )
+                } else {
+                    FluentSecondaryButton(
+                        text = "Lihat Semua Piutang",
+                        leadingIcon = FluentIcons.ReceiptRegular,
+                        onClick = onSeeAllReceivables,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_reminders_see_all_receivables")
+                    )
+                }
+                else -> FluentSecondaryButton(
+                    text = "Lihat Semua Kedaluarsa",
+                    leadingIcon = FluentIcons.Calendar,
+                    onClick = {
+                        onSeeAllExpiring(expiringList.mapNotNull { it.targetCode.trim().takeIf { c -> c.isNotBlank() } })
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_reminders_see_all_expiring")
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun HomeRecentSalesCard(
+private fun HomeRecentTransactionsCard(
     recentSales: List<HomeRecentSaleItem>,
+    recentPurchases: List<HomeRecentPurchaseItem>,
     onSaleClick: (String) -> Unit,
-    onViewAll: () -> Unit
+    onPurchaseClick: (String) -> Unit,
+    onViewAllSales: () -> Unit,
+    onViewAllPurchases: () -> Unit
 ) {
     val colors = FluentTheme.colors
+    var selectedTab by remember { mutableStateOf(0) } // 0 = Penjualan, 1 = Pembelian
+    val topSales = remember(recentSales) { recentSales.take(5) }
+    val topPurchases = remember(recentPurchases) { recentPurchases.take(5) }
+
     FluentCard(
-        modifier = Modifier.fillMaxWidth().testTag("home_recent_sales_card"),
+        modifier = Modifier.fillMaxWidth().testTag("home_recent_transactions_card"),
         contentPadding = PaddingValues(14.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -873,167 +990,126 @@ private fun HomeRecentSalesCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text("Transaksi Penjualan Terbaru", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text("Ringkasan nota terkini pada periode aktif", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                FluentIcon(resId = FluentIcons.ReceiptRegular, tint = colors.accentBlue, modifier = Modifier.size(18.dp))
-            }
-
-            if (recentSales.isEmpty()) {
-                Text(
-                    text = "Belum ada transaksi penjualan pada periode ini.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                recentSales.take(6).forEachIndexed { idx, sale ->
-                    if (idx > 0) {
-                        androidx.compose.material3.HorizontalDivider(color = colors.dividerColor)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSaleClick(sale.id) }
-                            .padding(vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("${sale.id} • ${sale.customer}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${sale.timeLabel} • ${sale.method}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(FormatUtils.formatRupiah(sale.total), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = colors.accentBlue)
-                            Text(
-                                text = sale.status,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (sale.status.contains("Lunas", true) && !sale.status.contains("Belum", true)) colors.emeraldText else colors.amberText
-                            )
-                        }
-                    }
-                }
-            }
-
-            FluentSecondaryButton(
-                text = "Lihat Semua Transaksi",
-                leadingIcon = FluentIcons.ReceiptRegular,
-                onClick = onViewAll,
-                modifier = Modifier.fillMaxWidth().testTag("home_view_all_sales_button")
-            )
-        }
-    }
-}
-
-@Composable
-private fun HomeAsistenAiShortcutCard(
-    lowStockCount: Int,
-    onOpen: () -> Unit,
-    onQuickPrompt: (String) -> Unit
-) {
-    val colors = FluentTheme.colors
-    val alias = FluentTheme.alias
-    val quickChips = remember(lowStockCount) {
-        listOf(
-            "Stok Kritis" to "Cek SKU stok kritis, simulasi ROP, dan saran draf PO",
-            "Cek Opname" to "Analisis selisih stok opname berjalan dan anomali utama",
-            "Margin & ABC" to "Analisis omzet, margin penjualan, dan klasifikasi ABC Pareto 30 hari terakhir"
-        )
-    }
-
-    FluentCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("home_asisten_ai_card"),
-        onClick = onOpen,
-        contentPadding = PaddingValues(13.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(alias.brandBackground2.copy(alpha = if (alias.isDark) 0.35f else 0.72f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = "Asisten AI",
-                        tint = alias.brandForeground1,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "Asisten AI",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = alias.brandBackground2.copy(alpha = if (alias.isDark) 0.35f else 0.72f)
-                        ) {
-                            Text(
-                                text = "Analis Data",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = alias.brandForeground1,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = "Tanya stok, opname, margin & saran draf PO secara instan",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Transaksi Terbaru", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("5 nota terbaru pada periode aktif", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 FluentIcon(
-                    resId = FluentIcons.ChevronRight,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
+                    resId = if (selectedTab == 0) FluentIcons.ReceiptRegular else FluentIcons.CartRegular,
+                    tint = colors.accentBlue,
+                    modifier = Modifier.size(18.dp)
                 )
             }
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                quickChips.forEachIndexed { idx, (label, prompt) ->
-                    Surface(
-                        onClick = { onQuickPrompt(prompt) },
-                        shape = RoundedCornerShape(999.dp),
-                        color = colors.inputBackground,
-                        border = BorderStroke(1.dp, colors.cardBorder),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("home_ai_chip_$idx")
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
+                FluentPillButton(
+                    text = "Penjualan (${topSales.size})",
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    modifier = Modifier.testTag("home_recent_tab_sales")
+                )
+                FluentPillButton(
+                    text = "Pembelian (${topPurchases.size})",
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    modifier = Modifier.testTag("home_recent_tab_purchases")
+                )
+            }
+
+            if (selectedTab == 0) {
+                if (topSales.isEmpty()) {
+                    Text(
+                        text = "Belum ada transaksi penjualan pada periode ini.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    topSales.forEachIndexed { idx, sale ->
+                        if (idx > 0) {
+                            androidx.compose.material3.HorizontalDivider(color = colors.dividerColor)
+                        }
+                        val isPaid = sale.status.contains("Lunas", true) && !sale.status.contains("Belum", true)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSaleClick(sale.id) }
+                                .padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("${sale.id} • ${sale.customer}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${sale.timeLabel} • ${sale.method}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(FormatUtils.formatRupiah(sale.total), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = colors.accentBlue)
+                                Text(
+                                    text = sale.status,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isPaid) colors.emeraldText else colors.amberText
+                                )
+                            }
+                        }
                     }
                 }
+
+                FluentSecondaryButton(
+                    text = "Lihat Semua Penjualan",
+                    leadingIcon = FluentIcons.ReceiptRegular,
+                    onClick = onViewAllSales,
+                    modifier = Modifier.fillMaxWidth().testTag("home_view_all_sales_button")
+                )
+            } else {
+                if (topPurchases.isEmpty()) {
+                    Text(
+                        text = "Belum ada transaksi pembelian pada periode ini.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    topPurchases.forEachIndexed { idx, purchase ->
+                        if (idx > 0) {
+                            androidx.compose.material3.HorizontalDivider(color = colors.dividerColor)
+                        }
+                        val isSettled = (purchase.status.contains("Lunas", true) && !purchase.status.contains("Belum", true)) ||
+                            purchase.status.equals("Diterima", ignoreCase = true)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onPurchaseClick(purchase.id) }
+                                .padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("${purchase.id} • ${purchase.supplier}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${purchase.timeLabel} • ${purchase.method}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(FormatUtils.formatRupiah(purchase.total), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = colors.accentBlue)
+                                Text(
+                                    text = purchase.status,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSettled) colors.emeraldText else colors.amberText
+                                )
+                            }
+                        }
+                    }
+                }
+
+                FluentSecondaryButton(
+                    text = "Lihat Semua Pembelian",
+                    leadingIcon = FluentIcons.CartRegular,
+                    onClick = onViewAllPurchases,
+                    modifier = Modifier.fillMaxWidth().testTag("home_view_all_purchases_button")
+                )
             }
         }
     }

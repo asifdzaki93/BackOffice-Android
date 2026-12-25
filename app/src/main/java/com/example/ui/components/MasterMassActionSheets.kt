@@ -924,7 +924,8 @@ fun CreateBundleFromSelectionSheetContent(
                                 price = bundlePrice,
                                 cost = totalCost,
                                 stock = 0,
-                                isActive = true
+                                isActive = true,
+                                createdAtIso = com.example.data.api.FlexibleJson.nowIsoDateTime()
                             )
                             val components = selectedItems.map {
                                 BundleComponentRequest(

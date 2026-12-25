@@ -9,6 +9,7 @@ import com.example.data.AppDatabase
 import com.example.data.AppLanguageOption
 import com.example.data.AppPreferences
 import com.example.data.AppPreferencesStore
+import com.example.data.StockOpnameMode
 import com.example.data.BackOfficeRepository
 import com.example.data.BilyetGiroEntity
 import com.example.data.BulkAttributePatch
@@ -19,6 +20,9 @@ import com.example.data.DraftBannerSummary
 import com.example.data.EmployeeBulkPatch
 import com.example.data.EmployeeEntity
 import com.example.data.GeneratedPdfInfo
+import com.example.data.HomeDashboardCacheBundle
+import com.example.data.HomeDashboardCacheCodec
+import com.example.data.HomeDashboardCacheEntry
 import com.example.data.InstallmentPaymentEntity
 import com.example.data.LocalDraftCodec
 import com.example.data.LoyaltySettings
@@ -44,10 +48,16 @@ import com.example.data.TransactionExporter
 import com.example.BuildConfig
 import com.example.data.ai.AiProviderConfig
 import com.example.data.ai.GoodsReceiptDraft
+import com.example.data.ai.ParsedReceiptResult
 import com.example.data.ai.ReceiptImageHelper
+import com.example.data.ai.ReceiptMode
+import com.example.data.ai.ReceiptMultiPageMerger
+import com.example.data.ai.ReceiptPageEntry
+import com.example.data.ai.ReceiptPageStatus
 import com.example.data.ai.ReceiptParseOutcome
 import com.example.data.ai.SumopodBalanceInfo
 import com.example.data.ai.resolveEffectiveSumopodApiKey
+import com.example.data.ai.resolveEffectiveTavilyApiKey
 import com.example.data.ai.analyst.AnalystChatMessage
 import com.example.data.ai.analyst.AnalystChatRole
 import com.example.data.ai.analyst.AnalystContextFilter
@@ -55,6 +65,7 @@ import com.example.data.ai.analyst.AnalystStructuredCard
 import com.example.data.ai.analyst.DataAnalystOrchestrator
 import com.example.data.ai.analyst.DataAnalystSkillLoader
 import com.example.data.ai.analyst.DataAnalystSkillManifest
+import com.example.data.ai.analyst.LiveStoreToolBridge
 import com.example.data.ai.analyst.OperationalDataSnapshot
 import com.example.data.ai.analyst.ReadOnlyOperationalQueryExecutor
 import com.example.data.ai.analyst.SyncFreshnessMeta
@@ -66,6 +77,7 @@ import com.example.data.api.CustomerLoyaltyHistory
 import com.example.data.api.HomeDashboardParser
 import com.example.data.api.HomeDashboardSnapshot
 import com.example.data.api.HomePeriod
+import com.example.data.api.HomeRecentPurchaseItem
 import com.example.data.api.HomeRecentSaleItem
 import com.example.data.api.HomeReminderItem
 import com.example.data.api.ItemAdvancedDetail
@@ -82,8 +94,11 @@ import com.example.ui.components.PluLookupResult
 import com.example.ui.theme.BackdropSurface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -100,6 +115,8 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.random.Random
 
 enum class AppDestination(
@@ -149,6 +166,7 @@ enum class PurchasingTab(val label: String) {
 }
 
 enum class ItemSortOption(val label: String) {
+    NEWEST("Terbaru"),
     NAME_ASC("Nama (A–Z)"),
     NAME_DESC("Nama (Z–A)"),
     CODE_ASC("Kode"),
@@ -259,7 +277,7 @@ data class ActivePurchaseDraftSession(
     val receiveImmediately: Boolean = true,
     val supplier: String = "",
     val warehouse: String = "",
-    val paymentMethod: String = "Tempo 14 Hari",
+    val paymentMethod: String = "Tunai",
     val assignedBuyer: String = "",
     val eta: String = "27 Des 2026",
     val notes: String = "",
@@ -335,11 +353,14 @@ data class MainUiState(
     val homeCustomFromIso: String = HomeDashboardParser.todayIso(),
     val homeCustomToIso: String = HomeDashboardParser.todayIso(),
     val isHomeLoading: Boolean = false,
+    val homeRefreshingTargetLabel: String? = null,
     val homeDashboard: HomeDashboardSnapshot = HomeDashboardSnapshot.empty(),
     val homeReminders: List<HomeReminderItem> = emptyList(),
     val homeRecentSales: List<HomeRecentSaleItem> = emptyList(),
+    val homeRecentPurchases: List<HomeRecentPurchaseItem> = emptyList(),
     val rbac: RbacPermissions = RbacPermissions(),
     val pendingKartuStokCode: String? = null,
+    val pendingOpnameRack: String? = null,
     val isBulkBusy: Boolean = false,
     val settingsInitialTab: Int = 0,
     val masterTab: MasterTab = MasterTab.ITEMS,
@@ -351,11 +372,13 @@ data class MainUiState(
     val itemUnitFilter: String = "Semua", // Satuan
     val itemRackFilter: String = "Semua", // Rak
     val itemSupplierFilter: String = "Semua", // Pemasok
-    val itemStockFilter: String = "Semua", // Semua, Tersedia, Menipis, Habis
+    val itemStockFilter: String = "Semua", // Semua, Tersedia, Menipis, Habis, Perlu Restok
     val itemTypeFilter: String = "Semua", // Barang, BHP, Barang Gabungan, Jasa
     val itemConsignmentFilter: String = "Semua", // Semua, Ya, Tidak
     val itemStatusFilter: String = "Semua", // Semua, Aktif, Nonaktif
-    val itemSortOption: ItemSortOption = ItemSortOption.NAME_ASC,
+    val itemCodesFilter: Set<String> = emptySet(),
+    val itemCodesFilterLabel: String = "",
+    val itemSortOption: ItemSortOption = ItemSortOption.NEWEST,
     val selectedItemIds: Set<String> = emptySet(),
 
     // Filter & Sort: Master Pelanggan
@@ -468,7 +491,8 @@ data class MainUiState(
             itemTypeFilter != "Semua",
             itemConsignmentFilter != "Semua",
             itemStatusFilter != "Semua",
-            itemSortOption != ItemSortOption.NAME_ASC
+            itemCodesFilter.isNotEmpty(),
+            itemSortOption != ItemSortOption.NEWEST
         ).count { it }
 
     val activeCustomerFilterCount: Int
@@ -645,8 +669,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var salesDirty: Boolean = false
     private var purchasingDirty: Boolean = false
 
+    private val homePeriodCache = linkedMapOf<String, HomeDashboardCacheEntry>()
+    private var activeServerUrl: String = ""
+    private var homeCacheOwnerKey: String = ""
+    private var homeCacheDateIso: String = ""
+    private var homeRequestSeq: Long = 0L
+    private var lastRemindersFetchedAtMs: Long = 0L
+
     private companion object {
         const val TAB_REFRESH_TTL_MS = 45_000L
+        const val HOME_REMINDERS_TTL_MS = 30_000L
         const val MAX_AUTO_SEARCH_PAGES = 10
         const val SEARCH_DEBOUNCE_MS = 350L
     }
@@ -668,6 +700,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     cachedSuppliers
                 )
             }
+            activeServerUrl = HomeDashboardCacheCodec.normalizeServerUrl(saved.serverUrl)
             apiClient.updateBaseUrl(saved.serverUrl)
             if (saved.authToken.isNotBlank()) {
                 apiClient.updateToken(saved.authToken)
@@ -677,6 +710,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         saved.authRole.contains("admin", true) ||
                         saved.authRole.contains("owner", true)
                 )
+                val todayIso = HomeDashboardParser.todayIso()
+                val restored = HomeDashboardCacheCodec.decodeValidFor(
+                    rawJson = saved.homeDashboardCacheJson,
+                    expectedServerUrl = activeServerUrl,
+                    expectedUsrId = saved.authUsrId,
+                    todayIso = todayIso
+                )
+                homeCacheOwnerKey = "$activeServerUrl|${saved.authUsrId.trim()}"
+                homeCacheDateIso = todayIso
+                homePeriodCache.clear()
+                var restoredPeriod = HomePeriod.TODAY
+                var restoredFrom = HomeDashboardParser.todayIso()
+                var restoredTo = restoredFrom
+                var restoredDash = HomeDashboardSnapshot.empty()
+                var restoredReminders: List<HomeReminderItem> = emptyList()
+                var restoredRecent: List<HomeRecentSaleItem> = emptyList()
+                var restoredRecentPurchases: List<HomeRecentPurchaseItem> = emptyList()
+                if (restored != null) {
+                    homePeriodCache.putAll(restored.entriesByKey)
+                    lastRemindersFetchedAtMs = restored.remindersCachedAtEpochMs
+                    restoredReminders = restored.reminders
+                    restoredPeriod = restored.selectedPeriod
+                    restoredFrom = restored.customFromIso.ifBlank { todayIso }
+                    restoredTo = restored.customToIso.ifBlank { restoredFrom }
+                    val targetKey = HomeDashboardCacheCodec.periodKey(restoredPeriod, restoredFrom, restoredTo)
+                    val targetEntry = homePeriodCache[targetKey]
+                        ?: homePeriodCache.values.maxByOrNull { it.cachedAtEpochMs }
+                    if (targetEntry != null) {
+                        restoredPeriod = targetEntry.period
+                        restoredFrom = targetEntry.customFromIso.ifBlank { restoredFrom }
+                        restoredTo = targetEntry.customToIso.ifBlank { restoredTo }
+                        restoredDash = targetEntry.snapshot
+                        restoredRecent = targetEntry.recentSales
+                        restoredRecentPurchases = targetEntry.recentPurchases
+                    }
+                }
                 _uiState.update {
                     it.copy(
                         isAuthenticated = true,
@@ -685,7 +754,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         authUserName = saved.authDisplayName,
                         authUserRole = saved.authRole,
                         lastSyncLabel = saved.lastSyncLabel,
-                        rbac = cachedRbac
+                        rbac = cachedRbac,
+                        homePeriod = restoredPeriod,
+                        homeCustomFromIso = restoredFrom,
+                        homeCustomToIso = restoredTo,
+                        homeRefreshingTargetLabel = null,
+                        homeDashboard = restoredDash,
+                        homeReminders = restoredReminders,
+                        homeRecentSales = restoredRecent,
+                        homeRecentPurchases = restoredRecentPurchases
                     )
                 }
                 triggerSync(silent = true)
@@ -718,6 +795,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             purchasingDirty = false
             apiClient.updateToken(null)
             operational.resetOnLogout()
+            clearHomeCache(clearDisk = false)
             prefsStore.clearAuthSession()
             _uiState.update {
                 it.copy(
@@ -725,6 +803,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isLoggingIn = false,
                     isSyncing = false,
                     isHomeLoading = false,
+                    homeRefreshingTargetLabel = null,
                     isSalesLoading = false,
                     isSalesRefreshing = false,
                     isSalesLoadingMore = false,
@@ -746,6 +825,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     homeDashboard = HomeDashboardSnapshot.empty(it.homePeriod, it.homeCustomFromIso, it.homeCustomToIso),
                     homeReminders = emptyList(),
                     homeRecentSales = emptyList(),
+                    homeRecentPurchases = emptyList(),
                     rbac = RbacPermissions(),
                     purchasingMeta = KasirDtoMappers.PurchasingSummaryMeta(),
                     activeSheet = null,
@@ -779,7 +859,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             when (val result = repository.login(normalized, username.trim(), password)) {
                 is ApiResult.Success -> {
                     val session = result.data
-                    prefsStore.setServerUrl(normalized.removeSuffix("/"))
+                    val normServer = HomeDashboardCacheCodec.normalizeServerUrl(normalized)
+                    activeServerUrl = normServer
+                    clearHomeCache(clearDisk = false)
+                    homeCacheOwnerKey = "$normServer|${session.usrId.trim()}"
+                    homeCacheDateIso = HomeDashboardParser.todayIso()
+                    prefsStore.setServerUrl(normServer)
                     prefsStore.saveAuthSession(session)
                     _uiState.update {
                         it.copy(
@@ -790,6 +875,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             authUsrId = session.usrId,
                             authUserName = session.displayName,
                             authUserRole = session.role,
+                            homeRefreshingTargetLabel = null,
                             destination = AppDestination.HOME,
                             activeSheet = null
                         )
@@ -830,6 +916,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         com.example.data.api.SyncCacheState.clear()
         com.example.data.api.IdempotencyKeys.clearAll()
         operational.resetOnLogout()
+        clearHomeCache(clearDisk = false)
         viewModelScope.launch { prefsStore.clearAuthSession() }
         _uiState.update {
             it.copy(
@@ -837,6 +924,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isLoggingIn = false,
                 isSyncing = false,
                 isHomeLoading = false,
+                homeRefreshingTargetLabel = null,
                 isSalesLoading = false,
                 isSalesRefreshing = false,
                 isSalesLoadingMore = false,
@@ -859,6 +947,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 homeDashboard = HomeDashboardSnapshot.empty(it.homePeriod, it.homeCustomFromIso, it.homeCustomToIso),
                 homeReminders = emptyList(),
                 homeRecentSales = emptyList(),
+                homeRecentPurchases = emptyList(),
                 rbac = RbacPermissions(),
                 purchasingMeta = KasirDtoMappers.PurchasingSummaryMeta(),
                 activeSheet = null,
@@ -873,94 +962,292 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun currentOwnerKey(usrId: String = _uiState.value.authUsrId): String {
+        val base = activeServerUrl.ifBlank { HomeDashboardCacheCodec.normalizeServerUrl(preferences.value.serverUrl) }
+        return "$base|${usrId.trim()}"
+    }
+
+    private fun ensureHomeCacheContextValid() {
+        val owner = currentOwnerKey()
+        val today = HomeDashboardParser.todayIso()
+        if (homeCacheOwnerKey != owner || homeCacheDateIso != today) {
+            homePeriodCache.clear()
+            lastRemindersFetchedAtMs = 0L
+            homeCacheOwnerKey = owner
+            homeCacheDateIso = today
+        }
+    }
+
+    private fun clearHomeCache(clearDisk: Boolean) {
+        homeRequestSeq++
+        homePeriodCache.clear()
+        lastRemindersFetchedAtMs = 0L
+        if (clearDisk) {
+            viewModelScope.launch(Dispatchers.IO) {
+                prefsStore.saveHomeDashboardCacheJson("")
+            }
+        }
+    }
+
+    private fun persistHomeCacheAsync() {
+        val state = _uiState.value
+        val usrId = state.authUsrId.trim()
+        val server = activeServerUrl.ifBlank { HomeDashboardCacheCodec.normalizeServerUrl(preferences.value.serverUrl) }
+        if (!state.isAuthenticated || usrId.isBlank() || server.isBlank()) return
+        val bundle = HomeDashboardCacheBundle(
+            serverUrl = server,
+            usrId = usrId,
+            cachedDateIso = HomeDashboardParser.todayIso(),
+            selectedPeriod = state.homePeriod,
+            customFromIso = state.homeCustomFromIso,
+            customToIso = state.homeCustomToIso,
+            entriesByKey = homePeriodCache.toMap(),
+            reminders = state.homeReminders,
+            remindersCachedAtEpochMs = lastRemindersFetchedAtMs
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            prefsStore.saveHomeDashboardCacheJson(HomeDashboardCacheCodec.encode(bundle))
+        }
+    }
+
+    private fun invalidateHomeCacheAndRefresh() {
+        homePeriodCache.clear()
+        lastRemindersFetchedAtMs = 0L
+        refreshHomeDashboard(showLoading = false, forceRemindersRefresh = true)
+    }
+
     fun selectHomePeriod(period: HomePeriod) {
+        ensureHomeCacheContextValid()
         val state = _uiState.value
         val nextFrom = state.homeCustomFromIso.ifBlank { HomeDashboardParser.todayIso() }
         val nextTo = state.homeCustomToIso.ifBlank { HomeDashboardParser.todayIso() }
+        val targetKey = HomeDashboardCacheCodec.periodKey(period, nextFrom, nextTo)
+        val cachedEntry = homePeriodCache[targetKey]
         _uiState.update {
-            it.copy(
-                homePeriod = period,
-                homeCustomFromIso = nextFrom,
-                homeCustomToIso = nextTo,
-                homeDashboard = HomeDashboardSnapshot.empty(period, nextFrom, nextTo)
-            )
+            if (cachedEntry != null) {
+                it.copy(
+                    homePeriod = period,
+                    homeCustomFromIso = nextFrom,
+                    homeCustomToIso = nextTo,
+                    homeRefreshingTargetLabel = null,
+                    homeDashboard = cachedEntry.snapshot,
+                    homeRecentSales = cachedEntry.recentSales,
+                    homeRecentPurchases = cachedEntry.recentPurchases
+                )
+            } else {
+                val hasDisplay = it.homeDashboard.isFromServer || it.homeDashboard.isCachedSnapshot || it.homeDashboard.revenue > 0L
+                it.copy(
+                    homePeriod = period,
+                    homeCustomFromIso = nextFrom,
+                    homeCustomToIso = nextTo,
+                    homeRefreshingTargetLabel = if (hasDisplay) period.label else null,
+                    homeDashboard = if (hasDisplay) it.homeDashboard else HomeDashboardSnapshot.empty(period, nextFrom, nextTo)
+                )
+            }
         }
-        refreshHomeDashboard(showLoading = true)
+        refreshHomeDashboard(showLoading = true, forceRemindersRefresh = false)
     }
 
     fun applyHomeCustomRange(fromIso: String, toIso: String) {
+        ensureHomeCacheContextValid()
         val cleanFrom = fromIso.trim().ifBlank { HomeDashboardParser.todayIso() }
         val cleanTo = toIso.trim().ifBlank { cleanFrom }
+        val targetKey = HomeDashboardCacheCodec.periodKey(HomePeriod.CUSTOM, cleanFrom, cleanTo)
+        val cachedEntry = homePeriodCache[targetKey]
         _uiState.update {
-            it.copy(
-                homePeriod = HomePeriod.CUSTOM,
-                homeCustomFromIso = cleanFrom,
-                homeCustomToIso = cleanTo,
-                homeDashboard = HomeDashboardSnapshot.empty(HomePeriod.CUSTOM, cleanFrom, cleanTo)
-            )
+            if (cachedEntry != null) {
+                it.copy(
+                    homePeriod = HomePeriod.CUSTOM,
+                    homeCustomFromIso = cleanFrom,
+                    homeCustomToIso = cleanTo,
+                    homeRefreshingTargetLabel = null,
+                    homeDashboard = cachedEntry.snapshot,
+                    homeRecentSales = cachedEntry.recentSales,
+                    homeRecentPurchases = cachedEntry.recentPurchases
+                )
+            } else {
+                val hasDisplay = it.homeDashboard.isFromServer || it.homeDashboard.isCachedSnapshot || it.homeDashboard.revenue > 0L
+                it.copy(
+                    homePeriod = HomePeriod.CUSTOM,
+                    homeCustomFromIso = cleanFrom,
+                    homeCustomToIso = cleanTo,
+                    homeRefreshingTargetLabel = if (hasDisplay) "$cleanFrom – $cleanTo" else null,
+                    homeDashboard = if (hasDisplay) it.homeDashboard else HomeDashboardSnapshot.empty(HomePeriod.CUSTOM, cleanFrom, cleanTo)
+                )
+            }
         }
-        refreshHomeDashboard(showLoading = true)
+        refreshHomeDashboard(showLoading = true, forceRemindersRefresh = false)
     }
 
-    fun refreshHomeDashboard(showLoading: Boolean = true) {
+    fun refreshHomeDashboard(
+        showLoading: Boolean = true,
+        forceRemindersRefresh: Boolean = true
+    ): Job {
         homeJob?.cancel()
+        ensureHomeCacheContextValid()
         val state = _uiState.value
-        homeJob = viewModelScope.launch {
+        val reqSeq = ++homeRequestSeq
+        val reqPeriod = state.homePeriod
+        val reqFrom = state.homeCustomFromIso
+        val reqTo = state.homeCustomToIso
+        val reqKey = HomeDashboardCacheCodec.periodKey(reqPeriod, reqFrom, reqTo)
+        val reqWindow = HomeDashboardParser.resolveDateWindow(reqPeriod, reqFrom, reqTo)
+        val nowMs = System.currentTimeMillis()
+        val shouldFetchReminders = forceRemindersRefresh ||
+            lastRemindersFetchedAtMs == 0L ||
+            (nowMs - lastRemindersFetchedAtMs) >= HOME_REMINDERS_TTL_MS ||
+            state.homeReminders.isEmpty()
+
+        val launched = viewModelScope.launch {
             if (showLoading) _uiState.update { it.copy(isHomeLoading = true) }
-            when (
-                val res = repository.fetchHomeDashboard(
-                    period = state.homePeriod,
-                    customFromIso = state.homeCustomFromIso,
-                    customToIso = state.homeCustomToIso
-                )
-            ) {
-                is ApiResult.Success -> {
-                    _uiState.update {
-                        it.copy(
-                            isHomeLoading = false,
-                            isServerOnline = true,
-                            homeDashboard = res.data
-                        )
-                    }
-                    // Muat pengingat operasional & transaksi terbaru secara paralel
-                    launch {
-                        val remRes = operationalRepo.fetchHomeReminders()
-                        if (remRes is ApiResult.Success) {
-                            _uiState.update { it.copy(homeReminders = remRes.data) }
-                        }
-                    }
-                    launch {
-                        val recentRes = operationalRepo.fetchRecentSales(
-                            fromIso = res.data.window.fromIso,
-                            toIso = res.data.window.toIso,
-                            limit = 8
-                        )
-                        if (recentRes is ApiResult.Success) {
-                            _uiState.update { it.copy(homeRecentSales = recentRes.data) }
-                        }
+            coroutineScope {
+                val dashDef = async {
+                    repository.fetchHomeDashboard(
+                        period = reqPeriod,
+                        customFromIso = reqFrom,
+                        customToIso = reqTo
+                    )
+                }
+                val recentDef = async {
+                    operationalRepo.fetchRecentSales(
+                        fromIso = reqWindow.fromIso,
+                        toIso = reqWindow.toIso,
+                        limit = 5
+                    )
+                }
+                val recentPurchasesDef = async {
+                    operationalRepo.fetchRecentPurchases(
+                        fromIso = reqWindow.fromIso,
+                        toIso = reqWindow.toIso,
+                        limit = 5
+                    )
+                }
+                val remindersDef = async {
+                    if (shouldFetchReminders) operationalRepo.fetchHomeReminders() else null
+                }
+
+                // Segarkan pengingat secara independen begitu respons tiba
+                launch {
+                    val remRes = remindersDef.await()
+                    if (remRes is ApiResult.Success) {
+                        lastRemindersFetchedAtMs = System.currentTimeMillis()
+                        _uiState.update { it.copy(homeReminders = remRes.data) }
                     }
                 }
-                is ApiResult.Unauthorized -> {
-                    _uiState.update {
-                        it.copy(
-                            isHomeLoading = false,
-                            isServerOnline = false,
-                            homeDashboard = HomeDashboardSnapshot.empty(state.homePeriod, state.homeCustomFromIso, state.homeCustomToIso)
+
+                val dashRes = dashDef.await()
+                val recentRes = recentDef.await()
+                val recentPurchasesRes = recentPurchasesDef.await()
+                val localSalesById = sales.value.associateBy { it.id }
+                val localPoByNo = purchaseOrders.value.associateBy { it.poNumber }
+                val latestRecent = (recentRes as? ApiResult.Success)?.data?.take(5)?.map { row ->
+                    val local = localSalesById[row.id]
+                    if (row.total <= 0L && local != null && local.total > 0L) {
+                        row.copy(
+                            total = local.total,
+                            status = local.status.ifBlank { row.status },
+                            customer = local.customer.ifBlank { row.customer },
+                            method = local.method.ifBlank { row.method }
                         )
+                    } else {
+                        row
                     }
-                    handleSessionExpired()
                 }
-                is ApiResult.HttpError, is ApiResult.NetworkError -> {
-                    _uiState.update {
-                        it.copy(
-                            isHomeLoading = false,
-                            isServerOnline = false,
-                            homeDashboard = HomeDashboardSnapshot.empty(state.homePeriod, state.homeCustomFromIso, state.homeCustomToIso)
+                val latestPurchases = (recentPurchasesRes as? ApiResult.Success)?.data?.take(5)?.map { row ->
+                    val local = localPoByNo[row.id]
+                    if (row.total <= 0L && local != null && local.total > 0L) {
+                        row.copy(
+                            total = local.total,
+                            status = local.status.ifBlank { row.status },
+                            supplier = local.supplier.ifBlank { row.supplier },
+                            method = local.paymentMethod.ifBlank { row.method }
                         )
+                    } else {
+                        row
+                    }
+                }
+                if (remindersDef.isActive) {
+                    val remRes = remindersDef.await()
+                    if (remRes is ApiResult.Success) {
+                        lastRemindersFetchedAtMs = System.currentTimeMillis()
+                        _uiState.update { it.copy(homeReminders = remRes.data) }
+                    }
+                }
+
+                when (dashRes) {
+                    is ApiResult.Success -> {
+                        val existingEntry = homePeriodCache[reqKey]
+                        val resolvedRecent = latestRecent ?: existingEntry?.recentSales ?: emptyList()
+                        val resolvedPurchases = latestPurchases ?: existingEntry?.recentPurchases ?: emptyList()
+                        homePeriodCache[reqKey] = HomeDashboardCacheEntry(
+                            periodKey = reqKey,
+                            period = reqPeriod,
+                            customFromIso = reqFrom,
+                            customToIso = reqTo,
+                            snapshot = dashRes.data,
+                            recentSales = resolvedRecent,
+                            recentPurchases = resolvedPurchases,
+                            cachedAtEpochMs = dashRes.data.cachedAtEpochMs
+                        )
+                        if (reqSeq == homeRequestSeq) {
+                            _uiState.update {
+                                val switchedPeriod = it.homeDashboard.window.period != reqPeriod
+                                it.copy(
+                                    isHomeLoading = false,
+                                    isServerOnline = true,
+                                    homeRefreshingTargetLabel = null,
+                                    homeDashboard = dashRes.data,
+                                    homeRecentSales = if (latestRecent != null || switchedPeriod || it.homeRecentSales.isEmpty()) {
+                                        resolvedRecent
+                                    } else {
+                                        it.homeRecentSales
+                                    },
+                                    homeRecentPurchases = if (latestPurchases != null || switchedPeriod || it.homeRecentPurchases.isEmpty()) {
+                                        resolvedPurchases
+                                    } else {
+                                        it.homeRecentPurchases
+                                    }
+                                )
+                            }
+                        }
+                        persistHomeCacheAsync()
+                    }
+                    is ApiResult.Unauthorized -> {
+                        clearHomeCache(clearDisk = true)
+                        if (reqSeq == homeRequestSeq) {
+                            _uiState.update {
+                                it.copy(
+                                    isHomeLoading = false,
+                                    isServerOnline = false,
+                                    homeRefreshingTargetLabel = null,
+                                    homeDashboard = HomeDashboardSnapshot.empty(reqPeriod, reqFrom, reqTo)
+                                )
+                            }
+                        }
+                        handleSessionExpired()
+                    }
+                    is ApiResult.HttpError, is ApiResult.NetworkError -> {
+                        if (reqSeq == homeRequestSeq) {
+                            _uiState.update { current ->
+                                val hasValidDisplayed = current.homeDashboard.isFromServer || current.homeDashboard.isCachedSnapshot
+                                current.copy(
+                                    isHomeLoading = false,
+                                    isServerOnline = false,
+                                    homeRefreshingTargetLabel = null,
+                                    homeDashboard = if (hasValidDisplayed) {
+                                        current.homeDashboard
+                                    } else {
+                                        HomeDashboardSnapshot.empty(reqPeriod, reqFrom, reqTo)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+        homeJob = launched
+        return launched
     }
 
     private fun refreshRbacPermissions() {
@@ -1049,10 +1336,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun triggerSync(silent: Boolean = false, forceRefresh: Boolean = false) {
         syncJob?.cancel()
-        refreshHomeDashboard(showLoading = !silent)
+        val currentDash = _uiState.value.homeDashboard
+        val hasCachedHome = currentDash.isFromServer || currentDash.isCachedSnapshot || currentDash.revenue > 0L
+        val homeSyncJob = refreshHomeDashboard(
+            showLoading = !silent || !hasCachedHome || forceRefresh,
+            forceRemindersRefresh = true
+        )
         refreshRbacPermissions()
         syncJob = viewModelScope.launch {
             _uiState.update { it.copy(isSyncing = true, showConnectionBanner = true) }
+            // Prioritaskan permintaan Beranda selesai lebih dulu agar startup tidak padat koneksi
+            if (!forceRefresh) {
+                withTimeoutOrNull(1_800L) { homeSyncJob.join() }
+            }
             val stateSnapshot = _uiState.value
             when (
                 val res = repository.syncAllFromServer(
@@ -1238,6 +1534,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setStockOpnameMode(mode: StockOpnameMode) {
+        viewModelScope.launch {
+            prefsStore.setStockOpnameMode(mode)
+            showToast("Mode Stok Opname: ${mode.label}.")
+        }
+    }
+
     fun saveServerUrl(url: String) {
         val normalized = KasirApiClient.normalizeBaseUrl(url)
         if (normalized == null) {
@@ -1272,12 +1575,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveAiProviderConfig(baseUrl: String, apiKey: String, model: String) {
+    fun saveAiProviderConfig(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        tavilyApiKey: String? = null
+    ) {
         viewModelScope.launch {
-            prefsStore.saveAiProviderConfig(baseUrl, apiKey, model)
+            prefsStore.saveAiProviderConfig(baseUrl, apiKey, model, tavilyApiKey)
             _uiState.update { it.copy(aiScanNeedsConfig = false, aiScanStatusBanner = null) }
-            showToast("Konfigurasi AI SumoPod disimpan.")
+            showToast("Pengaturan Asisten AI disimpan.")
         }
+    }
+
+    fun saveTavilyApiKey(tavilyApiKey: String) {
+        val prefs = preferences.value
+        saveAiProviderConfig(
+            baseUrl = prefs.aiBaseUrl,
+            apiKey = prefs.aiApiKey,
+            model = prefs.aiModel,
+            tavilyApiKey = tavilyApiKey
+        )
     }
 
     suspend fun checkSumopodBalance(
@@ -1333,8 +1651,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             itemSearch = "", itemCategoryFilter = "Semua", itemGroupFilter = "Semua",
             itemUnitFilter = "Semua", itemRackFilter = "Semua", itemSupplierFilter = "Semua",
             itemStockFilter = "Semua", itemTypeFilter = "Semua", itemConsignmentFilter = "Semua",
-            itemStatusFilter = "Semua", itemSortOption = ItemSortOption.NAME_ASC
+            itemStatusFilter = "Semua", itemCodesFilter = emptySet(), itemCodesFilterLabel = "",
+            itemSortOption = ItemSortOption.NEWEST
         )
+    }
+
+    fun openLowStockItemsFromHome() {
+        _uiState.update {
+            it.copy(
+                masterTab = MasterTab.ITEMS,
+                itemSearch = "",
+                itemCategoryFilter = "Semua",
+                itemGroupFilter = "Semua",
+                itemUnitFilter = "Semua",
+                itemRackFilter = "Semua",
+                itemSupplierFilter = "Semua",
+                itemStockFilter = "Perlu Restok",
+                itemTypeFilter = "Semua",
+                itemConsignmentFilter = "Semua",
+                itemStatusFilter = "Semua",
+                itemCodesFilter = emptySet(),
+                itemCodesFilterLabel = "",
+                itemSortOption = ItemSortOption.STOCK_ASC,
+                activeFilterDrawer = null,
+                selectedItemIds = emptySet()
+            )
+        }
+        navigateTo(AppDestination.MASTER)
+    }
+
+    fun openExpiringItemsFromHome(codes: List<String>) {
+        val normalized = codes.map { it.trim().uppercase() }.filter { it.isNotBlank() }.toSet()
+        val hasLocalMatches = normalized.isNotEmpty() && items.value.any {
+            it.id.trim().uppercase() in normalized || it.sku.trim().uppercase() in normalized
+        }
+        if (hasLocalMatches) {
+            _uiState.update {
+                it.copy(
+                    masterTab = MasterTab.ITEMS,
+                    itemSearch = "",
+                    itemCategoryFilter = "Semua",
+                    itemGroupFilter = "Semua",
+                    itemUnitFilter = "Semua",
+                    itemRackFilter = "Semua",
+                    itemSupplierFilter = "Semua",
+                    itemStockFilter = "Semua",
+                    itemTypeFilter = "Semua",
+                    itemConsignmentFilter = "Semua",
+                    itemStatusFilter = "Semua",
+                    itemCodesFilter = normalized,
+                    itemCodesFilterLabel = "Kedaluarsa (${normalized.size} SKU)",
+                    itemSortOption = ItemSortOption.STOCK_ASC,
+                    activeFilterDrawer = null,
+                    selectedItemIds = emptySet()
+                )
+            }
+            navigateTo(AppDestination.MASTER)
+        } else {
+            navigateTo(AppDestination.INVENTORY)
+        }
     }
 
     // Quick KPI filters — Barang
@@ -2231,7 +2606,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val initialStatus = if (receiveImmediately) "Diterima" else "Menunggu"
         val resolvedPaid = when {
             jmlBayar != null -> jmlBayar.coerceIn(0L, total.coerceAtLeast(0L))
-            receiveImmediately && paymentMethod.equals("Cash", ignoreCase = true) -> total.coerceAtLeast(0L)
+            receiveImmediately && (paymentMethod.equals("Cash", ignoreCase = true) || paymentMethod.equals("Tunai", ignoreCase = true)) -> total.coerceAtLeast(0L)
             else -> 0L
         }
         val resolvedDueDate = dueDateIso.trim().ifBlank {
@@ -2315,7 +2690,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             purchasingDirty = true
             if (res.syncedRemote) {
                 refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
-                triggerSync(silent = true)
+                invalidateHomeCacheAndRefresh()
             }
         }
     }
@@ -2334,7 +2709,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 purchasingDirty = true
                 if (res.syncedRemote) {
                     refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
-                    refreshHomeDashboard(showLoading = false)
+                    invalidateHomeCacheAndRefresh()
                 }
             }
         }
@@ -2369,7 +2744,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             purchasingDirty = true
             if (res.syncedRemote) {
                 refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
-                refreshHomeDashboard(showLoading = false)
+                invalidateHomeCacheAndRefresh()
             }
         }
     }
@@ -2387,7 +2762,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 purchasingDirty = true
                 if (res.syncedRemote) {
                     refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
-                    refreshHomeDashboard(showLoading = false)
+                    invalidateHomeCacheAndRefresh()
                 }
             } else {
                 showToast("PO yang sudah diterima tidak dapat dihapus.", isWarning = true)
@@ -2420,7 +2795,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 purchasingDirty = true
                 if (res.syncedRemote) {
                     refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
-                    refreshHomeDashboard(showLoading = false)
+                    invalidateHomeCacheAndRefresh()
                 }
             } else {
                 showToast("Tidak ada PO menunggu yang dapat dihapus.", isWarning = true)
@@ -2744,6 +3119,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(pendingKartuStokCode = null) }
     }
 
+    fun openStockOpnameWithRack(rack: String?) {
+        val clean = rack?.trim()?.takeIf { it.isNotBlank() && it != "-" }
+        _uiState.update {
+            it.copy(
+                pendingOpnameRack = clean,
+                destination = AppDestination.STOCK_OPNAME
+            )
+        }
+    }
+
+    fun clearPendingOpnameRack() {
+        _uiState.update { it.copy(pendingOpnameRack = null) }
+    }
+
+    fun openPurchaseDraftFromRestock(selected: List<LowStockSuggestionRow>) {
+        if (selected.isEmpty()) {
+            showToast("Pilih minimal 1 barang untuk dibuatkan draf pembelian.", isWarning = true)
+            return
+        }
+        val itemsById = items.value.associateBy { it.id.uppercase() }
+        val draftLines = linkedMapOf<String, Int>()
+        val lineUnits = linkedMapOf<String, String>()
+        val linePrices = linkedMapOf<String, Long>()
+        selected.forEach { row ->
+            val matched = itemsById[row.kodeBarang.uppercase()]
+            val key = matched?.name?.ifBlank { row.namaBarang } ?: row.namaBarang.ifBlank { row.kodeBarang }
+            draftLines[key] = row.suggestedQty.coerceAtLeast(1)
+            val unit = row.satuan.ifBlank { matched?.unit.orEmpty() }
+            if (unit.isNotBlank()) lineUnits[key] = unit
+            val cost = row.hargaBeli.takeIf { it > 0L } ?: matched?.cost ?: 0L
+            if (cost > 0L) linePrices[key] = cost
+        }
+        val chosenSupplier = selected
+            .map { it.pemasok.trim() }
+            .firstOrNull { it.isNotBlank() && it != "-" }
+            ?: selected.firstNotNullOfOrNull { row ->
+                itemsById[row.kodeBarang.uppercase()]?.supplier?.takeIf { it.isNotBlank() && it != "-" }
+            }
+            ?: suppliers.value.firstOrNull()?.name.orEmpty()
+        val session = ActivePurchaseDraftSession(
+            receiveImmediately = true,
+            supplier = chosenSupplier,
+            warehouse = MasterLookupStore.current.defaultWarehouseName(),
+            paymentMethod = "Tunai",
+            notes = "Draf pembelian dari Usulan Restok Inventori",
+            draftLines = draftLines,
+            lineUnits = lineUnits,
+            linePrices = linePrices
+        )
+        autoSavePurchaseDraft(session, emptyMap())
+        openPurchaseEditor(
+            prefillSupplier = chosenSupplier.ifBlank { null },
+            prefillItems = draftLines,
+            defaultReceiveImmediately = true,
+            initialDraftSession = session
+        )
+        showToast("Draf pembelian (${draftLines.size} barang, Tunai) siap ditinjau.")
+    }
+
     fun openSettingsOnLoyaltyTab() {
         _uiState.update { it.copy(settingsInitialTab = 2, destination = AppDestination.SETTINGS) }
     }
@@ -2833,6 +3267,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 refreshSalesData(showLoading = false, isBackgroundRefresh = true)
+                invalidateHomeCacheAndRefresh()
             }
         }
     }
@@ -2892,6 +3327,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 refreshSalesData(showLoading = false, isBackgroundRefresh = true)
+                invalidateHomeCacheAndRefresh()
             }
         }
     }
@@ -2927,7 +3363,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             closeSheet()
             notifyMutation(res, "Cicilan hutang ${po.poNumber} sebesar ${FormatUtils.formatRupiah(amount)} dicatat.")
             purchasingDirty = true
-            if (res.syncedRemote) refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
+            if (res.syncedRemote) {
+                refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
+                invalidateHomeCacheAndRefresh()
+            }
         }
     }
 
@@ -2953,7 +3392,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             closeSheet()
             notifyMutation(res, "Pelunasan $count faktur pemasok berhasil dicatat.")
             purchasingDirty = true
-            if (res.syncedRemote) refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
+            if (res.syncedRemote) {
+                refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
+                invalidateHomeCacheAndRefresh()
+            }
         }
     }
 
@@ -3000,7 +3442,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             closeSheet()
             notifyMutation(res, "Retur penjualan dicatat & stok diperbarui.")
             salesDirty = true
-            if (res.syncedRemote) refreshSalesData(showLoading = false, isBackgroundRefresh = true)
+            if (res.syncedRemote) {
+                refreshSalesData(showLoading = false, isBackgroundRefresh = true)
+                invalidateHomeCacheAndRefresh()
+            }
         }
     }
 
@@ -3047,7 +3492,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             closeSheet()
             notifyMutation(res, "$retId dicatat & stok disesuaikan.")
             purchasingDirty = true
-            if (res.syncedRemote) refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
+            if (res.syncedRemote) {
+                refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
+                invalidateHomeCacheAndRefresh()
+            }
         }
     }
 
@@ -3083,6 +3531,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             closeSheet()
             notifyMutation(res, "Bilyet Giro ${giro.giroNumber} berhasil dicatat.")
+            if (res.syncedRemote) invalidateHomeCacheAndRefresh()
         }
     }
 
@@ -3095,6 +3544,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             closeSheet()
             notifyMutation(res, "Status Giro ${giro.giroNumber} diubah menjadi $newStatus.")
+            if (res.syncedRemote) invalidateHomeCacheAndRefresh()
         }
     }
 
@@ -3107,6 +3557,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             closeSheet()
             notifyMutation(res, "Bilyet Giro $giroNumber dihapus.")
+            if (res.syncedRemote) invalidateHomeCacheAndRefresh()
         }
     }
 
@@ -3114,6 +3565,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val found = sales.value.firstOrNull { it.id == refNumber }
         if (found != null) {
             openSheet(ActiveSheet.SaleDetail(found))
+            return
+        }
+        val recent = _uiState.value.homeRecentSales.firstOrNull { it.id == refNumber }
+        if (recent != null) {
+            val fallback = SaleEntity(
+                id = recent.id,
+                customer = recent.customer,
+                cashier = "Kasir",
+                method = recent.method,
+                status = recent.status,
+                dateIso = recent.timeLabel.take(10).ifBlank { FilterDateUtils.REFERENCE_TODAY_ISO },
+                dueDateIso = "",
+                notes = "",
+                total = recent.total,
+                paidAmount = if (recent.status.contains("Lunas", true) && !recent.status.contains("Belum", true)) recent.total else 0L,
+                discount = 0L,
+                tax = 0L,
+                itemsSummary = ""
+            )
+            openSheet(ActiveSheet.SaleDetail(fallback))
         } else {
             showToast("Nota asal $refNumber tidak ditemukan.", isWarning = true)
         }
@@ -3123,6 +3594,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val found = purchaseOrders.value.firstOrNull { it.poNumber == refNumber }
         if (found != null) {
             openSheet(ActiveSheet.PoDetail(found))
+            return
+        }
+        val recent = _uiState.value.homeRecentPurchases.firstOrNull { it.id == refNumber }
+        if (recent != null) {
+            val poStatus = when {
+                recent.status.contains("Menunggu", true) -> "Menunggu"
+                recent.status.contains("Dikirim", true) -> "Dikirim"
+                else -> "Diterima"
+            }
+            val paidAmt = when {
+                poStatus != "Diterima" -> 0L
+                recent.status.contains("Lunas", true) && !recent.status.contains("Belum", true) -> recent.total
+                else -> 0L
+            }
+            val fallback = PurchaseOrderEntity(
+                poNumber = recent.id,
+                supplier = recent.supplier,
+                warehouse = MasterLookupStore.current.defaultWarehouseName(),
+                eta = if (poStatus == "Diterima") "Diterima" else "Menunggu GRN",
+                dateIso = recent.timeLabel.take(10).ifBlank { FilterDateUtils.REFERENCE_TODAY_ISO },
+                dueDateIso = "",
+                paymentMethod = recent.method,
+                notes = "",
+                total = recent.total,
+                paidAmount = paidAmt,
+                status = poStatus,
+                itemsSummary = ""
+            )
+            openSheet(ActiveSheet.PoDetail(fallback))
         } else {
             showToast("Dokumen pembelian $refNumber tidak ditemukan.", isWarning = true)
         }
@@ -3132,6 +3632,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val res = repository.applyStockOpname(updates)
             notifyMutation(res, "Penyesuaian stok opname disimpan.")
+            if (res.syncedRemote) invalidateHomeCacheAndRefresh()
         }
     }
 
@@ -3141,10 +3642,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             clearSalesSelection()
             clearPoSelection()
             closeSheet()
+            clearHomeCache(clearDisk = true)
             if (apiClient.hasToken()) {
                 repository.clearAllLocalTables()
                 com.example.data.api.SyncCacheState.clear()
                 com.example.data.api.IdempotencyKeys.clearAll()
+                _uiState.update {
+                    it.copy(
+                        homeRefreshingTargetLabel = null,
+                        homeDashboard = HomeDashboardSnapshot.empty(it.homePeriod, it.homeCustomFromIso, it.homeCustomToIso),
+                        homeReminders = emptyList(),
+                        homeRecentSales = emptyList(),
+                        homeRecentPurchases = emptyList()
+                    )
+                }
                 showToast("Cache lokal dibersihkan, menyinkronkan ulang dari server...")
                 triggerSync(silent = false, forceRefresh = true)
             } else {
@@ -3957,7 +4468,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 purchasingDirty = true
                 if (res.syncedRemote) {
                     refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
-                    refreshHomeDashboard(showLoading = false)
+                    invalidateHomeCacheAndRefresh()
                     triggerSync(silent = true)
                 }
             }
@@ -4054,19 +4565,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateActiveGoodsReceiptDraft(draft: GoodsReceiptDraft) {
+        val checkedDraft = if (draft.source == com.example.data.ai.GoodsReceiptSource.DIRECT_RECEIPT_AI) {
+            val dup = ReceiptMultiPageMerger.detectDuplicateInvoice(
+                invoiceNumber = draft.invoiceNumber,
+                invoiceDateIso = draft.invoiceDateIso,
+                supplierName = draft.supplier.effectiveName,
+                total = draft.reportedReceiptTotal ?: draft.grandTotalFor(ReceiptMode.ACTUAL),
+                existingOrders = purchaseOrders.value
+            )
+            draft.copy(duplicateInvoiceAlert = dup)
+        } else {
+            draft
+        }
         _uiState.update { state ->
             state.copy(
                 goodsReceiptSubmitError = null,
-                activeGoodsReceiptDraft = draft,
+                activeGoodsReceiptDraft = checkedDraft,
                 activeSheet = if (state.activeSheet is ActiveSheet.GoodsReceipt) {
-                    ActiveSheet.GoodsReceipt(draft)
+                    ActiveSheet.GoodsReceipt(checkedDraft)
                 } else {
                     state.activeSheet
                 }
             )
         }
         viewModelScope.launch {
-            prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(draft))
+            prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(checkedDraft))
         }
     }
 
@@ -4081,26 +4604,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun scanReceiptPhotoForDraft(context: Context, uri: Uri, currentDraft: GoodsReceiptDraft) {
+        scanReceiptPagesForDraft(context, listOf(uri), currentDraft)
+    }
+
+    fun scanReceiptPagesForDraft(
+        context: Context,
+        uris: List<Uri>,
+        currentDraft: GoodsReceiptDraft
+    ) {
+        val cleanUris = uris.take(ReceiptImageHelper.MAX_RECEIPT_PAGES)
+        if (cleanUris.isEmpty()) return
         viewModelScope.launch {
+            val pageEntries = cleanUris.mapIndexed { idx, uri ->
+                ReceiptPageEntry(
+                    pageIndex = idx,
+                    uriString = uri.toString(),
+                    status = if (idx == 0) ReceiptPageStatus.SCANNING else ReceiptPageStatus.PENDING
+                )
+            }.toMutableList()
+
+            fun publishPages(draftBase: GoodsReceiptDraft = currentDraft) {
+                val updated = draftBase.copy(scannedPages = pageEntries.toList())
+                _uiState.update { state ->
+                    state.copy(
+                        activeGoodsReceiptDraft = updated,
+                        activeSheet = if (state.activeSheet is ActiveSheet.GoodsReceipt) {
+                            ActiveSheet.GoodsReceipt(updated)
+                        } else {
+                            state.activeSheet
+                        }
+                    )
+                }
+            }
+
             _uiState.update {
                 it.copy(
                     isAiScanningReceipt = true,
-                    aiScanStageLabel = "Mengompresi foto struk…",
+                    aiScanStageLabel = if (cleanUris.size > 1) {
+                        "Menyiapkan halaman 1 dari ${cleanUris.size}…"
+                    } else {
+                        "Menyiapkan foto struk…"
+                    },
                     aiScanStatusBanner = null,
                     aiScanNeedsConfig = false
                 )
             }
-            val compressed = ReceiptImageHelper.compressUriToBase64Jpeg(context, uri)
-            val base64 = compressed.getOrElse { err ->
-                _uiState.update {
-                    it.copy(
-                        isAiScanningReceipt = false,
-                        aiScanStageLabel = null,
-                        aiScanStatusBanner = err.message ?: "Gagal membaca foto struk. Lanjutkan input manual."
-                    )
-                }
-                return@launch
-            }
+            publishPages()
 
             val prefs = preferences.value
             val config = AiProviderConfig(
@@ -4108,44 +4657,255 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 apiKey = prefs.effectiveAiApiKey,
                 model = prefs.aiModel
             )
-            when (
+
+            // Prefetch referensi toko bersamaan dengan kompresi halaman 1 agar lebih cepat
+            val (prefetchedContext, firstCompressed) = coroutineScope {
+                val refDeferred = async {
+                    repository.buildAiReferenceContext(
+                        suppliers = suppliers.value,
+                        catalogItems = items.value
+                    )
+                }
+                val imgDeferred = async {
+                    ReceiptImageHelper.compressUriToBase64Jpeg(context, cleanUris.first())
+                }
+                refDeferred.await() to imgDeferred.await()
+            }
+
+            val parsedPages = mutableListOf<ParsedReceiptResult>()
+            var missingKeyMsg: String? = null
+            var failedPageCount = 0
+
+            for (idx in cleanUris.indices) {
+                pageEntries[idx] = pageEntries[idx].copy(status = ReceiptPageStatus.SCANNING, errorMsg = "")
+                publishPages()
+                _uiState.update {
+                    it.copy(
+                        aiScanStageLabel = if (cleanUris.size > 1) {
+                            "Membaca halaman ${idx + 1} dari ${cleanUris.size}…"
+                        } else {
+                            "Membaca nama barang, qty & harga…"
+                        }
+                    )
+                }
+
+                val compressed = if (idx == 0) {
+                    firstCompressed
+                } else {
+                    ReceiptImageHelper.compressUriToBase64Jpeg(context, cleanUris[idx])
+                }
+                val base64 = compressed.getOrElse { err ->
+                    failedPageCount += 1
+                    pageEntries[idx] = pageEntries[idx].copy(
+                        status = ReceiptPageStatus.FAILED,
+                        errorMsg = err.message ?: "Gagal memproses foto."
+                    )
+                    publishPages()
+                    continue
+                }
+
                 val outcome = repository.analyzeReceiptWithAi(
                     config = config,
                     imageBase64Jpeg = base64,
                     suppliers = suppliers.value,
                     catalogItems = items.value,
+                    prefetchedReferenceContext = prefetchedContext,
+                    includeReferenceContext = (idx == 0),
+                    pageIndex = idx,
+                    totalPages = cleanUris.size,
                     onProgress = { label ->
                         _uiState.update { it.copy(aiScanStageLabel = label) }
                     }
                 )
-            ) {
+                when (outcome) {
+                    is ReceiptParseOutcome.Success -> {
+                        parsedPages += outcome.result
+                        pageEntries[idx] = pageEntries[idx].copy(
+                            status = ReceiptPageStatus.DONE,
+                            errorMsg = "",
+                            itemCount = outcome.result.items.size
+                        )
+                        publishPages()
+                    }
+                    is ReceiptParseOutcome.MissingApiKey -> {
+                        missingKeyMsg = outcome.message
+                        pageEntries[idx] = pageEntries[idx].copy(
+                            status = ReceiptPageStatus.FAILED,
+                            errorMsg = outcome.message
+                        )
+                        publishPages()
+                        break
+                    }
+                    is ReceiptParseOutcome.InvalidJson -> {
+                        failedPageCount += 1
+                        pageEntries[idx] = pageEntries[idx].copy(
+                            status = ReceiptPageStatus.FAILED,
+                            errorMsg = outcome.message
+                        )
+                        publishPages()
+                    }
+                    is ReceiptParseOutcome.NetworkOrTimeoutError -> {
+                        failedPageCount += 1
+                        pageEntries[idx] = pageEntries[idx].copy(
+                            status = ReceiptPageStatus.FAILED,
+                            errorMsg = outcome.message
+                        )
+                        publishPages()
+                    }
+                }
+            }
+
+            if (missingKeyMsg != null) {
+                _uiState.update {
+                    it.copy(
+                        isAiScanningReceipt = false,
+                        aiScanStageLabel = null,
+                        aiScanStatusBanner = missingKeyMsg,
+                        aiScanNeedsConfig = true
+                    )
+                }
+                return@launch
+            }
+
+            if (parsedPages.isEmpty()) {
+                val firstErr = pageEntries.firstOrNull { it.status == ReceiptPageStatus.FAILED }?.errorMsg
+                    ?: "Gagal membaca foto struk. Coba ulangi atau isi manual."
+                _uiState.update {
+                    it.copy(
+                        isAiScanningReceipt = false,
+                        aiScanStageLabel = null,
+                        aiScanStatusBanner = firstErr,
+                        aiScanNeedsConfig = false
+                    )
+                }
+                return@launch
+            }
+
+            val mergedParsed = ReceiptMultiPageMerger.mergePages(parsedPages)
+            val scannedDraft = repository.buildGoodsReceiptDraftFromParsedReceipt(
+                parsed = mergedParsed,
+                catalogItems = items.value,
+                suppliers = suppliers.value,
+                warehouse = currentDraft.warehouse,
+                aiConfig = config,
+                existingOrders = purchaseOrders.value,
+                scannedPages = pageEntries.toList(),
+                onProgress = { label ->
+                    _uiState.update { it.copy(aiScanStageLabel = label) }
+                }
+            )
+            prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(scannedDraft))
+            val partialBanner = if (failedPageCount > 0) {
+                "$failedPageCount halaman gagal dibaca. Anda bisa menekan Ulangi pada halaman tersebut atau lanjut cek barang yang sudah masuk."
+            } else null
+            _uiState.update {
+                it.copy(
+                    isAiScanningReceipt = false,
+                    aiScanStageLabel = null,
+                    aiScanStatusBanner = partialBanner,
+                    aiScanNeedsConfig = false,
+                    activeGoodsReceiptDraft = scannedDraft,
+                    activeSheet = if (it.activeSheet is ActiveSheet.GoodsReceipt) {
+                        ActiveSheet.GoodsReceipt(scannedDraft)
+                    } else {
+                        it.activeSheet
+                    }
+                )
+            }
+            val msg = if (cleanUris.size > 1) {
+                "Struk ${parsedPages.size}/${cleanUris.size} halaman dibaca (${scannedDraft.lines.size} barang)."
+            } else {
+                "Struk berhasil dibaca (${scannedDraft.lines.size} barang). Periksa lalu lanjutkan."
+            }
+            showToast(msg, isWarning = failedPageCount > 0)
+        }
+    }
+
+    fun appendReceiptPageToDraft(
+        context: Context,
+        uri: Uri,
+        currentDraft: GoodsReceiptDraft
+    ) {
+        if (currentDraft.scannedPages.size >= ReceiptImageHelper.MAX_RECEIPT_PAGES) {
+            showToast("Maksimal ${ReceiptImageHelper.MAX_RECEIPT_PAGES} halaman per nota.", isWarning = true)
+            return
+        }
+        viewModelScope.launch {
+            val nextIndex = (currentDraft.scannedPages.maxOfOrNull { it.pageIndex } ?: -1) + 1
+            val pageEntry = ReceiptPageEntry(
+                pageIndex = nextIndex,
+                uriString = uri.toString(),
+                status = ReceiptPageStatus.SCANNING
+            )
+            _uiState.update {
+                it.copy(
+                    isAiScanningReceipt = true,
+                    aiScanStageLabel = "Membaca halaman tambahan ${nextIndex + 1}…",
+                    aiScanStatusBanner = null,
+                    aiScanNeedsConfig = false
+                )
+            }
+            val prefs = preferences.value
+            val config = AiProviderConfig(
+                baseUrl = prefs.aiBaseUrl,
+                apiKey = prefs.effectiveAiApiKey,
+                model = prefs.aiModel
+            )
+            val compressed = ReceiptImageHelper.compressUriToBase64Jpeg(context, uri)
+            val base64 = compressed.getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        isAiScanningReceipt = false,
+                        aiScanStageLabel = null,
+                        aiScanStatusBanner = err.message ?: "Gagal membaca foto tambahan."
+                    )
+                }
+                return@launch
+            }
+            val outcome = repository.analyzeReceiptWithAi(
+                config = config,
+                imageBase64Jpeg = base64,
+                suppliers = suppliers.value,
+                catalogItems = items.value,
+                includeReferenceContext = (currentDraft.lines.isEmpty()),
+                pageIndex = nextIndex,
+                totalPages = nextIndex + 1,
+                onProgress = { label ->
+                    _uiState.update { it.copy(aiScanStageLabel = label) }
+                }
+            )
+            when (outcome) {
                 is ReceiptParseOutcome.Success -> {
-                    val scannedDraft = repository.buildGoodsReceiptDraftFromParsedReceipt(
-                        parsed = outcome.result,
+                    val beforeCount = currentDraft.lines.size
+                    val mergedDraft = repository.appendParsedPageToDraft(
+                        currentDraft = currentDraft,
+                        parsedPage = outcome.result,
+                        pageEntry = pageEntry.copy(status = ReceiptPageStatus.DONE),
                         catalogItems = items.value,
                         suppliers = suppliers.value,
-                        warehouse = currentDraft.warehouse,
+                        existingOrders = purchaseOrders.value,
                         aiConfig = config,
                         onProgress = { label ->
                             _uiState.update { it.copy(aiScanStageLabel = label) }
                         }
                     )
-                    prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(scannedDraft))
+                    val added = (mergedDraft.lines.size - beforeCount).coerceAtLeast(0)
+                    prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(mergedDraft))
                     _uiState.update {
                         it.copy(
                             isAiScanningReceipt = false,
                             aiScanStageLabel = null,
                             aiScanStatusBanner = null,
                             aiScanNeedsConfig = false,
-                            activeGoodsReceiptDraft = scannedDraft,
+                            activeGoodsReceiptDraft = mergedDraft,
                             activeSheet = if (it.activeSheet is ActiveSheet.GoodsReceipt) {
-                                ActiveSheet.GoodsReceipt(scannedDraft)
+                                ActiveSheet.GoodsReceipt(mergedDraft)
                             } else {
                                 it.activeSheet
                             }
                         )
                     }
-                    showToast("Struk berhasil dibaca (${scannedDraft.lines.size} baris). Periksa lalu lanjutkan.")
+                    showToast("+$added barang baru ditambahkan dari halaman ${nextIndex + 1}.")
                 }
                 is ReceiptParseOutcome.MissingApiKey -> {
                     _uiState.update {
@@ -4162,8 +4922,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             isAiScanningReceipt = false,
                             aiScanStageLabel = null,
-                            aiScanStatusBanner = outcome.message,
-                            aiScanNeedsConfig = false
+                            aiScanStatusBanner = outcome.message
                         )
                     }
                 }
@@ -4172,13 +4931,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             isAiScanningReceipt = false,
                             aiScanStageLabel = null,
-                            aiScanStatusBanner = outcome.message,
-                            aiScanNeedsConfig = false
+                            aiScanStatusBanner = outcome.message
                         )
                     }
                 }
             }
         }
+    }
+
+    fun retryReceiptPageForDraft(
+        context: Context,
+        pageIndex: Int,
+        currentDraft: GoodsReceiptDraft
+    ) {
+        val target = currentDraft.scannedPages.firstOrNull { it.pageIndex == pageIndex } ?: return
+        val uri = runCatching { Uri.parse(target.uriString) }.getOrNull() ?: return
+        val strippedDraft = currentDraft.copy(
+            scannedPages = currentDraft.scannedPages.filterNot { it.pageIndex == pageIndex }
+        )
+        appendReceiptPageToDraft(context, uri, strippedDraft)
     }
 
     fun submitGoodsReceiptDraft(draft: GoodsReceiptDraft) {
@@ -4240,7 +5011,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             purchasingDirty = true
             if (res.syncedRemote) {
                 refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
-                refreshHomeDashboard(showLoading = false)
+                invalidateHomeCacheAndRefresh()
                 triggerSync(silent = true)
             }
         }
@@ -4278,6 +5049,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             purchasingDirty = true
             if (res.syncedRemote) {
                 refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
+                invalidateHomeCacheAndRefresh()
                 triggerSync(silent = true)
             }
         }
@@ -4487,19 +5259,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun openAiAssistant(initialPrompt: String? = null) {
+    fun openAiAssistant(
+        initialPrompt: String? = null,
+        startNewConversation: Boolean = false
+    ) {
         val current = _uiState.value.destination
         val origin = if (current == AppDestination.AI_ASSISTANT) {
             _uiState.value.aiAssistantOriginDestination
         } else {
             current
         }
+        if (startNewConversation) {
+            analystJob?.cancel()
+        }
         _uiState.update {
             it.copy(
                 activeSheet = null,
                 activeFilterDrawer = null,
                 aiAssistantOriginDestination = origin,
-                destination = AppDestination.AI_ASSISTANT
+                destination = AppDestination.AI_ASSISTANT,
+                analystMessages = if (startNewConversation) emptyList() else it.analystMessages,
+                isAnalystBusy = if (startNewConversation) false else it.isAnalystBusy,
+                analystProgressLabel = if (startNewConversation) null else it.analystProgressLabel
             )
         }
         if (!initialPrompt.isNullOrBlank()) {
@@ -4532,11 +5313,170 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val liveStoreToolBridge: LiveStoreToolBridge = object : LiveStoreToolBridge {
+        override suspend fun fetchLiveStoreSummary(
+            periodKey: String,
+            customFromIso: String?,
+            customToIso: String?
+        ): JSONObject {
+            val period = HomePeriod.entries.firstOrNull { it.name.equals(periodKey, ignoreCase = true) }
+                ?: HomePeriod.TODAY
+            val res = repository.fetchHomeDashboard(
+                period = period,
+                customFromIso = customFromIso.orEmpty(),
+                customToIso = customToIso.orEmpty()
+            )
+            return when (res) {
+                is ApiResult.Success -> {
+                    val d = res.data
+                    JSONObject().apply {
+                        put("source", "live_server")
+                        put("period", d.window.period.label)
+                        put("range_label", d.window.rangeLabel)
+                        put("sales_revenue_rp", d.revenue)
+                        put("sales_delta_pct", d.revenueDeltaPct ?: 0.0)
+                        put("gross_profit_rp", d.profit)
+                        put("margin_pct", d.trendMarginPct)
+                        put("transactions_count", d.txCount)
+                        put("low_stock_count", d.lowStockCount ?: 0)
+                        put("open_po_count", d.activePoCount ?: 0)
+                        put("open_po_value_rp", d.activePoValue ?: 0L)
+                        put("stock_value_rp", d.stockValue ?: 0L)
+                    }
+                }
+                else -> JSONObject()
+            }
+        }
+
+        override suspend fun fetchLiveStoreReminders(): JSONObject {
+            return when (val res = operationalRepo.fetchHomeReminders()) {
+                is ApiResult.Success -> JSONObject().apply {
+                    put("source", "live_server")
+                    put("reminders_count", res.data.size)
+                    put("reminders", JSONArray().apply {
+                        res.data.take(25).forEach { r ->
+                            put(JSONObject().apply {
+                                put("category", r.category)
+                                put("title", r.title)
+                                put("subtitle", r.subtitle)
+                                put("badge", r.badgeText)
+                                put("target_code", r.targetCode)
+                                put("is_receivable", r.isReceivable)
+                                put("is_giro", r.isGiro)
+                            })
+                        }
+                    })
+                }
+                else -> JSONObject()
+            }
+        }
+
+        override suspend fun fetchLiveWarehouseStockAndCard(
+            warehouse: String?,
+            query: String?,
+            itemCode: String?
+        ): JSONObject {
+            val stockRes = operationalRepo.fetchGudangStock(warehouse, query ?: itemCode, page = 1, limit = 20)
+            val cardRes = if (!itemCode.isNullOrBlank()) {
+                operationalRepo.fetchKartuStok(itemCode, page = 1, limit = 15)
+            } else null
+
+            val out = JSONObject()
+            if (stockRes is ApiResult.Success) {
+                out.put("source", "live_server")
+                out.put("warehouse_rows", JSONArray().apply {
+                    stockRes.data.rows.forEach { row ->
+                        put(JSONObject().apply {
+                            put("item_code", row.kodeBarang)
+                            put("item_name", row.namaBarang)
+                            put("warehouse", row.kodeGudang)
+                            put("stock", row.stokAkhir)
+                            put("unit", row.satuan)
+                        })
+                    }
+                })
+            }
+            if (cardRes is ApiResult.Success) {
+                out.put("source", "live_server")
+                out.put("stock_card_movements", JSONArray().apply {
+                    cardRes.data.rows.forEach { m ->
+                        put(JSONObject().apply {
+                            put("date", m.tanggal)
+                            put("ref", m.noTrans)
+                            put("type", m.periodeAtauJenis)
+                            put("qty_in", m.masuk)
+                            put("qty_out", m.keluar)
+                            put("balance", m.saldoAkhir)
+                        })
+                    }
+                })
+            }
+            return out
+        }
+
+        override suspend fun fetchLiveFinanceAndPromos(supplierQuery: String?): JSONObject {
+            val promosRes = operationalRepo.fetchPromos()
+            val shiftsRes = operationalRepo.fetchShifts()
+            val payablesRes = if (!supplierQuery.isNullOrBlank()) {
+                operationalRepo.fetchPayablesBySupplier(supplierQuery)
+            } else null
+
+            val out = JSONObject()
+            var hasAny = false
+            if (promosRes is ApiResult.Success) {
+                hasAny = true
+                out.put("promos_count", promosRes.data.size)
+                out.put("promos", JSONArray().apply {
+                    promosRes.data.take(15).forEach { p ->
+                        put(JSONObject().apply {
+                            put("category", p.category.label)
+                            put("title", p.namaBarang)
+                            put("target", p.kodeBarang)
+                            put("benefit", p.nilaiLabel)
+                            put("period", p.periodeLabel)
+                            put("is_active", p.isActive)
+                        })
+                    }
+                })
+            }
+            if (shiftsRes is ApiResult.Success) {
+                hasAny = true
+                out.put("shifts", JSONArray().apply {
+                    shiftsRes.data.take(10).forEach { s ->
+                        put(JSONObject().apply {
+                            put("opened_at", s.tglBuka)
+                            put("cashier", s.usrId)
+                            put("opening_cash_rp", s.saldoAwal)
+                            put("actual_cash_rp", s.tunaiAktual)
+                            put("is_open", s.isOpen)
+                        })
+                    }
+                })
+            }
+            if (payablesRes is ApiResult.Success) {
+                hasAny = true
+                out.put("supplier_payables", JSONArray().apply {
+                    payablesRes.data.take(15).forEach { ap ->
+                        put(JSONObject().apply {
+                            put("invoice_no", ap.notrans)
+                            put("supplier", supplierQuery.orEmpty())
+                            put("due_date", ap.tglSetor)
+                            put("remaining_rp", ap.sisa)
+                        })
+                    }
+                })
+            }
+            if (hasAny) out.put("source", "live_server")
+            return out
+        }
+    }
+
     fun askAiAssistant(rawQuestion: String) {
         val question = rawQuestion.trim()
         if (question.isBlank()) return
         analystJob?.cancel()
 
+        val historyBeforeTurn = _uiState.value.analystMessages
         val timeLabel = SimpleDateFormat("HH:mm", Locale.US).format(Date())
         val userMsg = AnalystChatMessage(
             id = "u_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}",
@@ -4548,7 +5488,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 analystMessages = it.analystMessages + userMsg,
                 isAnalystBusy = true,
-                analystProgressLabel = "Memeriksa data operasional..."
+                analystProgressLabel = "Memahami pertanyaan..."
             )
         }
 
@@ -4556,11 +5496,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val manifest = withContext(Dispatchers.IO) { getAnalystManifest() }
             if (manifest == null) {
                 val errCard = AnalystStructuredCard(
-                    title = "Manifest Analis Data Tidak Tersedia",
-                    modeLabel = "Lokal",
+                    title = "Asisten Belum Siap",
+                    modeLabel = "Offline",
                     isOfflineFallback = true,
-                    dataQualityAlerts = listOf("Berkas definisi skill data_analyst_pro.json tidak dapat dimuat."),
-                    verifiedFacts = "Analisis tidak dapat dijalankan karena definisi skill gagal dibaca."
+                    verifiedFacts = "Maaf, pengaturan dasar Asisten AI belum berhasil dimuat. Coba tutup dan buka kembali halaman ini."
                 )
                 val assistantMsg = AnalystChatMessage(
                     id = "a_${System.currentTimeMillis()}",
@@ -4580,11 +5519,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val prefs = preferences.value
+            val currentState = _uiState.value
             val effectiveKey = resolveEffectiveSumopodApiKey(prefs.aiApiKey, BuildConfig.SUMOPOD_API_KEY)
+            val effectiveTavilyKey = resolveEffectiveTavilyApiKey(prefs.tavilyApiKey, BuildConfig.TAVILY_API_KEY)
             val aiConfig = AiProviderConfig(
                 baseUrl = prefs.aiBaseUrl,
                 apiKey = effectiveKey,
-                model = prefs.aiModel
+                model = prefs.aiModel,
+                tavilyApiKey = effectiveTavilyKey
             )
             val snapshot = OperationalDataSnapshot(
                 items = items.value,
@@ -4595,9 +5537,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 priceHistory = purchasePriceHistory.value,
                 opnameDraftJson = prefs.stockOpnameDraftJson,
                 lookups = MasterLookupStore.current,
-                syncMeta = currentAnalystSyncMeta()
+                syncMeta = currentAnalystSyncMeta(),
+                customers = customers.value,
+                employees = employees.value,
+                bilyetGiros = bilyetGiros.value,
+                homeDashboard = currentState.homeDashboard,
+                homeReminders = currentState.homeReminders,
+                recentSales = currentState.homeRecentSales,
+                recentPurchases = currentState.homeRecentPurchases
             )
-            val activeFilter = _uiState.value.analystFilter
+            val activeFilter = currentState.analystFilter
 
             val card = runCatching {
                 analystOrchestrator.analyzeQuestion(
@@ -4606,17 +5555,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     snapshot = snapshot,
                     filter = activeFilter,
                     aiConfig = aiConfig,
+                    conversationHistory = historyBeforeTurn,
+                    liveBridge = liveStoreToolBridge,
                     onProgress = { label ->
                         _uiState.update { it.copy(analystProgressLabel = label) }
                     }
                 )
             }.getOrElse { err ->
                 AnalystStructuredCard(
-                    title = "Kendala Analisis Data",
-                    modeLabel = "Lokal",
+                    title = "Kendala Sementara",
+                    modeLabel = "Offline",
                     isOfflineFallback = true,
-                    dataQualityAlerts = listOf("Terjadi gangguan saat membaca data: ${err.message ?: "Kesalahan tidak diketahui"}"),
-                    verifiedFacts = "Tidak ada perubahan data yang dilakukan."
+                    dataQualityAlerts = listOf("Ada gangguan sementara saat membaca data (${err.message ?: "kesalahan jaringan"})."),
+                    verifiedFacts = "Maaf, saya belum bisa menyelesaikan pengecekan tadi. Data toko Anda tetap aman tanpa ada yang berubah."
                 )
             }
 

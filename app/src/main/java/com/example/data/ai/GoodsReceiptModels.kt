@@ -23,7 +23,7 @@ data class StagingSupplierDraft(
     val stagingName: String = "",
     val stagingContact: String = "",
     val stagingCity: String = "",
-    val stagingTerms: String = "Cash",
+    val stagingTerms: String = "Tunai",
     val createNewMaster: Boolean = false
 ) {
     val effectiveName: String
@@ -58,7 +58,12 @@ data class GoodsReceiptLineDraft(
     val estimatedUnitPrice: Long? = null, // null -> tampilkan "—" di Mode Estimasi
     val actualUnitPrice: Long? = null,    // null -> dapat diisi/edit di Mode Realisasi
     val sellPrice: Long = 0L,
-    val confidence: Double = 1.0
+    val confidence: Double = 1.0,
+    val matchReason: String = "",
+    val lineFlags: List<String> = emptyList(),
+    val isBonusFree: Boolean = false,
+    val lineDiscount: Long = 0L,
+    val pageIndex: Int = 0
 ) {
     val displayName: String
         get() = when {
@@ -109,7 +114,7 @@ data class GoodsReceiptDraft(
     val warehouse: String = "",
     val invoiceNumber: String = "",
     val invoiceDateIso: String = "",
-    val paymentMethod: String = "Cash",
+    val paymentMethod: String = "Tunai",
     val dueDateIso: String = "",
     val paidAmountText: String = "",
     val discount: Long = 0L,
@@ -120,7 +125,9 @@ data class GoodsReceiptDraft(
     val lines: List<GoodsReceiptLineDraft> = emptyList(),
     val reportedReceiptTotal: Long? = null,
     val aiConfidence: Double? = null,
-    val aiWarnings: List<String> = emptyList()
+    val aiWarnings: List<String> = emptyList(),
+    val scannedPages: List<ReceiptPageEntry> = emptyList(),
+    val duplicateInvoiceAlert: DuplicateInvoiceAlert? = null
 ) {
     val subtotalEstimate: Long
         get() = lines.sumOf { it.lineTotal(ReceiptMode.ESTIMATE) }
@@ -203,7 +210,7 @@ data class GoodsReceiptDraft(
         val newGrand = newDraft.grandTotalFor(ReceiptMode.ACTUAL)
         val curPaid = paidAmountText.toLongOrNull()
         val fixedPaid = when {
-            curPaid != null && curPaid in 1L..4999L && paymentMethod.equals("Cash", true) -> newGrand.toString()
+            curPaid != null && curPaid in 1L..4999L && (paymentMethod.equals("Cash", true) || paymentMethod.equals("Tunai", true)) -> newGrand.toString()
             curPaid != null && curPaid in 1L..4999L -> (curPaid * 1000L).toString()
             else -> paidAmountText
         }

@@ -140,7 +140,7 @@ fun PurchaseOrderEditorScreen(
         )
     }
     var paymentMethod by remember(sessionKey) {
-        mutableStateOf(initialSession.paymentMethod.ifBlank { "Tempo 14 Hari" })
+        mutableStateOf(initialSession.paymentMethod.ifBlank { "Tunai" })
     }
     var assignedBuyer by remember(sessionKey, buyerOptions) {
         mutableStateOf(

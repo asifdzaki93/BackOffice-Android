@@ -30,30 +30,36 @@ class SumopodReceiptParserClient(
     suspend fun parseReceiptImage(
         config: AiProviderConfig,
         imageBase64Jpeg: String,
-        referenceContext: AiReferenceContext = AiReferenceContext.EMPTY
+        referenceContext: AiReferenceContext = AiReferenceContext.EMPTY,
+        includeReferenceContext: Boolean = true,
+        pageIndex: Int = 0,
+        totalPages: Int = 1
     ): ReceiptParseOutcome = withContext(Dispatchers.IO) {
         val cleanKey = config.apiKey.trim()
         if (cleanKey.isEmpty()) {
             return@withContext ReceiptParseOutcome.MissingApiKey(
-                "API Key SumoPod belum diatur. Isi di Pengaturan AI atau lengkapi struk secara manual."
+                "Kunci AI belum diatur. Isi di Pengaturan AI atau lengkapi struk secara manual."
             )
         }
         val baseUrl = normalizeBaseUrl(config.baseUrl)
             ?: return@withContext ReceiptParseOutcome.NetworkOrTimeoutError(
-                message = "URL penyedia AI tidak valid. Gunakan protokol https:// (mis. https://ai.sumopod.com).",
+                message = "Alamat layanan AI tidak valid. Gunakan protokol https://.",
                 isTimeout = false
             )
         val model = config.model.trim().ifBlank { DEFAULT_SUMOPOD_MODEL }
         if (imageBase64Jpeg.isBlank()) {
             return@withContext ReceiptParseOutcome.InvalidJson(
-                message = "Foto struk kosong atau gagal dikompresi. Silakan ulangi foto atau isi manual."
+                message = "Foto struk kosong atau gagal diproses. Silakan ulangi foto atau isi manual."
             )
         }
 
         val payload = buildChatCompletionsPayload(
             model = model,
             imageBase64Jpeg = imageBase64Jpeg,
-            referenceContext = referenceContext
+            referenceContext = referenceContext,
+            includeReferenceContext = includeReferenceContext,
+            pageNumber = pageIndex + 1,
+            totalPages = totalPages.coerceAtLeast(1)
         )
         val endpoint = "$baseUrl/v1/chat/completions"
 
@@ -75,10 +81,19 @@ class SumopodReceiptParserClient(
                     if (response.isSuccessful) {
                         val content = extractAssistantContent(bodyStr)
                             ?: return@withContext ReceiptParseOutcome.InvalidJson(
-                                message = "Respons AI tidak berisi teks ekstraksi struk. Lanjutkan input manual.",
+                                message = "Respons AI tidak berisi hasil pembacaan struk. Silakan coba lagi atau isi manual.",
                                 rawSnippet = bodyStr.take(180)
                             )
-                        return@withContext parseReceiptJson(content)
+                        val finishReason = extractFinishReason(bodyStr)
+                        val isTruncated = finishReason.equals("length", ignoreCase = true)
+                        val parsed = parseReceiptJson(content, isTruncated = isTruncated, pageIndex = pageIndex)
+                        if (parsed is ReceiptParseOutcome.InvalidJson && isTruncated) {
+                            return@withContext ReceiptParseOutcome.InvalidJson(
+                                message = "Hasil baca halaman ${pageIndex + 1} terpotong karena struk terlalu panjang. Coba bagi menjadi 2 foto lebih dekat.",
+                                rawSnippet = parsed.rawSnippet
+                            )
+                        }
+                        return@withContext parsed
                     }
 
                     val code = response.code
@@ -171,9 +186,9 @@ class SumopodReceiptParserClient(
     }
 
     /**
-     * Tahap 2 Skil AI: Pencocokan semantik item ambigu hasil OCR terhadap kandidat Master nyata
-     * yang diambil dari server/Room. Hanya boleh memilih kode yang benar-benar ada di daftar kandidat
-     * (zero-hallucination guard).
+     * Tahap 2 Vision AI: Pencocokan semantik item ragu terhadap kandidat Master nyata
+     * yang diambil dari server/Room secara batch (maks 10 baris per panggilan).
+     * Hanya boleh memilih kode yang benar-benar ada di daftar kandidat (zero-hallucination guard).
      */
     suspend fun reconcileAmbiguousItemsWithAi(
         config: AiProviderConfig,
@@ -185,33 +200,51 @@ class SumopodReceiptParserClient(
             return@withContext emptyMap()
         }
         val model = config.model.trim().ifBlank { DEFAULT_SUMOPOD_MODEL }
-        val payload = buildReconcileCandidatesPayload(model = model, queries = queries)
-        val request = Request.Builder()
-            .url("$baseUrl/v1/chat/completions")
-            .header("Content-Type", "application/json")
-            .header("Authorization", "Bearer $cleanKey")
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
+        val combined = linkedMapOf<Int, AiCatalogMatchDecision>()
+        for (chunk in queries.chunked(10)) {
+            val payload = buildReconcileCandidatesPayload(model = model, queries = chunk)
+            val request = Request.Builder()
+                .url("$baseUrl/v1/chat/completions")
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer $cleanKey")
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
 
-        runCatching {
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use emptyMap()
-                val bodyStr = response.body?.string().orEmpty()
-                val content = extractAssistantContent(bodyStr) ?: return@use emptyMap()
-                parseReconcileDecisionsJson(content, queries)
-            }
-        }.getOrDefault(emptyMap())
+            val chunkDecisions = runCatching {
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use emptyMap()
+                    val bodyStr = response.body?.string().orEmpty()
+                    val content = extractAssistantContent(bodyStr) ?: return@use emptyMap()
+                    parseReconcileDecisionsJson(content, chunk)
+                }
+            }.getOrDefault(emptyMap())
+            combined.putAll(chunkDecisions)
+        }
+        combined
     }
 
     internal fun buildChatCompletionsPayload(
         model: String,
         imageBase64Jpeg: String,
-        referenceContext: AiReferenceContext = AiReferenceContext.EMPTY
+        referenceContext: AiReferenceContext = AiReferenceContext.EMPTY,
+        includeReferenceContext: Boolean = true,
+        pageNumber: Int = 1,
+        totalPages: Int = 1
     ): JSONObject {
-        val refBlock = formatReferenceContextForPrompt(referenceContext)
+        val refBlock = if (includeReferenceContext) {
+            formatReferenceContextForPrompt(referenceContext)
+        } else {
+            ""
+        }
         val systemPrompt = buildString {
-            appendLine("Anda adalah mesin OCR & Master-Data Specialist toko ritel Indonesia (POS/BackOffice).")
-            appendLine("Tugas Anda: ekstrak header struk dan seluruh baris barang menjadi JSON valid SAJA tanpa narasi.")
+            appendLine("Anda adalah AI Vision pembaca nota & spesialis Master Data toko ritel Indonesia.")
+            appendLine("Gunakan penalaran visual & konteks dagang untuk membaca foto struk/faktur pembelian secara sangat akurat menjadi JSON valid SAJA tanpa narasi.")
+            if (totalPages > 1) {
+                appendLine("Catatan halaman: ini adalah halaman $pageNumber dari $totalPages pada satu nota panjang. Ekstrak SEMUA baris barang yang tampak jelas pada halaman ini saja.")
+                if (pageNumber > 1) {
+                    appendLine("Header pemasok/nomor faktur boleh dikosongkan jika tidak tercetak di halaman ini. Tetap isi subtotal/diskon/pajak/total jika tercetak di bagian bawah halaman ini.")
+                }
+            }
             if (refBlock.isNotBlank()) {
                 appendLine()
                 appendLine("REFERENSI MASTER DATABASE RESMI (GUNAKAN KODE VALID DI BAWAH INI):")
@@ -223,6 +256,10 @@ class SumopodReceiptParserClient(
                 appendLine("4. unit_code: pilih HANYA kode dari daftar SATUAN (mis. PCS, DUS, BOX, KG, BTL).")
                 appendLine("5. rack_code: pilih kode dari daftar RAK jika relevan, atau \"\".")
                 appendLine("6. JANGAN pernah mengarang kode baru di luar daftar referensi di atas.")
+            } else if (referenceContext.units.isNotEmpty()) {
+                appendLine()
+                append("SATUAN VALID: ")
+                appendLine(referenceContext.units.take(25).joinToString(", ") { "${it.first}=${it.second}" })
             }
             appendLine()
             appendLine("Skema JSON wajib:")
@@ -232,7 +269,7 @@ class SumopodReceiptParserClient(
                   "supplier_name": "string nama pemasok/toko sesuai struk",
                   "matched_supplier_code": "string kode pemasok dari referensi atau kosong",
                   "invoice_number": "string nomor struk/faktur (kosong jika tidak terbaca)",
-                  "invoice_date": "YYYY-MM-DD (kosong jika tidak terbaca)",
+                  "invoice_date": "YYYY-MM-DD (ubah bulan Indonesia mis. 24 Des 2026 -> 2026-12-24; kosong jika tidak terbaca)",
                   "subtotal": number_or_null,
                   "discount": number_or_null,
                   "tax": number_or_null,
@@ -240,17 +277,19 @@ class SumopodReceiptParserClient(
                   "confidence": number_0_to_1,
                   "items": [
                     {
-                      "raw_name": "string nama barang persis seperti tercetak di struk",
-                      "clean_name": "string nama produk rapi & mudah dicari (uraikan singkatan struk mis. VNL->Vanilla, CKL->Coklat, GRG->Goreng tanpa mengubah merk/ukuran)",
+                      "raw_name": "string nama barang persis seperti tercetak di struk (jangan ubah ukuran/gramasi)",
+                      "clean_name": "string nama produk rapi & mudah dicari (uraikan singkatan struk mis. VNL->Vanilla, CKL->Coklat, GRG->Goreng, tetap pertahankan merk & ukuran)",
                       "alias": "string nama pendek/singkatan maks 25 karakter",
                       "barcode": "string barcode/PLU jika tercetak di struk atau kosong",
                       "qty": number,
-                      "unit": "string kode satuan valid dari referensi (mis. PCS/DUS/KG)",
+                      "unit": "string kode satuan valid (mis. PCS/DUS/KG/BTL)",
                       "unit_price": number_or_null,
+                      "line_discount": number_or_null,
                       "line_total": number_or_null,
-                      "division_code": "string kode divisi valid dari referensi atau kosong",
-                      "group_code": "string kode kelompok valid dari referensi atau kosong",
-                      "rack_code": "string kode rak valid dari referensi atau kosong",
+                      "is_bonus_free": false,
+                      "division_code": "string kode divisi valid atau kosong",
+                      "group_code": "string kode kelompok valid atau kosong",
+                      "rack_code": "string kode rak valid atau kosong",
                       "search_keywords": ["kata kunci 1", "kata kunci 2"],
                       "suggested_margin_pct": number_or_null,
                       "confidence": number_0_to_1
@@ -259,8 +298,14 @@ class SumopodReceiptParserClient(
                 }
                 """.trimIndent()
             )
-            appendLine("Aturan angka: gunakan INTEGER bulat Rupiah tanpa simbol Rp dan tanpa pemisah ribuan titik/koma (contoh: 20000 atau 1250000, BUKAN 20.000).")
-            appendLine("suggested_margin_pct: saran margin jual ritel wajar (mis. 10-25 untuk sembako/FMCG, 20-35 untuk snack/minuman).")
+            appendLine("ATURAN LOGIKA ANGKA & RUPIAH INDONESIA (WAJIB):")
+            appendLine("- Bedakan titik pemisah ribuan Indonesia dari desimal: \"20.000\" berarti 20000, \"1.250.000\" berarti 1250000, \"20rb\"/\"20k\" berarti 20000.")
+            appendLine("- Semua kolom uang (unit_price, line_discount, line_total, subtotal, discount, tax, total) WAJIB INTEGER Rupiah bulat tanpa simbol Rp dan tanpa titik/koma ribuan.")
+            appendLine("- Untuk qty boleh desimal dengan titik (mis. 1.5 untuk 1,5 kg). Pastikan logika hitung: qty × unit_price - line_discount ≈ line_total.")
+            appendLine("- Jika ada baris BONUS / GRATIS / FREE / Rp 0, isi is_bonus_free: true, unit_price: 0, line_total: 0.")
+            appendLine("- Jika satu barang punya diskon baris (potongan khusus baris itu), catat di line_discount dan line_total adalah nilai bersih setelah diskon.")
+            appendLine("- Jangan lewatkan baris pada struk thermal panjang atau baris yang sedikit miring/pudar; baca dari atas sampai bawah dengan teliti.")
+            appendLine("- suggested_margin_pct: saran margin jual ritel wajar (10-25 untuk sembako/FMCG, 20-35 untuk snack/minuman).")
         }.trimIndent()
 
         val userContent = JSONArray().apply {
@@ -269,7 +314,11 @@ class SumopodReceiptParserClient(
                     put("type", "text")
                     put(
                         "text",
-                        "Ekstrak header, cocokkan referensi pemasok/divisi/kelompok/satuan/rak yang valid, dan lengkapi metadata produk dari foto struk ini ke JSON."
+                        if (totalPages > 1) {
+                            "Baca foto halaman $pageNumber dari $totalPages struk pembelian ini menggunakan logika Vision AI (bedakan ribuan/desimal Indonesia, bonus Rp 0, diskon baris, dan cek perkalian qty × harga) ke JSON."
+                        } else {
+                            "Baca foto struk pembelian ini menggunakan logika Vision AI (bedakan ribuan/desimal Indonesia, bonus Rp 0, diskon baris, dan cek perkalian qty × harga), lalu keluarkan JSON lengkap."
+                        }
                     )
                 }
             )
@@ -301,7 +350,7 @@ class SumopodReceiptParserClient(
             put("model", model)
             put("messages", messages)
             put("temperature", 0.1)
-            put("max_tokens", 2200)
+            put("max_tokens", 4096)
         }
     }
 
@@ -319,6 +368,7 @@ class SumopodReceiptParserClient(
                         put("name", c.name)
                         if (c.sku.isNotBlank()) put("sku", c.sku)
                         if (c.unit.isNotBlank()) put("unit", c.unit)
+                        if (c.division.isNotBlank()) put("division", c.division)
                         if (c.lastCost > 0L) put("last_cost", c.lastCost)
                         if (c.sellPrice > 0L) put("sell_price", c.sellPrice)
                     }
@@ -338,8 +388,8 @@ class SumopodReceiptParserClient(
 
         val systemPrompt = """
             Anda adalah asisten pencocokan katalog Master Barang toko ritel Indonesia.
-            Tugas Anda: cocokkan setiap baris struk dengan kandidat Master Barang yang tersedia jika benar-benar produk yang SAMA (merk, varian rasa, dan ukuran/gramasi cocok).
-            Jika ukuran/varian berbeda atau tidak ada yang cocok, WAJIB kembalikan matched_code: null (jangan memaksakan cocok!).
+            Tugas Anda: cocokkan setiap baris struk dengan kandidat Master Barang yang tersedia HANYA jika benar-benar produk yang SAMA (merk, varian rasa, satuan, dan ukuran/gramasi cocok).
+            Jika ukuran/gramasi berbeda (mis. 500g vs 1kg), satuan berbeda (mis. DUS vs PCS), varian berbeda, atau ragu, WAJIB kembalikan matched_code: null.
             Kembalikan JSON valid SAJA dengan format:
             {
               "decisions": [
@@ -347,7 +397,7 @@ class SumopodReceiptParserClient(
                   "line_index": 0,
                   "matched_code": "KODE_DARI_KANDIDAT_ATAU_NULL",
                   "confidence": 0.0,
-                  "reason": "alasan singkat"
+                  "reason": "alasan singkat bahasa Indonesia sehari-hari"
                 }
               ]
             }
@@ -368,8 +418,17 @@ class SumopodReceiptParserClient(
             put("model", model)
             put("messages", messages)
             put("temperature", 0.0)
-            put("max_tokens", 800)
+            put("max_tokens", 1200)
         }
+    }
+
+    internal fun extractFinishReason(responseBody: String): String {
+        return runCatching {
+            val root = JSONObject(responseBody)
+            val choices = root.optJSONArray("choices") ?: return ""
+            if (choices.length() == 0) return ""
+            choices.optJSONObject(0)?.optString("finish_reason", "").orEmpty()
+        }.getOrDefault("")
     }
 
     internal fun extractAssistantContent(responseBody: String): String? {
@@ -446,20 +505,24 @@ class SumopodReceiptParserClient(
 
         /**
          * Parser JSON toleran terhadap markdown fence (```json ... ```), narasi pembuka/penutup,
-         * angka bertipe string ("Rp 15.000"), serta konsistensi qty/harga satuan/total.
+         * angka bertipe string ("Rp 15.000", "20rb"), bonus Rp 0, diskon baris, serta cek hitung baris.
          */
-        fun parseReceiptJson(rawContent: String): ReceiptParseOutcome {
+        fun parseReceiptJson(
+            rawContent: String,
+            isTruncated: Boolean = false,
+            pageIndex: Int = 0
+        ): ReceiptParseOutcome {
             val stripped = stripMarkdownAndProse(rawContent)
             if (stripped.isBlank()) {
                 return ReceiptParseOutcome.InvalidJson(
-                    message = "Respons AI tidak mengandung JSON struk yang valid.",
+                    message = "Respons AI tidak mengandung data struk yang valid.",
                     rawSnippet = rawContent.trim().take(160)
                 )
             }
             val normalizedJson = normalizeIndonesianMoneyLiteralsInJson(stripped)
             val root = runCatching { JSONObject(normalizedJson) }.getOrElse {
                 return ReceiptParseOutcome.InvalidJson(
-                    message = "Format JSON struk dari AI rusak/tidak lengkap. Silakan koreksi manual.",
+                    message = "Format hasil baca struk dari AI belum lengkap. Silakan coba lagi atau koreksi manual.",
                     rawSnippet = rawContent.trim().take(160)
                 )
             }
@@ -493,22 +556,47 @@ class SumopodReceiptParserClient(
 
                 val qty = parsePositiveQty(itemObj.opt("qty") ?: itemObj.opt("quantity") ?: itemObj.opt("jml"))
                 val unit = itemObj.optStringCompat("unit", "unit_code", "unitCode", "satuan", "uom")
+                val lineDiscount = (itemObj.optMoney("line_discount", "lineDiscount", "item_discount", "diskon_baris") ?: 0L)
+                    .coerceAtLeast(0L)
                 var unitPrice = itemObj.optMoney("unit_price", "unitPrice", "price", "harga_beli", "harga")
                 var lineTotal = itemObj.optMoney("line_total", "lineTotal", "subtotal", "amount", "total")
 
-                // Konsistensi qty x unitPrice <-> lineTotal
-                if (unitPrice == null && lineTotal != null && qty > 0.0) {
-                    unitPrice = (lineTotal / qty).roundToLong().coerceAtLeast(0L)
-                }
-                if (lineTotal == null && unitPrice != null && qty > 0.0) {
-                    lineTotal = (unitPrice * qty).roundToLong().coerceAtLeast(0L)
-                }
-                if (unitPrice != null && lineTotal != null && qty > 0.0) {
-                    val expectedLine = (unitPrice * qty).roundToLong()
-                    // Jika lineTotal sama dengan unitPrice sementara qty > 1 dan total mendukung, biarkan user review
-                    if (abs(expectedLine - lineTotal) > 100L && lineTotal > expectedLine && qty == 1.0) {
-                        unitPrice = lineTotal
+                val nameHintsBonus = BONUS_LINE_REGEX.containsMatchIn(rawName)
+                val explicitBonus = itemObj.optBoolean("is_bonus_free", false) ||
+                    itemObj.optBoolean("isBonusFree", false) ||
+                    itemObj.optBoolean("is_free", false)
+                val isBonusFree = explicitBonus ||
+                    (nameHintsBonus && (unitPrice == null || unitPrice == 0L) && (lineTotal == null || lineTotal == 0L))
+
+                val lineWarnings = mutableListOf<String>()
+                var lineMathMismatch = false
+
+                if (isBonusFree) {
+                    unitPrice = 0L
+                    lineTotal = 0L
+                    lineWarnings += "Barang bonus"
+                } else {
+                    // Konsistensi qty x unitPrice - lineDiscount <-> lineTotal
+                    if (unitPrice == null && lineTotal != null && qty > 0.0) {
+                        unitPrice = ((lineTotal + lineDiscount) / qty).roundToLong().coerceAtLeast(0L)
                     }
+                    if (lineTotal == null && unitPrice != null && qty > 0.0) {
+                        lineTotal = ((unitPrice * qty).roundToLong() - lineDiscount).coerceAtLeast(0L)
+                    }
+                    if (unitPrice != null && lineTotal != null && qty > 0.0) {
+                        val expectedLine = ((unitPrice * qty).roundToLong() - lineDiscount).coerceAtLeast(0L)
+                        if (abs(expectedLine - lineTotal) > 100L) {
+                            if (lineTotal > expectedLine && qty == 1.0 && lineDiscount == 0L) {
+                                unitPrice = lineTotal
+                            } else {
+                                lineMathMismatch = true
+                                lineWarnings += "Hitung baris selisih"
+                            }
+                        }
+                    }
+                }
+                if (lineDiscount > 0L && !isBonusFree) {
+                    lineWarnings += "Diskon baris"
                 }
 
                 val itemConfidence = itemObj.optConfidence("confidence", defaultVal = headerConfidence)
@@ -537,32 +625,44 @@ class SumopodReceiptParserClient(
                         groupCode = groupCode,
                         rackCode = rackCode,
                         searchKeywords = keywords,
-                        suggestedMarginPct = suggestedMarginPct
+                        suggestedMarginPct = suggestedMarginPct,
+                        isBonusFree = isBonusFree,
+                        lineDiscount = lineDiscount,
+                        lineMathMismatch = lineMathMismatch,
+                        lineWarnings = lineWarnings,
+                        pageIndex = pageIndex
                     )
                 )
             }
 
             if (parsedItems.isEmpty() && supplierName.isBlank() && invoiceNumber.isBlank() && total == null) {
                 return ReceiptParseOutcome.InvalidJson(
-                    message = "AI tidak menemukan item maupun informasi faktur pada gambar.",
+                    message = "AI tidak menemukan item maupun informasi faktur pada foto ini.",
                     rawSnippet = stripped.take(160)
                 )
             }
 
             val warnings = mutableListOf<String>()
+            if (isTruncated) {
+                warnings += "Sebagian baris mungkin terpotong karena struk terlalu panjang. Coba bagi menjadi 2 foto."
+            }
             if (parsedItems.isEmpty()) {
                 warnings += "Daftar barang tidak terbaca otomatis; tambahkan item secara manual."
+            }
+            val mismatchCount = parsedItems.count { it.lineMathMismatch }
+            if (mismatchCount > 0) {
+                warnings += "$mismatchCount baris punya hitungan qty × harga yang selisih dengan subtotal baris."
             }
             val linesSum = parsedItems.sumOf { it.resolvedLineTotal ?: 0L }
             val resolvedTotal = total ?: (subtotal?.minus(discount ?: 0L)?.plus(tax ?: 0L))?.coerceAtLeast(0L)
             if (resolvedTotal != null && linesSum > 0L) {
                 val expected = (linesSum - (discount ?: 0L) + (tax ?: 0L)).coerceAtLeast(0L)
                 if (abs(expected - resolvedTotal) > 500L) {
-                    warnings += "Total baris (${expected}) berbeda dengan total struk terbaca (${resolvedTotal})."
+                    warnings += "Jumlah baris ($expected) berbeda dengan total struk terbaca ($resolvedTotal)."
                 }
             }
             if (headerConfidence < 0.6) {
-                warnings += "Tingkat keyakinan OCR rendah; mohon verifikasi ulang qty dan harga."
+                warnings += "Foto agak kurang jelas; mohon cek ulang qty dan harga."
             }
 
             return ReceiptParseOutcome.Success(
@@ -579,7 +679,9 @@ class SumopodReceiptParserClient(
                         confidence = headerConfidence
                     ),
                     items = parsedItems,
-                    warnings = warnings
+                    warnings = warnings,
+                    isTruncated = isTruncated,
+                    pageIndex = pageIndex
                 )
             )
         }
@@ -668,7 +770,7 @@ class SumopodReceiptParserClient(
          */
         internal fun normalizeIndonesianMoneyLiteralsInJson(json: String): String {
             val moneyLiteralPattern = Regex(
-                """("(?:unit_price|unitPrice|line_total|lineTotal|subtotal|sub_total|discount|diskon|potongan|tax|pajak|ppn|total|grand_total|grandTotal|net_total|price|harga_beli|harga|amount)"\s*:\s*)(\d{1,3}(?:\.\d{3})+)(?=\s*[,}\]])"""
+                """("(?:unit_price|unitPrice|line_total|lineTotal|line_discount|lineDiscount|subtotal|sub_total|discount|diskon|potongan|tax|pajak|ppn|total|grand_total|grandTotal|net_total|price|harga_beli|harga|amount)"\s*:\s*)(\d{1,3}(?:\.\d{3})+)(?=\s*[,}\]])"""
             )
             return moneyLiteralPattern.replace(json) { match ->
                 val prefix = match.groupValues[1]
@@ -684,8 +786,20 @@ class SumopodReceiptParserClient(
                 is String -> {
                     val clean = raw.trim()
                     if (clean.isEmpty() || clean.equals("null", true)) return null
+                    // Shorthand Indonesia: "20k", "20rb", "20 ribu", "1.5jt", "1,5 juta"
+                    val lower = clean.lowercase(Locale.ROOT).replace(Regex("(?i)rp|idr|\\s"), "")
+                    val shortThousand = Regex("^(\\d+(?:[.,]\\d+)?)(?:k|rb|ribu)$").find(lower)
+                    if (shortThousand != null) {
+                        val n = shortThousand.groupValues[1].replace(",", ".").toDoubleOrNull()
+                        if (n != null && !n.isNaN() && n >= 0.0) return (n * 1000.0).roundToLong()
+                    }
+                    val shortMillion = Regex("^(\\d+(?:[.,]\\d+)?)(?:jt|juta)$").find(lower)
+                    if (shortMillion != null) {
+                        val n = shortMillion.groupValues[1].replace(",", ".").toDoubleOrNull()
+                        if (n != null && !n.isNaN() && n >= 0.0) return (n * 1_000_000.0).roundToLong()
+                    }
                     // Normalisasi format Rupiah "Rp 12.500", "12.500,00", "12,500", dll.
-                    val noCurrency = clean.replace(Regex("(?i)rp|idr|\\s"), "")
+                    val noCurrency = lower
                     val normalized = when {
                         // Format 12.500,50 -> buang titik ribuan, ganti koma desimal jadi titik
                         noCurrency.contains('.') && noCurrency.contains(',') && noCurrency.lastIndexOf(',') > noCurrency.lastIndexOf('.') ->
@@ -716,16 +830,55 @@ class SumopodReceiptParserClient(
             return if (parsed.isNaN() || parsed <= 0.0) 1.0 else parsed
         }
 
-        private fun normalizeIsoDate(raw: String): String {
-            val clean = raw.trim()
+        private val BONUS_LINE_REGEX = Regex("\\b(bonus|gratis|free|promo\\s*0|hadiah)\\b", RegexOption.IGNORE_CASE)
+
+        private val INDONESIAN_MONTHS = mapOf(
+            "jan" to "01", "januari" to "01", "january" to "01",
+            "feb" to "02", "februari" to "02", "february" to "02",
+            "mar" to "03", "maret" to "03", "march" to "03",
+            "apr" to "04", "april" to "04",
+            "mei" to "05", "may" to "05",
+            "jun" to "06", "juni" to "06", "june" to "06",
+            "jul" to "07", "juli" to "07", "july" to "07",
+            "agu" to "08", "ags" to "08", "agustus" to "08", "aug" to "08", "august" to "08",
+            "sep" to "09", "sept" to "09", "september" to "09",
+            "okt" to "10", "oct" to "10", "oktober" to "10", "october" to "10",
+            "nov" to "11", "nop" to "11", "november" to "11",
+            "des" to "12", "dec" to "12", "desember" to "12", "december" to "12"
+        )
+
+        internal fun normalizeIsoDate(raw: String): String {
+            val clean = raw.trim().replace(Regex("\\s+"), " ")
             if (clean.isEmpty() || clean.equals("null", true)) return ""
             if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(clean)) return clean
-            val dmy = Regex("^(\\d{1,2})[/-](\\d{1,2})[/-](\\d{4})$").find(clean)
+            // Format YYYY/MM/DD
+            val ymd = Regex("^(\\d{4})[/-](\\d{1,2})[/-](\\d{1,2})").find(clean)
+            if (ymd != null) {
+                val y = ymd.groupValues[1]
+                val m = ymd.groupValues[2].padStart(2, '0')
+                val d = ymd.groupValues[3].padStart(2, '0')
+                return if (m.toIntOrNull() in 1..12 && d.toIntOrNull() in 1..31) "$y-$m-$d" else ""
+            }
+            // Format DD/MM/YYYY atau DD/MM/YY
+            val dmy = Regex("^(\\d{1,2})[/-](\\d{1,2})[/-](\\d{2}|\\d{4})\\b").find(clean)
             if (dmy != null) {
                 val d = dmy.groupValues[1].padStart(2, '0')
                 val m = dmy.groupValues[2].padStart(2, '0')
-                val y = dmy.groupValues[3]
-                return "$y-$m-$d"
+                val rawY = dmy.groupValues[3]
+                val y = if (rawY.length == 2) "20$rawY" else rawY
+                return if (m.toIntOrNull() in 1..12 && d.toIntOrNull() in 1..31) "$y-$m-$d" else ""
+            }
+            // Format Indonesia: "24 Des 2026", "10 Agustus 26", "05-Jan-2026"
+            val dmyText = Regex("(\\d{1,2})[\\s/-]+([A-Za-z]+)[\\s/-]+(\\d{2}|\\d{4})\\b").find(clean)
+            if (dmyText != null) {
+                val d = dmyText.groupValues[1].padStart(2, '0')
+                val monthToken = dmyText.groupValues[2].lowercase(Locale.ROOT)
+                val m = INDONESIAN_MONTHS[monthToken]
+                val rawY = dmyText.groupValues[3]
+                val y = if (rawY.length == 2) "20$rawY" else rawY
+                if (m != null && d.toIntOrNull() in 1..31) {
+                    return "$y-$m-$d"
+                }
             }
             return ""
         }

@@ -46,13 +46,13 @@ data class SyncFreshnessMeta(
 ) {
     val contextSummaryLine: String
         get() = buildString {
-            append("Sumber: Room DB")
-            append(" • ")
-            append(if (lastSyncLabel.isNotBlank()) "Sinkron $lastSyncLabel" else "Belum sinkron")
-            append(" • ")
-            append(if (isOnline) "Online" else "Offline")
+            append(if (isOnline) "Terhubung ke toko" else "Mode offline")
+            if (lastSyncLabel.isNotBlank()) {
+                append(" • ")
+                append(lastSyncLabel)
+            }
             if (!activeOpnameSessionId.isNullOrBlank()) {
-                append(" • Sesi #$activeOpnameSessionId")
+                append(" • Opname #$activeOpnameSessionId")
             }
         }
 }

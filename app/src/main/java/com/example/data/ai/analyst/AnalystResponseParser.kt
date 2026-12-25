@@ -4,8 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Mengurai respons JSON terstruktur dari LLM (`data_analyst_pro`) menjadi
- * model `AnalystStructuredCard` siap render ke komponen Fluent 2.
+ * Mengurai respons JSON terstruktur atau teks percakapan dari LLM
+ * menjadi model `AnalystStructuredCard` yang bersih tanpa jargon teknis.
  */
 object AnalystResponseParser {
 
@@ -20,11 +20,17 @@ object AnalystResponseParser {
         val obj = runCatching { JSONObject(cleaned) }.getOrNull()
             ?: return buildTextFallbackCard(rawContent, defaultFilter, syncMeta, toolsUsed, isOfflineFallback)
 
-        val title = obj.optString("title", "Ringkasan Analis Data").trim().ifBlank { "Ringkasan Analis Data" }
-        val alerts = parseStringArray(obj.optJSONArray("data_quality_alerts")).toMutableList()
-        if (syncMeta.isStale && alerts.none { it.contains("sinkron", ignoreCase = true) || it.contains("stale", ignoreCase = true) }) {
-            alerts.add(0, "Data lokal belum tersinkron terbaru (${syncMeta.lastSyncLabel}); angka mencerminkan snapshot lokal terakhir.")
-        }
+        val title = sanitizeMerchantJargon(
+            obj.optString("title", "Jawaban Asisten").trim().ifBlank { "Jawaban Asisten" }
+        )
+        val alerts = parseStringArray(obj.optJSONArray("data_quality_alerts"))
+            .map(::sanitizeMerchantJargon)
+            .filter {
+                it.isNotBlank() &&
+                    !it.contains("belum tersinkron", ignoreCase = true) &&
+                    !it.contains("snapshot lokal", ignoreCase = true)
+            }
+            .toMutableList()
 
         val kpis = mutableListOf<AnalystKpiMetric>()
         obj.optJSONArray("kpis")?.let { arr ->
@@ -51,9 +57,9 @@ object AnalystResponseParser {
             sampleSizeN = (auditObj?.optInt("sample_size_n", 0) ?: 0).coerceAtLeast(0)
         )
 
-        val verifiedFacts = obj.optString("verified_facts", "").trim()
-        val estimates = obj.optString("estimates_and_projections", "").trim()
-        val recommendation = obj.optString("recommendation", "").trim()
+        val verifiedFacts = sanitizeMerchantJargon(obj.optString("verified_facts", "").trim())
+        val estimates = sanitizeMerchantJargon(obj.optString("estimates_and_projections", "").trim())
+        val recommendation = sanitizeMerchantJargon(obj.optString("recommendation", "").trim())
 
         val tableObj = obj.optJSONObject("table")
         val headers = parseStringArray(tableObj?.optJSONArray("headers"))
@@ -94,13 +100,20 @@ object AnalystResponseParser {
         val showOpnameAction = obj.optBoolean("show_opname_action", false) ||
             toolsUsed.contains("query_stock_opname_progress")
 
+        // Jika seluruh KPI bernilai 0 dan tidak ada baris tabel (misal jawaban umum/tanggal/sapaan), bersihkan strip KPI
+        val effectiveKpis = if (rows.isEmpty() && kpis.isNotEmpty() && kpis.all { isZeroOrBlankKpi(it.value) }) {
+            emptyList()
+        } else {
+            kpis
+        }
+
         return AnalystStructuredCard(
             title = title,
-            modeLabel = if (isOfflineFallback) "Lokal" else "Aktif",
+            modeLabel = if (isOfflineFallback) "Offline" else "Siap",
             isOfflineFallback = isOfflineFallback,
             isMutationRefused = false,
             dataQualityAlerts = alerts.distinct(),
-            kpis = kpis,
+            kpis = effectiveKpis,
             auditMeta = auditMeta,
             verifiedFacts = verifiedFacts,
             estimatesAndProjections = estimates,
@@ -121,12 +134,24 @@ object AnalystResponseParser {
         toolsUsed: List<String>,
         isOfflineFallback: Boolean
     ): AnalystStructuredCard {
-        val alerts = buildList {
-            if (syncMeta.isStale) add("Data lokal belum sinkron terbaru (${syncMeta.lastSyncLabel}).")
+        val cleanBody = sanitizeMerchantJargon(
+            rawText.trim()
+                .removePrefix("```markdown")
+                .removePrefix("```md")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+        ).ifBlank { "Maaf, saya belum menerima jawaban yang jelas. Silakan coba kirim ulang pertanyaan Anda." }
+
+        val alerts = if (!syncMeta.isOnline) {
+            listOf("Mode offline aktif — memakai data terakhir yang tersimpan di HP.")
+        } else {
+            emptyList()
         }
+
         return AnalystStructuredCard(
-            title = "Ringkasan Analis Data",
-            modeLabel = if (isOfflineFallback) "Lokal" else "Aktif",
+            title = "Jawaban Asisten",
+            modeLabel = if (isOfflineFallback) "Offline" else "Siap",
             isOfflineFallback = isOfflineFallback,
             dataQualityAlerts = alerts,
             auditMeta = AnalystAuditMeta(
@@ -134,9 +159,33 @@ object AnalystResponseParser {
                 activeFilters = filter.summaryLabel,
                 sampleSizeN = 0
             ),
-            verifiedFacts = rawText.trim().ifBlank { "Belum ada hasil analisis yang dapat ditampilkan." },
+            verifiedFacts = cleanBody,
             toolsUsed = toolsUsed
         )
+    }
+
+    fun isZeroOrBlankKpi(value: String): Boolean {
+        val v = value.trim().lowercase()
+        return v.isBlank() ||
+            v == "0" ||
+            v == "0%" ||
+            v == "0.0%" ||
+            v == "0,0%" ||
+            v == "rp 0" ||
+            v == "rp0" ||
+            v == "0 pcs" ||
+            v == "0 sku" ||
+            v == "-"
+    }
+
+    private fun sanitizeMerchantJargon(text: String): String {
+        if (text.isBlank()) return ""
+        return text
+            .replace(Regex("\\bRoom\\s*DB\\b", RegexOption.IGNORE_CASE), "catatan toko di HP")
+            .replace(Regex("\\bSumoPod\\s*AI\\b", RegexOption.IGNORE_CASE), "Asisten AI")
+            .replace(Regex("\\bSumoPod\\b", RegexOption.IGNORE_CASE), "Asisten AI")
+            .replace("Sumber: catatan toko di HP", "")
+            .trim()
     }
 
     private fun extractJsonObject(raw: String): String {

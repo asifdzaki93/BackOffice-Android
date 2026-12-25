@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,6 +64,7 @@ import com.example.data.LoyaltySettings
 import com.example.data.PrinterLabelSettings
 import com.example.data.ReportExporter
 import com.example.data.SettingsCatalog
+import com.example.data.StockOpnameMode
 import com.example.data.ThemePreference
 import com.example.data.ai.DEFAULT_SUMOPOD_BASE_URL
 import com.example.data.ai.DEFAULT_SUMOPOD_MODEL
@@ -109,8 +111,10 @@ fun SettingsScreen(
     onSelectLanguage: (AppLanguageOption) -> Unit,
     onToggleHighContrast: () -> Unit,
     onSelectSurface: (BackdropSurface) -> Unit,
+    onSelectOpnameMode: (StockOpnameMode) -> Unit = {},
     onSaveServerUrl: (String) -> Unit,
     onSaveAiConfig: (baseUrl: String, apiKey: String, model: String) -> Unit = { _, _, _ -> },
+    onSaveTavilyApiKey: (String) -> Unit = {},
     onCheckSumopodBalance: (suspend (baseUrl: String, apiKey: String, model: String) -> Result<SumopodBalanceInfo>)? = null,
     onSavePrinterSettings: (PrinterLabelSettings) -> Unit,
     onSaveLoyaltySettings: (LoyaltySettings) -> Unit,
@@ -153,8 +157,10 @@ fun SettingsScreen(
                     onSelectLanguage = onSelectLanguage,
                     onToggleHighContrast = onToggleHighContrast,
                     onSelectSurface = onSelectSurface,
+                    onSelectOpnameMode = onSelectOpnameMode,
                     onSaveServerUrl = onSaveServerUrl,
                     onSaveAiConfig = onSaveAiConfig,
+                    onSaveTavilyApiKey = onSaveTavilyApiKey,
                     onCheckSumopodBalance = onCheckSumopodBalance
                 )
 
@@ -180,8 +186,10 @@ private fun AppearanceSettingsTab(
     onSelectLanguage: (AppLanguageOption) -> Unit,
     onToggleHighContrast: () -> Unit,
     onSelectSurface: (BackdropSurface) -> Unit,
+    onSelectOpnameMode: (StockOpnameMode) -> Unit,
     onSaveServerUrl: (String) -> Unit,
     onSaveAiConfig: (baseUrl: String, apiKey: String, model: String) -> Unit,
+    onSaveTavilyApiKey: (String) -> Unit,
     onCheckSumopodBalance: (suspend (baseUrl: String, apiKey: String, model: String) -> Result<SumopodBalanceInfo>)?
 ) {
     val colors = FluentTheme.colors
@@ -190,13 +198,17 @@ private fun AppearanceSettingsTab(
     var aiBaseUrlDraft by remember(prefs.aiBaseUrl) { mutableStateOf(prefs.aiBaseUrl) }
     var aiModelDraft by remember(prefs.aiModel) { mutableStateOf(prefs.aiModel) }
     var aiKeyDraft by remember(prefs.aiApiKey) { mutableStateOf(prefs.aiApiKey) }
+    var tavilyKeyDraft by remember(prefs.tavilyApiKey) { mutableStateOf(prefs.tavilyApiKey) }
     var showAiKey by remember { mutableStateOf(false) }
+    var showTavilyKey by remember { mutableStateOf(false) }
     var isCheckingBalance by remember { mutableStateOf(false) }
     var aiBalanceMessage by remember { mutableStateOf<Pair<InfoBarSeverity, String>?>(null) }
     var languageChangedBanner by remember { mutableStateOf(false) }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("settings_appearance_list"),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -345,6 +357,82 @@ private fun AppearanceSettingsTab(
         item {
             FluentCard {
                 Text(
+                    text = "STOK OPNAME",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.semantics { heading() }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Pilih tampilan stok sistem saat pekerja menghitung barang di rak.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.inputBackground,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        StockOpnameMode.entries.forEach { mode ->
+                            val selected = prefs.stockOpnameMode == mode
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .heightIn(min = 42.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { if (!selected) onSelectOpnameMode(mode) }
+                                    .testTag("settings_opname_mode_${mode.name.lowercase()}"),
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) colors.cardBackground else Color.Transparent,
+                                border = if (selected) BorderStroke(0.75.dp, colors.cardBorder) else null
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FluentIcon(
+                                        resId = if (mode == StockOpnameMode.OPEN) FluentIcons.Eye else FluentIcons.EyeOff,
+                                        contentDescription = null,
+                                        tint = if (selected) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (selected) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = prefs.stockOpnameMode.subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        item {
+            FluentCard {
+                Text(
                     text = "UMUM & KONEKSI API",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
@@ -463,6 +551,39 @@ private fun AppearanceSettingsTab(
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
+                val tavilyStatusLabel = when {
+                    prefs.isTavilyKeyFromSecrets ->
+                        "Kunci Pencarian Web Tavily (Aktif dari Secrets: ${SumopodReceiptParserClient.maskApiKey(prefs.effectiveTavilyApiKey)})"
+                    prefs.tavilyApiKey.isNotBlank() ->
+                        "Kunci Pencarian Web Tavily (Aktif: ${SumopodReceiptParserClient.maskApiKey(prefs.tavilyApiKey)})"
+                    else ->
+                        "Kunci Pencarian Web Tavily (Opsional)"
+                }
+                FluentFieldLabel(text = tavilyStatusLabel)
+                Spacer(modifier = Modifier.height(4.dp))
+                FluentTextBox(
+                    value = tavilyKeyDraft,
+                    onValueChange = { tavilyKeyDraft = it },
+                    placeholder = if (prefs.isTavilyKeyFromSecrets) {
+                        "Terisi otomatis dari Secrets (isi untuk ganti)"
+                    } else {
+                        "tvly-... (opsional untuk cari info internet)"
+                    },
+                    leadingIcon = FluentIcons.Search,
+                    visualTransformation = if (showTavilyKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingContent = {
+                        IconButton(onClick = { showTavilyKey = !showTavilyKey }) {
+                            FluentIcon(
+                                resId = if (showTavilyKey) FluentIcons.EyeOff else FluentIcons.Eye,
+                                contentDescription = if (showTavilyKey) "Sembunyikan Kunci Web Search" else "Tampilkan Kunci Web Search",
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_tavily_api_key_input")
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -472,7 +593,8 @@ private fun AppearanceSettingsTab(
                         leadingIcon = FluentIcons.Save,
                         onClick = {
                             onSaveAiConfig(aiBaseUrlDraft, aiKeyDraft, aiModelDraft)
-                            aiBalanceMessage = InfoBarSeverity.SUCCESS to "Konfigurasi AI SumoPod disimpan."
+                            onSaveTavilyApiKey(tavilyKeyDraft)
+                            aiBalanceMessage = InfoBarSeverity.SUCCESS to "Pengaturan Asisten AI disimpan."
                         },
                         modifier = Modifier
                             .weight(1f)

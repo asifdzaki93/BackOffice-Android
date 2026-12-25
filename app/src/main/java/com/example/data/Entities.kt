@@ -40,8 +40,74 @@ data class MasterItemEntity(
     val tier3Price: Long = 0L,
     val isConsignment: Boolean = false,
     val isActive: Boolean = true,
-    val promoQtyNote: String = ""
-)
+    val promoQtyNote: String = "",
+    val createdAtIso: String = ""
+) {
+    companion object {
+        val newestComparator: Comparator<MasterItemEntity> = Comparator { a, b ->
+            val tsCmp = sortableTimestampKey(b.createdAtIso).compareTo(sortableTimestampKey(a.createdAtIso))
+            if (tsCmp != 0) return@Comparator tsCmp
+            val pluCmp = compareNaturalCode(b.id, a.id)
+            if (pluCmp != 0) return@Comparator pluCmp
+            a.name.lowercase(java.util.Locale.US).compareTo(b.name.lowercase(java.util.Locale.US))
+        }
+
+        private fun sortableTimestampKey(raw: String): String {
+            val t = raw.trim()
+            if (t.isEmpty() || t.startsWith("0001-01-01")) return ""
+            val normalized = t.replace(' ', 'T')
+            val dtMatch = Regex("^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2})?)").find(normalized)
+            if (dtMatch != null) {
+                val base = dtMatch.groupValues[1]
+                return if (base.length == 16) "$base:00" else base
+            }
+            val dateMatch = Regex("^(\\d{4}-\\d{2}-\\d{2})").find(normalized)
+            if (dateMatch != null) {
+                return "${dateMatch.groupValues[1]}T00:00:00"
+            }
+            return normalized
+        }
+
+        internal fun compareNaturalCode(first: String, second: String): Int {
+            val a = first.trim()
+            val b = second.trim()
+            var i = 0
+            var j = 0
+            while (i < a.length && j < b.length) {
+                val ca = a[i]
+                val cb = b[j]
+                if (ca.isDigit() && cb.isDigit()) {
+                    val aStart = i
+                    while (i < a.length && a[i].isDigit()) i++
+                    val bStart = j
+                    while (j < b.length && b[j].isDigit()) j++
+
+                    var aSig = aStart
+                    while (aSig < i && a[aSig] == '0') aSig++
+                    var bSig = bStart
+                    while (bSig < j && b[bSig] == '0') bSig++
+
+                    val aSigLen = i - aSig
+                    val bSigLen = j - bSig
+                    if (aSigLen != bSigLen) return aSigLen.compareTo(bSigLen)
+
+                    for (k in 0 until aSigLen) {
+                        val cmp = a[aSig + k].compareTo(b[bSig + k])
+                        if (cmp != 0) return cmp
+                    }
+                    val rawLenCmp = (i - aStart).compareTo(j - bStart)
+                    if (rawLenCmp != 0) return rawLenCmp
+                } else {
+                    val cmp = ca.lowercaseChar().compareTo(cb.lowercaseChar())
+                    if (cmp != 0) return cmp
+                    i++
+                    j++
+                }
+            }
+            return a.length.compareTo(b.length)
+        }
+    }
+}
 
 @Entity(tableName = "customers")
 data class CustomerEntity(
@@ -215,7 +281,7 @@ data class PurchaseOrderEntity(
     val eta: String,
     val dateIso: String = "",
     val dueDateIso: String = "",
-    val paymentMethod: String = "Tempo 14 Hari",
+    val paymentMethod: String = "Tunai",
     val notes: String = "",
     val total: Long,
     val paidAmount: Long = 0L,
@@ -238,6 +304,43 @@ data class PurchaseOrderEntity(
             paidAmount > 0L -> "Sebagian"
             else -> "Belum Lunas"
         }
+
+    val isPayable: Boolean
+        get() = status == "Diterima" && (
+            remainingDebt > 0L ||
+                !isImmediateCashOrNonDebtMethod(paymentMethod)
+            )
+
+    companion object {
+        fun isImmediateCashOrNonDebtMethod(rawMethod: String): Boolean {
+            val m = rawMethod.trim().lowercase(java.util.Locale.US)
+            if (m.isEmpty()) return true
+            val isCreditTerm = m.contains("tempo") ||
+                m.contains("kredit") ||
+                (m.contains("credit") && !m.contains("credit card")) ||
+                m.contains("hutang") ||
+                m.contains("utang") ||
+                m.contains("cicil") ||
+                m.contains("angsuran") ||
+                m.contains("giro") ||
+                m.contains("bilyet") ||
+                m.contains("termin") ||
+                Regex("\\b(bg|net)\\b").containsMatchIn(m) ||
+                Regex("\\b\\d+\\s*hari\\b").containsMatchIn(m)
+            if (isCreditTerm) return false
+            return m.contains("tunai") ||
+                m.contains("cash") ||
+                m.contains("kontan") ||
+                m.contains("transfer") ||
+                m == "tf" ||
+                m.contains("qris") ||
+                m.contains("debit") ||
+                m.contains("edc") ||
+                m.contains("ewallet") ||
+                m.contains("e-wallet") ||
+                m.contains("belum grn")
+        }
+    }
 }
 
 @Entity(tableName = "transaction_returns")

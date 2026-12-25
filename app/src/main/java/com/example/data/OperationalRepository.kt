@@ -25,8 +25,11 @@ import com.example.data.api.EmployeePointAdjustRequest
 import com.example.data.api.ExtendExpiredRequest
 import com.example.data.api.FlexibleJson
 import com.example.data.api.GudangStockRow
+import com.example.data.api.HomeDashboardParser
+import com.example.data.api.HomeRecentPurchaseItem
 import com.example.data.api.HomeRecentSaleItem
 import com.example.data.api.HomeReminderItem
+import com.example.data.api.InventoryOverviewSummary
 import com.example.data.api.ItemAdvancedDetail
 import com.example.data.api.ItemPricingRequest
 import com.example.data.api.ItemsExportPdfRequest
@@ -70,6 +73,8 @@ import com.example.data.api.safeJsonCall
 import com.example.data.api.safePdfCall
 import com.example.ui.FormatUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -257,34 +262,239 @@ class OperationalRepository(
         }
     }
 
-    suspend fun fetchRecentSales(fromIso: String?, toIso: String?, limit: Int = 8): ApiResult<List<HomeRecentSaleItem>> = withContext(Dispatchers.Default) {
-        val res = safeJsonCall { apiClient.api.getSales(from = fromIso, to = toIso, page = 1, limit = limit) }
+    suspend fun fetchRecentSales(
+        fromIso: String?,
+        toIso: String?,
+        limit: Int = 5
+    ): ApiResult<List<HomeRecentSaleItem>> = withContext(Dispatchers.Default) {
+        val fetchLimit = (limit * 2).coerceAtLeast(10)
+        val res = safeJsonCall { apiClient.api.getSales(from = fromIso, to = toIso, page = 1, limit = fetchLimit) }
         when (res) {
             is ApiResult.Success -> {
-                val rows = FlexibleJson.extractArray(res.data, "sales", "items", "data").take(limit).map { n ->
-                    val id = n.str("NOTRANS", "notrans", "id", default = "-")
-                    val rawDate = n.str("TGL_TRANS", "tglTrans", "tanggal", "date")
-                    val timeLabel = rawDate.replace("T", " ").take(16).ifBlank { "-" }
-                    val customer = n.str("NAMA_PELANGGAN", "customer", "pelanggan", default = "Umum")
-                    val method = n.str("CARA_BAYAR", "caraBayar", "method", default = "Tunai")
-                    val total = n.lng("TOTAL", "grandTotal", "total")
-                    val sisa = n.lng("SISA", "sisaPiutang", "remaining")
-                    val status = n.str("STATUS_BAYAR", "status", default = if (sisa > 0) "Belum Lunas" else "Lunas")
-                    HomeRecentSaleItem(
-                        id = id,
-                        timeLabel = timeLabel,
-                        customer = customer,
-                        method = method,
-                        status = status,
-                        total = total
-                    )
-                }
+                val rows = parseRecentSalesFromRaw(res.data, limit)
                 ApiResult.Success(rows)
             }
             is ApiResult.Unauthorized -> res
             is ApiResult.HttpError -> res
             is ApiResult.NetworkError -> res
         }
+    }
+
+    suspend fun fetchRecentPurchases(
+        fromIso: String?,
+        toIso: String?,
+        limit: Int = 5
+    ): ApiResult<List<HomeRecentPurchaseItem>> = withContext(Dispatchers.Default) {
+        val fetchLimit = (limit * 2).coerceAtLeast(10)
+        val res = safeJsonCall {
+            apiClient.api.getPurchaseReceipts(
+                status = "all",
+                from = fromIso,
+                to = toIso,
+                page = 1,
+                limit = fetchLimit
+            )
+        }
+        when (res) {
+            is ApiResult.Success -> {
+                val rows = parseRecentPurchasesFromRaw(res.data, limit)
+                ApiResult.Success(rows)
+            }
+            is ApiResult.Unauthorized -> res
+            is ApiResult.HttpError -> res
+            is ApiResult.NetworkError -> res
+        }
+    }
+
+    internal fun parseRecentSalesFromRaw(rawJson: String, limit: Int = 5): List<HomeRecentSaleItem> {
+        data class ParsedSale(val item: HomeRecentSaleItem, val sortKey: String)
+        val parsed = FlexibleJson.extractArray(rawJson, "sales", "penjualan", "items", "data").mapNotNull { n ->
+            val id = n.str("notrans", "noTrans", "noFaktur", "invoice", "id", default = "").trim()
+            if (id.isBlank() || com.example.data.api.BundleAndReturnRules.isReturnSalesId(id)) return@mapNotNull null
+
+            val rawDateTime = n.str("tglTrans", "tanggal", "tgl", "date", "createdAt", default = "")
+            val sortDate = n.isoDateTime("tglTrans", "tanggal", "tgl", "date", "createdAt", default = "")
+                .ifBlank { n.isoDate("tglTrans", "tanggal", "tgl", "date", "createdAt", default = "") }
+            val timeLabel = rawDateTime.replace("T", " ").trim().take(16).ifBlank {
+                sortDate.replace("T", " ").take(16).ifBlank { "-" }
+            }
+            val customer = n.str("namaPelanggan", "pelanggan", "customer", "kodePelanggan", default = "Umum")
+                .ifBlank { "Umum" }
+            val method = n.str("caraBayar", "metodeBayar", "payment", "method", default = "Tunai")
+                .ifBlank { "Tunai" }
+
+            val headerTotal = n.lng(
+                "totalAkhir", "totalTrans", "grandTotal", "totalNet", "totalJual",
+                "total", "netTotal", "totalBayar", "totalHarga", "nilaiNota",
+                default = 0L
+            ).coerceAtLeast(0L)
+            val subtotal = n.lng("subtotal", "subTotal", "totalBruto", default = 0L).coerceAtLeast(0L)
+            val discount = n.lng("potongan", "diskon", "totalDiskon", "discount", default = 0L).coerceAtLeast(0L)
+            val tax = n.lng("pajak", "ppn", "biayaLain", "tax", default = 0L).coerceAtLeast(0L)
+            val lineSum = n.array("items", "details", "detil", "barang").sumOf { line ->
+                val lineTotal = line.lng("subtotal", "subTotal", "total", "jumlahHarga", default = 0L)
+                if (lineTotal > 0L) {
+                    lineTotal
+                } else {
+                    val qty = line.dbl("qty", "jumlah", "jml", default = 0.0)
+                    val price = line.lng("harga", "hargaJual", "price", default = 0L)
+                    kotlin.math.round(qty * price).toLong().coerceAtLeast(0L)
+                }
+            }
+            val remaining = n.lng("sisaKredit", "sisa", "sisaPiutang", "remainingBalance", "remaining", default = -1L)
+            val rawPaid = n.lng("jmlBayar", "dibayar", "terbayar", "paidAmount", "paid", default = -1L)
+            val nonCashPaid = n.lng("nilaiKartu", default = 0L).coerceAtLeast(0L) +
+                n.lng("nilaiVoucher", default = 0L).coerceAtLeast(0L) +
+                n.lng("nilaiPoin", default = 0L).coerceAtLeast(0L)
+            val paidPlusRemaining = (rawPaid.coerceAtLeast(0L) + nonCashPaid + remaining.coerceAtLeast(0L)).coerceAtLeast(0L)
+
+            val total = when {
+                headerTotal > 0L -> headerTotal
+                subtotal > 0L -> (subtotal - discount + tax).coerceAtLeast(0L)
+                lineSum > 0L -> (lineSum - discount + tax).coerceAtLeast(0L)
+                paidPlusRemaining > 0L -> paidPlusRemaining
+                else -> 0L
+            }
+
+            val rawStatus = n.str("statusBayar", "paymentStatus", "status", default = "")
+            val statusTerbayar = n.bool("statusTerbayar", default = false)
+            val totalKredit = n.lng("totalKredit", default = -1L)
+            val isExplicitUnpaid = rawStatus.contains("belum", true) || rawStatus.contains("unpaid", true)
+            val isVoid = rawStatus.contains("batal", true) || rawStatus.contains("void", true)
+            val status = when {
+                isVoid -> "Batal"
+                statusTerbayar -> "Lunas"
+                remaining == 0L && total > 0L -> "Lunas"
+                remaining > 0L -> "Belum Lunas"
+                rawPaid >= 0L && total > 0L && (rawPaid + nonCashPaid) >= total -> "Lunas"
+                isExplicitUnpaid -> "Belum Lunas"
+                totalKredit > 0L && rawPaid in 0L until total -> "Belum Lunas"
+                rawStatus.isNotBlank() -> rawStatus
+                else -> "Lunas"
+            }
+
+            ParsedSale(
+                item = HomeRecentSaleItem(
+                    id = id,
+                    timeLabel = timeLabel,
+                    customer = customer,
+                    method = method,
+                    status = status,
+                    total = total
+                ),
+                sortKey = sortDate
+            )
+        }
+        return parsed
+            .sortedWith(
+                compareByDescending<ParsedSale> { it.sortKey }
+                    .thenByDescending { it.item.id }
+            )
+            .take(limit)
+            .map { it.item }
+    }
+
+    internal fun parseRecentPurchasesFromRaw(rawJson: String, limit: Int = 5): List<HomeRecentPurchaseItem> {
+        data class ParsedPurchase(val item: HomeRecentPurchaseItem, val sortKey: String)
+        val lookups = MasterLookupStore.current
+        val parsed = FlexibleJson.extractArray(rawJson, "receipts", "orders", "purchases", "items", "data").mapNotNull { n ->
+            val poNo = n.str("notrans", "noTrans", "poNumber", "noFaktur", "id", default = "").trim()
+            if (poNo.isBlank() || com.example.data.api.BundleAndReturnRules.isReturnPurchaseId(poNo)) return@mapNotNull null
+
+            val rawDateTime = n.str("tglTrans", "tanggal", "tgl", "date", "createdAt", default = "")
+            val sortDate = n.isoDateTime("tglTrans", "tanggal", "tgl", "date", "createdAt", default = "")
+                .ifBlank { n.isoDate("tglTrans", "tanggal", "tgl", "date", "createdAt", default = "") }
+            val timeLabel = rawDateTime.replace("T", " ").trim().take(16).ifBlank {
+                sortDate.replace("T", " ").take(16).ifBlank { "-" }
+            }
+
+            val rawSup = n.str("namaPemasok", "pemasok", "supplier", "kodePemasok", default = "")
+            val supplier = lookups.resolveSupplierName(rawSup, fallback = "Pemasok").ifBlank { "Pemasok" }
+
+            val headerTotal = n.lng(
+                "totalTrans", "totalAkhir", "grandTotal", "totalBeli", "total", "netTotal", "totalBayar", "nilaiNota",
+                default = 0L
+            ).coerceAtLeast(0L)
+            val subtotal = n.lng("subtotal", "subTotal", "totalBruto", default = 0L).coerceAtLeast(0L)
+            val discount = n.lng("potongan", "diskon", "totalDiskon", "discount", default = 0L).coerceAtLeast(0L)
+            val biayaLain = n.lng("biayaLain", "pajak", "ppn", "tax", default = 0L).coerceAtLeast(0L)
+            val lineSum = n.array("items", "details", "detil", "barang").sumOf { line ->
+                val lineTotal = line.lng("subtotal", "subTotal", "total", "jumlahHarga", default = 0L)
+                if (lineTotal > 0L) {
+                    lineTotal
+                } else {
+                    val qty = line.dbl("qty", "jumlah", "jml", default = 0.0)
+                    val cost = line.lng("harga", "hargaBeli", "cost", default = 0L)
+                    kotlin.math.round(qty * cost).toLong().coerceAtLeast(0L)
+                }
+            }
+            val remaining = n.lng("sisa", "sisaHutang", "remainingDebt", default = -1L)
+            val rawPaid = n.lng("jmlBayar", "dibayar", "terbayar", "paidAmount", default = -1L)
+            val total = when {
+                headerTotal > 0L -> headerTotal
+                subtotal > 0L -> (subtotal - discount + biayaLain).coerceAtLeast(0L)
+                lineSum > 0L -> (lineSum - discount + biayaLain).coerceAtLeast(0L)
+                rawPaid > 0L && remaining >= 0L -> (rawPaid + remaining).coerceAtLeast(0L)
+                rawPaid > 0L -> rawPaid
+                else -> 0L
+            }
+
+            val rawStatus = n.str("status", "statusPo", "jenis", default = "")
+            val hasStatusBeli = n.hasAny("statusBeli")
+            val isNullStatusBeli = !hasStatusBeli &&
+                (n.raw.has("STATUS_BELI") || n.raw.has("status_beli") || n.raw.has("statusBeli"))
+            val isOrderOnly = n.bool("isOrderOnly", "isOrder", default = false) ||
+                rawStatus.contains("order", true) || rawStatus.contains("menunggu", true) || rawStatus.contains("pending", true)
+            val receiveStatus = when {
+                hasStatusBeli -> if (n.int("statusBeli", default = 0) == 1) "Diterima" else "Menunggu"
+                isNullStatusBeli -> "Menunggu"
+                rawStatus.contains("kirim", true) -> "Dikirim"
+                isOrderOnly -> "Menunggu"
+                else -> "Diterima"
+            }
+
+            val isPaidFlag = n.hasAny("statusTerbayar") && n.int("statusTerbayar", default = 0) == 1
+            val paid = when {
+                receiveStatus != "Diterima" -> 0L
+                remaining >= 0L && total > 0L -> (total - remaining).coerceIn(0L, total)
+                rawPaid >= 0L -> rawPaid.coerceIn(0L, total)
+                isPaidFlag -> total
+                else -> 0L
+            }
+            val dueDateIso = n.isoDate("tglJatuhTempo", "jatuhTempo", "dueDate", default = "")
+            val defaultMethod = when {
+                receiveStatus != "Diterima" -> "Belum GRN"
+                (total > 0L && paid < total) || dueDateIso.isNotBlank() -> "Tempo"
+                else -> "Tunai"
+            }
+            val method = n.str("caraBayar", "metode", "paymentMethod", default = defaultMethod).ifBlank { defaultMethod }
+            val displayStatus = when {
+                receiveStatus != "Diterima" -> receiveStatus
+                total > 0L && paid >= total -> "Lunas"
+                total > 0L && paid > 0L -> "Sebagian"
+                PurchaseOrderEntity.isImmediateCashOrNonDebtMethod(method) -> "Lunas"
+                else -> "Belum Lunas"
+            }
+
+            ParsedPurchase(
+                item = HomeRecentPurchaseItem(
+                    id = poNo,
+                    timeLabel = timeLabel,
+                    supplier = supplier,
+                    method = method,
+                    status = displayStatus,
+                    total = total
+                ),
+                sortKey = sortDate
+            )
+        }
+        return parsed
+            .sortedWith(
+                compareByDescending<ParsedPurchase> { it.sortKey }
+                    .thenByDescending { it.item.id }
+            )
+            .take(limit)
+            .map { it.item }
     }
 
     // ─── Barcode Scan Lookup (Stock Opname) ──────────────────────────────────
@@ -410,7 +620,50 @@ class OperationalRepository(
         }
 
     // ─── Inventory: Gudang Stock, Kartu Stok, Opname, Mutations ──────────────
-    suspend fun fetchGudangStock(gudang: String?, query: String?, page: Int = 1, limit: Int = 40): ApiResult<PagedListResult<GudangStockRow>> = withContext(Dispatchers.Default) {
+    suspend fun fetchInventoryOverview(catalogItems: List<MasterItemEntity>): InventoryOverviewSummary = withContext(Dispatchers.Default) {
+        val localOut = catalogItems.count { StockPolicy.isOutOfStock(it) }
+        val localLow = catalogItems.count { StockPolicy.isLowStock(it) }
+        val localReorder = catalogItems.count { StockPolicy.isNeedsReorder(it) }
+        val localValue = catalogItems
+            .filter { !StockPolicy.isService(it) && it.stock > 0 }
+            .sumOf { it.stock.toLong() * it.cost.coerceAtLeast(0L) }
+
+        if (!apiClient.hasToken()) {
+            return@withContext InventoryOverviewSummary(
+                totalStockValue = localValue,
+                outOfStockCount = localOut,
+                lowStockCount = localLow,
+                needsReorderCount = localReorder,
+                fromServer = false
+            )
+        }
+
+        val (summaryRes, valRes) = coroutineScope {
+            val sDef = async { safeJsonCall { apiClient.api.getItemsSummary(includeInactive = false, refresh = false) } }
+            val vDef = async { safeJsonCall { apiClient.api.getAnalyticsReport(reportKey = "stock-valuation", limit = 1) } }
+            sDef.await() to vDef.await()
+        }
+        val parsed = HomeDashboardParser.parseStockSummary(
+            itemsSummaryJson = (summaryRes as? ApiResult.Success)?.data,
+            stockValuationJson = (valRes as? ApiResult.Success)?.data
+        )
+        InventoryOverviewSummary(
+            totalStockValue = parsed?.stockValue ?: localValue,
+            outOfStockCount = localOut,
+            lowStockCount = parsed?.lowStockCount ?: localLow,
+            needsReorderCount = localReorder,
+            fromServer = parsed != null
+        )
+    }
+
+    suspend fun fetchGudangStock(
+        gudang: String?,
+        query: String?,
+        page: Int = 1,
+        limit: Int = 50,
+        sortBy: String? = null,
+        sortDir: String? = null
+    ): ApiResult<PagedListResult<GudangStockRow>> = withContext(Dispatchers.Default) {
         val res = safeJsonCall {
             apiClient.api.getGudangStock(
                 gudang = gudang?.takeIf { it.isNotBlank() && it != "Semua" }?.let {
@@ -418,7 +671,9 @@ class OperationalRepository(
                 },
                 q = query?.takeIf { it.isNotBlank() },
                 page = page,
-                limit = limit
+                limit = limit,
+                sortBy = sortBy,
+                sortDir = sortDir
             )
         }
         when (res) {
@@ -442,8 +697,49 @@ class OperationalRepository(
         }
     }
 
-    suspend fun fetchKartuStok(kodeBarang: String, page: Int = 1, limit: Int = 40): ApiResult<PagedListResult<KartuStokRow>> = withContext(Dispatchers.Default) {
-        val res = safeJsonCall { apiClient.api.getKartuStok(kodeBarang = kodeBarang.trim(), page = page, limit = limit) }
+    suspend fun fetchGudangStockMap(
+        kodeGudang: String,
+        maxPages: Int = 4,
+        pageSize: Int = 200
+    ): ApiResult<Map<String, Int>> = withContext(Dispatchers.Default) {
+        val resolved = MasterLookupStore.current.resolveWarehouseCodeOrFallback(kodeGudang)
+            ?: kodeGudang.substringBefore(" - ").trim()
+        if (resolved.isBlank()) return@withContext ApiResult.Success(emptyMap())
+        val map = LinkedHashMap<String, Int>()
+        for (page in 1..maxPages) {
+            when (val res = fetchGudangStock(gudang = resolved, query = null, page = page, limit = pageSize)) {
+                is ApiResult.Success -> {
+                    res.data.rows.forEach { row ->
+                        if (row.kodeBarang.isNotBlank()) {
+                            map[row.kodeBarang.uppercase()] = row.stokAkhir.toInt()
+                        }
+                    }
+                    if (!res.data.hasMore || res.data.rows.isEmpty()) break
+                }
+                is ApiResult.Unauthorized -> return@withContext res
+                is ApiResult.HttpError -> return@withContext if (map.isNotEmpty()) ApiResult.Success(map) else res
+                is ApiResult.NetworkError -> return@withContext if (map.isNotEmpty()) ApiResult.Success(map) else res
+            }
+        }
+        ApiResult.Success(map)
+    }
+
+    suspend fun fetchKartuStok(
+        kodeBarang: String,
+        page: Int = 1,
+        limit: Int = 40,
+        sortBy: String? = "tgl_trans",
+        sortDir: String? = "desc"
+    ): ApiResult<PagedListResult<KartuStokRow>> = withContext(Dispatchers.Default) {
+        val res = safeJsonCall {
+            apiClient.api.getKartuStok(
+                kodeBarang = kodeBarang.trim(),
+                page = page,
+                limit = limit,
+                sortBy = sortBy,
+                sortDir = sortDir
+            )
+        }
         when (res) {
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "items", "data", "rows").map { n ->

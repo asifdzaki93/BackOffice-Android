@@ -1028,7 +1028,7 @@ fun EnhancedNewPoSheet(
         )
     }
     var paymentMethod by remember(initialDraftSession) {
-        mutableStateOf(initialDraftSession?.paymentMethod?.ifBlank { "Tempo 14 Hari" } ?: "Tempo 14 Hari")
+        mutableStateOf(initialDraftSession?.paymentMethod?.ifBlank { "Tunai" } ?: "Tunai")
     }
     var assignedBuyer by remember(initialDraftSession, buyerOptions) {
         mutableStateOf(

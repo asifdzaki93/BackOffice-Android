@@ -140,10 +140,15 @@ fun LazyListScope.masterItemsSection(
             onToggleSelectAll = { onSelectAllVisible(filteredItems.map { it.id }) },
             onClearSelection = onClearSelection,
             onViewSelected = onViewSelected,
-            countSubtitle = if (uiState.isPickingItemsForPurchaseDraft) {
-                "Mode pilih draft pembelian • Ketuk produk untuk menambahkan"
-            } else {
-                "Menampilkan ${filteredItems.size} dari $totalSku barang • Ketuk produk untuk lihat detail"
+            countSubtitle = when {
+                uiState.isPickingItemsForPurchaseDraft ->
+                    "Mode pilih draft pembelian • Ketuk produk untuk menambahkan"
+                uiState.itemCodesFilter.isNotEmpty() ->
+                    "Menampilkan ${filteredItems.size} item (${uiState.itemCodesFilterLabel.ifBlank { "Filter SKU" }}) • Ketuk Reset di Filter atau Total Produk"
+                uiState.itemStockFilter == "Perlu Restok" ->
+                    "Menampilkan ${filteredItems.size} item Perlu Restok / Stok Kritis • Diurutkan stok terendah"
+                else ->
+                    "Menampilkan ${filteredItems.size} dari $totalSku barang • Ketuk produk untuk lihat detail"
             },
             onScanBarcode = onScanBarcode,
             scanButtonTestTag = "master_items_scan_barcode_button",

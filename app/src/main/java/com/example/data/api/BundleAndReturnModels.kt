@@ -167,12 +167,12 @@ object BundleAndReturnRules {
 
     fun isReturnSalesId(id: String): Boolean {
         val u = id.trim().uppercase()
-        return u.startsWith("TR")
+        return u.startsWith("TR") || u.startsWith("RJ-") || u.startsWith("RJ_") || u.startsWith("RET-")
     }
 
     fun isReturnPurchaseId(id: String): Boolean {
         val u = id.trim().uppercase()
-        return u.startsWith("PR")
+        return u.startsWith("PR") || u.startsWith("RB-") || u.startsWith("RB_") || u.startsWith("RET-")
     }
 
     fun parseReturnDetail(rawJson: String, returnType: String, fallbackId: String = ""): ReturnDetailData? {

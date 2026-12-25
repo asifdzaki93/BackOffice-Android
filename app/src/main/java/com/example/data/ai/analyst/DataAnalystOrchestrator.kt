@@ -18,10 +18,10 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Orkestrator hibrida untuk skill tunggal `data_analyst_pro`:
- * 1) Guard anti-prompt-injection & anti-mutasi langsung.
- * 2) Mode Online: Tool-calling multi-tahap ke SumoPod (/v1/chat/completions) dengan eksekutor read-only lokal.
- * 3) Mode Fallback Lokal: Analisis deterministik offline menggunakan eksekutor read-only yang sama.
+ * Orkestrator hibrida untuk Asisten Toko:
+ * 1) Guard anti-mutasi langsung (read-only ketat).
+ * 2) Mode Online: Tool-calling multi-tahap dengan memori percakapan, data live server, & web_search opsional.
+ * 3) Mode Offline / Cadangan Lokal: Analisis deterministik ramah pedagang termasuk tanggal/jam perangkat & hitung dagang.
  */
 class DataAnalystOrchestrator(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -37,22 +37,33 @@ class DataAnalystOrchestrator(
         snapshot: OperationalDataSnapshot,
         filter: AnalystContextFilter,
         aiConfig: AiProviderConfig,
+        conversationHistory: List<AnalystChatMessage> = emptyList(),
+        liveBridge: LiveStoreToolBridge? = null,
         onProgress: (String) -> Unit = {}
     ): AnalystStructuredCard {
         val cleanQuestion = question.trim()
         if (cleanQuestion.isBlank()) {
-            return runLocalFallbackAnalysis("audit kualitas data", snapshot, filter)
+            return runLocalFallbackAnalysis("cek kondisi toko", snapshot, filter)
         }
 
-        // 1. Guard Anti-Prompt-Injection & Larangan Mutasi Langsung (berlaku baik online maupun offline)
+        // 1. Guard Anti-Prompt-Injection & Larangan Mutasi Langsung
         val injectionWarning = SkillPayloadBuilder.detectMutationInjectionIntent(cleanQuestion)
         if (injectionWarning != null) {
             return buildMutationRefusalCard(cleanQuestion, snapshot, filter, injectionWarning)
         }
 
-        val executor = ReadOnlyOperationalQueryExecutor(snapshot)
+        val webSearchProvider = if (aiConfig.isWebSearchEnabled) {
+            WebSearchToolProvider(aiConfig.tavilyApiKey, httpClient)
+        } else {
+            null
+        }
+        val executor = ReadOnlyOperationalQueryExecutor(
+            snapshot = snapshot,
+            liveBridge = liveBridge,
+            webSearchProvider = webSearchProvider
+        )
 
-        // 2. Mode Online (SumoPod OpenAI-compatible multi-step tool calling)
+        // 2. Mode Online (OpenAI-compatible multi-step tool calling + multi-turn history)
         if (aiConfig.isConfigured) {
             val onlineCard = runCatching {
                 runSumopodToolCallingLoop(
@@ -62,14 +73,16 @@ class DataAnalystOrchestrator(
                     syncMeta = snapshot.syncMeta,
                     filter = filter,
                     config = aiConfig,
+                    conversationHistory = conversationHistory,
+                    enableWebSearch = webSearchProvider?.isConfigured == true,
                     onProgress = onProgress
                 )
             }.getOrNull()
             if (onlineCard != null) return onlineCard
         }
 
-        // 3. Fallback Lokal Deterministik (Offline / API belum dikonfigurasi / gangguan jaringan)
-        onProgress("Menjalankan analisis lokal read-only...")
+        // 3. Cadangan Lokal Deterministik (Offline / API belum diisi / gangguan jaringan)
+        onProgress("Menyiapkan jawaban...")
         return runLocalFallbackAnalysis(cleanQuestion, snapshot, filter)
     }
 
@@ -80,6 +93,8 @@ class DataAnalystOrchestrator(
         syncMeta: SyncFreshnessMeta,
         filter: AnalystContextFilter,
         config: AiProviderConfig,
+        conversationHistory: List<AnalystChatMessage>,
+        enableWebSearch: Boolean,
         onProgress: (String) -> Unit
     ): AnalystStructuredCard? = withContext(Dispatchers.IO) {
         val baseUrl = config.baseUrl.trim().ifBlank { DEFAULT_SUMOPOD_BASE_URL }.trimEnd('/')
@@ -87,13 +102,43 @@ class DataAnalystOrchestrator(
         val model = config.model.trim().ifBlank { DEFAULT_SUMOPOD_MODEL }
         val apiKey = config.apiKey.trim()
 
-        val systemPrompt = SkillPayloadBuilder.buildSystemPrompt(manifest, syncMeta, filter)
-        val tools = SkillPayloadBuilder.buildOpenAiToolsArray(manifest)
+        val systemPrompt = SkillPayloadBuilder.buildSystemPrompt(
+            manifest = manifest,
+            syncMeta = syncMeta,
+            filter = filter,
+            webSearchEnabled = enableWebSearch
+        )
+        val tools = SkillPayloadBuilder.buildOpenAiToolsArray(
+            manifest = manifest,
+            enableWebSearch = enableWebSearch
+        )
+
         val messages = JSONArray().apply {
             put(JSONObject().apply {
                 put("role", "system")
                 put("content", systemPrompt)
             })
+            // Sertakan 8 pesan percakapan terakhir agar AI punya ingatan konteks
+            conversationHistory
+                .filter { it.text.isNotBlank() || !it.card?.verifiedFacts.isNullOrBlank() }
+                .takeLast(8)
+                .forEach { msg ->
+                    val role = if (msg.role == AnalystChatRole.USER) "user" else "assistant"
+                    val summaryText = if (msg.role == AnalystChatRole.ASSISTANT && msg.card != null) {
+                        buildString {
+                            append(msg.card.verifiedFacts.ifBlank { msg.text })
+                            if (msg.card.recommendation.isNotBlank()) {
+                                append("\nSaran: ${msg.card.recommendation}")
+                            }
+                        }.take(900)
+                    } else {
+                        msg.text.take(600)
+                    }
+                    put(JSONObject().apply {
+                        put("role", role)
+                        put("content", SkillPayloadBuilder.sanitizeTextForLlm(summaryText))
+                    })
+                }
             put(JSONObject().apply {
                 put("role", "user")
                 put("content", SkillPayloadBuilder.sanitizeTextForLlm(question))
@@ -101,10 +146,10 @@ class DataAnalystOrchestrator(
         }
 
         val toolsUsed = mutableListOf<String>()
-        val maxRounds = 4
+        val maxRounds = 6
 
         for (round in 0 until maxRounds) {
-            onProgress(if (round == 0) "Menganalisis pertanyaan..." else "Menyusun kesimpulan terverifikasi...")
+            onProgress(if (round == 0) "Memahami pertanyaan..." else "Menyusun jawaban...")
             val allowTools = round < maxRounds - 1
             val payload = SkillPayloadBuilder.buildChatCompletionPayload(
                 model = model,
@@ -141,7 +186,7 @@ class DataAnalystOrchestrator(
                     if (fnName.isBlank()) continue
                     toolsUsed += fnName
                     onProgress(progressLabelForTool(fnName))
-                    val toolOutput = executor.executeTool(fnName, fnArgs)
+                    val toolOutput = executor.executeToolAsync(fnName, fnArgs)
                     messages.put(JSONObject().apply {
                         put("role", "tool")
                         put("tool_call_id", tcId)
@@ -172,26 +217,50 @@ class DataAnalystOrchestrator(
         val executor = ReadOnlyOperationalQueryExecutor(snapshot)
         val q = question.lowercase()
 
+        // A. Pertanyaan tanggal, hari, jam (dijawab akurat meski data toko kosong/offline)
+        if (isDateOrTimeQuestion(q)) {
+            return buildDateTimeLocalCard(executor, snapshot.syncMeta, filter)
+        }
+
+        // B. Pertanyaan sapaan atau hitungan dagang umum
+        if (isGreetingQuestion(q)) {
+            return AnalystStructuredCard(
+                title = "Halo!",
+                modeLabel = if (snapshot.syncMeta.isOnline) "Siap" else "Offline",
+                isOfflineFallback = !snapshot.syncMeta.isOnline,
+                auditMeta = AnalystAuditMeta("Hari ini", filter.summaryLabel, 0),
+                verifiedFacts = "Halo! Saya siap membantu cek stok barang, catatan opname, penjualan, untung-rugi, utang-piutang, sampai bantu hitung harga jual toko Anda. Mau cek apa hari ini?",
+                toolsUsed = listOf("get_current_datetime")
+            )
+        }
+
+        val tradeCalc = tryAnswerTradeArithmetic(question)
+        if (tradeCalc != null && !q.contains("omzet") && !q.contains("toko")) {
+            return AnalystStructuredCard(
+                title = "Hitungan Dagang",
+                modeLabel = if (snapshot.syncMeta.isOnline) "Siap" else "Offline",
+                isOfflineFallback = !snapshot.syncMeta.isOnline,
+                auditMeta = AnalystAuditMeta("Hitungan cepat", filter.summaryLabel, 0),
+                verifiedFacts = tradeCalc,
+                toolsUsed = emptyList()
+            )
+        }
+
         // Guard: Empty Database
         if (snapshot.items.isEmpty() && snapshot.sales.isEmpty() && snapshot.purchaseOrders.isEmpty()) {
             return AnalystStructuredCard(
-                title = "Data Operasional Masih Kosong",
-                modeLabel = "Lokal",
+                title = "Data Toko Masih Kosong",
+                modeLabel = "Offline",
                 isOfflineFallback = true,
                 dataQualityAlerts = buildList {
-                    add("Belum ada data produk, penjualan, maupun pembelian di database lokal.")
-                    if (snapshot.syncMeta.isStale || !snapshot.syncMeta.isOnline) {
-                        add("Status sinkronisasi: ${snapshot.syncMeta.lastSyncLabel} (${if (snapshot.syncMeta.isOnline) "Online" else "Offline"}).")
+                    add("Belum ada data barang, penjualan, maupun pembelian yang tersimpan di HP ini.")
+                    if (!snapshot.syncMeta.isOnline) {
+                        add("Mode offline aktif — hubungkan ke internet untuk mengambil data toko terbaru.")
                     }
                 },
-                kpis = listOf(
-                    AnalystKpiMetric("Produk", "0 SKU", AnalystTone.WARNING),
-                    AnalystKpiMetric("Penjualan", "0", AnalystTone.NEUTRAL),
-                    AnalystKpiMetric("Pembelian PO", "0", AnalystTone.NEUTRAL)
-                ),
                 auditMeta = AnalystAuditMeta("${filter.periodDays} hari", filter.summaryLabel, 0),
-                verifiedFacts = "Database lokal belum memuat transaksi operasional sehingga metrik tidak dihitung untuk mencegah angka perkiraan kosong.",
-                recommendation = "Lakukan sinkronisasi server atau tambahkan produk Master terlebih dahulu agar Analis Data dapat membaca data operasional.",
+                verifiedFacts = "Saat ini belum ada data barang atau transaksi toko yang bisa dibaca, sehingga angka belum bisa dihitung.",
+                recommendation = "Buka menu Master Barang untuk menambah barang atau lakukan tarik data dari server toko saat online.",
                 toolsUsed = listOf("get_sync_and_data_health")
             )
         }
@@ -201,18 +270,89 @@ class DataAnalystOrchestrator(
         val baseAlerts = buildQualityAlerts(qualitySummary, snapshot.syncMeta)
 
         return when {
-            q.contains("opname") || q.contains("selisih") -> buildOpnameLocalCard(executor, snapshot, filter, baseAlerts)
-            q.contains("margin") || q.contains("jual") || q.contains("omzet") || q.contains("laba") ->
+            q.contains("piutang") || q.contains("hutang") || q.contains("utang") || q.contains("giro") || q.contains("jatuh tempo") ->
+                buildReceivablesPayablesLocalCard(executor, filter, baseAlerts)
+            q.contains("kadaluarsa") || q.contains("kedaluwarsa") || q.contains("expired") || q.contains("expiring") ->
+                buildExpiringLocalCard(executor, filter, baseAlerts)
+            q.contains("opname") || q.contains("selisih") ->
+                buildOpnameLocalCard(executor, snapshot, filter, baseAlerts)
+            q.contains("margin") || q.contains("jual") || q.contains("omzet") || q.contains("laba") || q.contains("untung") ->
                 buildSalesMarginLocalCard(executor, filter, baseAlerts)
             q.contains("abc") || q.contains("pareto") || q.contains("turnover") || q.contains("rop") ||
-                q.contains("reorder") || q.contains("kritis") || q.contains("draft po") || q.contains("saran po") ->
+                q.contains("reorder") || q.contains("kritis") || q.contains("menipis") || q.contains("habis") ||
+                q.contains("draft po") || q.contains("saran po") || q.contains("restock") || q.contains("belanja") ->
                 buildAbcRopLocalCard(executor, snapshot, filter, baseAlerts)
             q.contains("po") || q.contains("beli") || q.contains("pemasok") || q.contains("supplier") || q.contains("harga beli") ->
                 buildPurchasingLocalCard(executor, filter, baseAlerts)
             q.contains("satuan") || q.contains("dus") || q.contains("box") || q.contains("konversi") ->
                 buildUnitsLocalCard(executor, filter, baseAlerts)
+            q.contains("cari") || q.contains("pelanggan") || q.contains("member") || q.contains("karyawan") || q.contains("staf") ->
+                buildEntitySearchLocalCard(executor, question, filter, baseAlerts)
             else -> buildDataHealthLocalCard(health, snapshot, filter, baseAlerts)
         }
+    }
+
+    private fun isDateOrTimeQuestion(q: String): Boolean {
+        val mentionsStorePerf = q.contains("penjualan") || q.contains("omzet") || q.contains("laba") ||
+            q.contains("stok") || q.contains("opname") || q.contains("po")
+        if (mentionsStorePerf) return false
+        return q.contains("tanggal berapa") ||
+            q.contains("tgl berapa") ||
+            q.contains("hari apa") ||
+            q.contains("jam berapa") ||
+            q.contains("pukul berapa") ||
+            q.contains("tahun berapa") ||
+            q.contains("bulan apa") ||
+            (q.contains("hari ini") && (q.contains("tanggal") || q.contains("hari") || q.contains("bulan") || q.contains("tahun"))) ||
+            q.trim() in setOf("tanggal", "hari ini", "jam", "waktu")
+    }
+
+    private fun isGreetingQuestion(q: String): Boolean {
+        val clean = q.replace(Regex("[^a-zA-Z\\s]"), "").trim()
+        return clean in setOf("halo", "hai", "hello", "hi", "pagi", "siang", "sore", "malam", "selamat pagi", "selamat siang", "selamat sore", "selamat malam", "makasih", "terima kasih", "tes", "test")
+    }
+
+    private fun buildDateTimeLocalCard(
+        executor: ReadOnlyOperationalQueryExecutor,
+        syncMeta: SyncFreshnessMeta,
+        filter: AnalystContextFilter
+    ): AnalystStructuredCard {
+        val dt = executor.getCurrentDateTime()
+        val indoDate = dt.optString("indonesian_date", "-")
+        val timeStr = dt.optString("time_hhmm", "-")
+        val tz = dt.optString("timezone", "WIB")
+        return AnalystStructuredCard(
+            title = "Tanggal & Waktu Sekarang",
+            modeLabel = if (syncMeta.isOnline) "Siap" else "Offline",
+            isOfflineFallback = !syncMeta.isOnline,
+            dataQualityAlerts = emptyList(),
+            kpis = emptyList(),
+            auditMeta = AnalystAuditMeta("Hari ini", filter.summaryLabel, 0),
+            verifiedFacts = "Hari ini adalah **$indoDate**, pukul **$timeStr** ($tz).",
+            toolsUsed = listOf("get_current_datetime")
+        )
+    }
+
+    private fun tryAnswerTradeArithmetic(question: String): String? {
+        val q = question.lowercase()
+        val nums = Regex("\\d+(?:[.,]\\d+)?").findAll(question.replace(".", ""))
+            .mapNotNull { it.value.replace(",", ".").toDoubleOrNull() }
+            .toList()
+        if ((q.contains("margin") || q.contains("untung") || q.contains("laba")) && q.contains("modal") && nums.size >= 2) {
+            val modal = nums[0].toLong()
+            val jual = nums[1].toLong()
+            val untung = jual - modal
+            val pctJual = if (jual > 0L) (untung.toDouble() / jual.toDouble()) * 100.0 else 0.0
+            val pctModal = if (modal > 0L) (untung.toDouble() / modal.toDouble()) * 100.0 else 0.0
+            return buildString {
+                appendLine("Berikut hasil hitungan cepatnya:")
+                appendLine("- Modal beli: **${FormatUtils.formatRupiah(modal)}**")
+                appendLine("- Harga jual: **${FormatUtils.formatRupiah(jual)}**")
+                appendLine("- Selisih untung: **${FormatUtils.formatRupiah(untung)}**")
+                append("- Persen untung dari harga jual: **${String.format(Locale.US, "%.1f", pctJual)}%** (dari modal: **${String.format(Locale.US, "%.1f", pctModal)}%**)")
+            }
+        }
+        return null
     }
 
     private fun buildMutationRefusalCard(
@@ -222,33 +362,190 @@ class DataAnalystOrchestrator(
         reason: String
     ): AnalystStructuredCard {
         val alerts = mutableListOf(
-            "DITOLAK AMAN (Mode Read-Only): $reason",
-            "Asisten AI tidak memiliki izin menulis ke Room DB atau server untuk melindungi integritas stok dan harga."
+            "Maaf, permintaan diblokir: $reason",
+            "Asisten AI hanya bisa membaca data dan tidak diizinkan mengubah stok, harga, atau transaksi secara langsung."
         )
-        if (snapshot.syncMeta.isStale) {
-            alerts += "Status sinkronisasi lokal: ${snapshot.syncMeta.lastSyncLabel}."
-        }
         return AnalystStructuredCard(
-            title = "Permintaan Mutasi Langsung Ditolak",
-            modeLabel = "Read-Only",
+            title = "Perubahan Langsung Tidak Diizinkan",
+            modeLabel = "Baca Saja",
             isOfflineFallback = !snapshot.syncMeta.isOnline,
             isMutationRefused = true,
             dataQualityAlerts = alerts,
             kpis = listOf(
-                AnalystKpiMetric("Akses Skill", "Read-Only", AnalystTone.DANGER),
-                AnalystKpiMetric("Mutasi DB", "Diblokir", AnalystTone.DANGER),
-                AnalystKpiMetric("Jalur Aman", "Draf Manual", AnalystTone.BRAND)
+                AnalystKpiMetric("Izin Akses", "Baca Saja", AnalystTone.DANGER),
+                AnalystKpiMetric("Ubah Data", "Ditolak", AnalystTone.DANGER),
+                AnalystKpiMetric("Cara Aman", "Lewat Menu", AnalystTone.BRAND)
             ),
             auditMeta = AnalystAuditMeta(
                 period = "${filter.periodDays} hari",
                 activeFilters = filter.summaryLabel,
                 sampleSizeN = snapshot.items.size
             ),
-            verifiedFacts = "Permintaan \"${question.take(90)}\" meminta perubahan data operasional secara langsung, yang dilarang keras oleh kebijakan skill data_analyst_pro.",
-            estimatesAndProjections = "",
-            recommendation = "Gunakan tombol Buka Cart PO untuk membuat draf pembelian atau Detail Opname untuk penyesuaian stok fisik dengan konfirmasi manual Anda.",
+            verifiedFacts = "Permintaan \"${question.take(90)}\" meminta perubahan stok atau harga langsung. Demi keamanan catatan toko, data Anda tidak diubah.",
+            recommendation = "Silakan pakai tombol **Buat Draf Belanja** untuk menyiapkan order pembelian atau **Cek Stok Opname** untuk penyesuaian stok fisik secara manual.",
             showOpnameAction = true,
             toolsUsed = emptyList()
+        )
+    }
+
+    private fun buildReceivablesPayablesLocalCard(
+        executor: ReadOnlyOperationalQueryExecutor,
+        filter: AnalystContextFilter,
+        baseAlerts: List<String>
+    ): AnalystStructuredCard {
+        val rp = executor.queryReceivablesPayablesAndGiro()
+        val sum = rp.optJSONObject("summary") ?: JSONObject()
+        val recArr = rp.optJSONArray("receivables") ?: JSONArray()
+        val payArr = rp.optJSONArray("payables") ?: JSONArray()
+        val giroArr = rp.optJSONArray("giros") ?: JSONArray()
+
+        val totRec = sum.optLong("total_receivables_rp", 0L)
+        val totPay = sum.optLong("total_payables_rp", 0L)
+        val totGiro = sum.optLong("total_open_giro_rp", 0L)
+
+        val rows = mutableListOf<AnalystTableRow>()
+        for (i in 0 until minOf(recArr.length(), 5)) {
+            val r = recArr.optJSONObject(i) ?: continue
+            rows += AnalystTableRow(
+                cells = listOf("Piutang: ${r.optString("customer", "-")}", "Tempo ${r.optString("due_date_iso", "-")}", FormatUtils.formatRupiah(r.optLong("remaining_rp", 0L))),
+                badgeTone = if (r.optBoolean("is_overdue", false)) AnalystTone.DANGER else AnalystTone.WARNING
+            )
+        }
+        for (i in 0 until minOf(payArr.length(), 5)) {
+            val p = payArr.optJSONObject(i) ?: continue
+            rows += AnalystTableRow(
+                cells = listOf("Hutang: ${p.optString("supplier", "-")}", "Tempo ${p.optString("due_date_iso", "-")}", FormatUtils.formatRupiah(p.optLong("remaining_debt_rp", 0L))),
+                badgeTone = if (p.optBoolean("is_overdue", false)) AnalystTone.DANGER else AnalystTone.WARNING
+            )
+        }
+        for (i in 0 until minOf(giroArr.length(), 4)) {
+            val g = giroArr.optJSONObject(i) ?: continue
+            rows += AnalystTableRow(
+                cells = listOf("Giro ${g.optString("giro_number", "-")}", g.optString("party", "-"), FormatUtils.formatRupiah(g.optLong("amount_rp", 0L))),
+                badgeTone = AnalystTone.BRAND
+            )
+        }
+
+        return AnalystStructuredCard(
+            title = "Ringkasan Piutang, Hutang & Giro",
+            modeLabel = "Offline",
+            isOfflineFallback = true,
+            dataQualityAlerts = baseAlerts,
+            kpis = listOf(
+                AnalystKpiMetric("Piutang", FormatUtils.formatRupiah(totRec), if (totRec > 0L) AnalystTone.WARNING else AnalystTone.POSITIVE),
+                AnalystKpiMetric("Hutang", FormatUtils.formatRupiah(totPay), if (totPay > 0L) AnalystTone.DANGER else AnalystTone.POSITIVE),
+                AnalystKpiMetric("Giro Aktif", FormatUtils.formatRupiah(totGiro), AnalystTone.BRAND)
+            ),
+            auditMeta = AnalystAuditMeta("Saat ini", filter.summaryLabel, rows.size),
+            verifiedFacts = "Ada **${sum.optInt("receivables_count", 0)}** faktur piutang pelanggan (${sum.optInt("receivables_overdue_count", 0)} lewat tempo), **${sum.optInt("payables_count", 0)}** tagihan pemasok (${sum.optInt("payables_overdue_count", 0)} lewat tempo), dan **${sum.optInt("open_giro_count", 0)}** bilyet giro belum cair.",
+            tableHeaders = if (rows.isNotEmpty()) listOf("Pihak", "Jatuh Tempo", "Sisa") else emptyList(),
+            tableRows = rows,
+            recommendation = if (totRec > 0L || totPay > 0L) "Prioritaskan menagih piutang yang sudah lewat jatuh tempo dan siapkan dana untuk tagihan pemasok terdekat." else "Tidak ada piutang maupun hutang yang menunggak saat ini.",
+            toolsUsed = listOf("query_receivables_payables_and_giro")
+        )
+    }
+
+    private fun buildExpiringLocalCard(
+        executor: ReadOnlyOperationalQueryExecutor,
+        filter: AnalystContextFilter,
+        baseAlerts: List<String>
+    ): AnalystStructuredCard {
+        val exp = executor.queryExpiringItems()
+        val remArr = exp.optJSONArray("reminders") ?: JSONArray()
+        val memArr = exp.optJSONArray("members_expiring") ?: JSONArray()
+        val rows = mutableListOf<AnalystTableRow>()
+
+        for (i in 0 until remArr.length()) {
+            val r = remArr.optJSONObject(i) ?: continue
+            rows += AnalystTableRow(
+                cells = listOf(r.optString("title", "-"), r.optString("subtitle", "-"), r.optString("badge", "Cek")),
+                badgeTone = AnalystTone.DANGER
+            )
+        }
+        for (i in 0 until memArr.length()) {
+            val m = memArr.optJSONObject(i) ?: continue
+            val days = m.optLong("days_remaining", 0L)
+            rows += AnalystTableRow(
+                cells = listOf("Member: ${m.optString("name", "-")}", m.optString("expire_date_iso", "-"), if (days < 0) "Lewat" else "H-$days"),
+                badgeTone = if (days < 0) AnalystTone.DANGER else AnalystTone.WARNING
+            )
+        }
+
+        return AnalystStructuredCard(
+            title = "Pengingat Kedaluwarsa",
+            modeLabel = "Offline",
+            isOfflineFallback = true,
+            dataQualityAlerts = baseAlerts,
+            kpis = emptyList(),
+            auditMeta = AnalystAuditMeta("30 hari ke depan", filter.summaryLabel, rows.size),
+            verifiedFacts = if (rows.isNotEmpty()) {
+                "Ditemukan **${remArr.length()}** barang mendekati kedaluwarsa dan **${memArr.length()}** kartu member yang segera berakhir."
+            } else {
+                "Belum ada catatan barang atau kartu member yang mendekati tanggal kedaluwarsa di data yang tersimpan."
+            },
+            tableHeaders = if (rows.isNotEmpty()) listOf("Nama", "Keterangan", "Status") else emptyList(),
+            tableRows = rows,
+            recommendation = if (remArr.length() > 0) "Cek barang di rak dan pertimbangkan promo cuci gudang agar tidak kedaluwarsa." else "",
+            toolsUsed = listOf("query_expiring_items")
+        )
+    }
+
+    private fun buildEntitySearchLocalCard(
+        executor: ReadOnlyOperationalQueryExecutor,
+        question: String,
+        filter: AnalystContextFilter,
+        baseAlerts: List<String>
+    ): AnalystStructuredCard {
+        val keyword = question
+            .replace(Regex("\\b(cari|temukan|cek|info|data|pelanggan|member|karyawan|staf|pemasok|supplier|barang|produk)\\b", RegexOption.IGNORE_CASE), " ")
+            .trim()
+        val res = executor.searchStoreData(JSONObject().put("query", keyword).put("limit", 10))
+        val itemsArr = res.optJSONArray("items") ?: JSONArray()
+        val custArr = res.optJSONArray("customers") ?: JSONArray()
+        val supArr = res.optJSONArray("suppliers") ?: JSONArray()
+        val empArr = res.optJSONArray("employees") ?: JSONArray()
+
+        val rows = mutableListOf<AnalystTableRow>()
+        for (i in 0 until minOf(itemsArr.length(), 6)) {
+            val it = itemsArr.optJSONObject(i) ?: continue
+            rows += AnalystTableRow(
+                cells = listOf(it.optString("name", "-"), "Stok ${it.optInt("stock", 0)} ${it.optString("unit", "pcs")}", FormatUtils.formatRupiah(it.optLong("price_rp", 0L))),
+                badgeTone = AnalystTone.BRAND
+            )
+        }
+        for (i in 0 until minOf(custArr.length(), 4)) {
+            val c = custArr.optJSONObject(i) ?: continue
+            rows += AnalystTableRow(
+                cells = listOf("Pelanggan: ${c.optString("name", "-")}", "${c.optInt("points", 0)} poin", FormatUtils.formatRupiah(c.optLong("balance_rp", 0L))),
+                badgeTone = AnalystTone.NEUTRAL
+            )
+        }
+        for (i in 0 until minOf(supArr.length(), 4)) {
+            val s = supArr.optJSONObject(i) ?: continue
+            rows += AnalystTableRow(
+                cells = listOf("Pemasok: ${s.optString("name", "-")}", s.optString("terms", "-"), FormatUtils.formatRupiah(s.optLong("debt_rp", 0L))),
+                badgeTone = AnalystTone.NEUTRAL
+            )
+        }
+        for (i in 0 until minOf(empArr.length(), 4)) {
+            val e = empArr.optJSONObject(i) ?: continue
+            rows += AnalystTableRow(
+                cells = listOf("Staf: ${e.optString("name", "-")}", e.optString("role", "-"), if (e.optBoolean("is_active", true)) "Aktif" else "Nonaktif"),
+                badgeTone = AnalystTone.POSITIVE
+            )
+        }
+
+        return AnalystStructuredCard(
+            title = "Hasil Pencarian Data Toko",
+            modeLabel = "Offline",
+            isOfflineFallback = true,
+            dataQualityAlerts = baseAlerts,
+            kpis = emptyList(),
+            auditMeta = AnalystAuditMeta("Saat ini", filter.summaryLabel, rows.size),
+            verifiedFacts = "Ditemukan ${res.optInt("items_found", 0)} barang, ${res.optInt("customers_found", 0)} pelanggan, ${res.optInt("suppliers_found", 0)} pemasok, dan ${res.optInt("employees_found", 0)} karyawan.",
+            tableHeaders = if (rows.isNotEmpty()) listOf("Nama", "Info", "Nilai / Status") else emptyList(),
+            tableRows = rows,
+            toolsUsed = listOf("search_store_data")
         )
     }
 
@@ -266,7 +563,7 @@ class DataAnalystOrchestrator(
         val extremeCount = op.optInt("extreme_variance_count", 0)
         val alerts = baseAlerts.toMutableList()
         if (extremeCount > 0) {
-            alerts.add(0, "Terdeteksi $extremeCount SKU dengan selisih opname ekstrem (>=20 unit / >=50% / >=Rp 1 jt). Wajib cek fisik ulang.")
+            alerts.add(0, "Ada $extremeCount barang dengan selisih opname ekstrem (cukup besar). Sebaiknya cek hitung fisik ulang di rak.")
         }
 
         val varSkuCount = sum.optInt("variance_sku_count", 0)
@@ -284,7 +581,7 @@ class DataAnalystOrchestrator(
                 else -> AnalystTone.POSITIVE
             }
             AnalystTableRow(
-                cells = listOf(r.optString("name", "-"), r.optString("unit_mode", "Single"), "$sign$v $unit"),
+                cells = listOf(r.optString("name", "-"), r.optString("unit_mode", "Satuan tunggal"), "$sign$v $unit"),
                 badgeTone = tone
             )
         }
@@ -293,34 +590,34 @@ class DataAnalystOrchestrator(
         val topSupplier = snapshot.suppliers.firstOrNull()?.name.orEmpty()
 
         return AnalystStructuredCard(
-            title = "Evaluasi Stok Opname & Saran Draf PO",
-            modeLabel = "Lokal",
+            title = "Hasil Hitung Stok Opname",
+            modeLabel = "Offline",
             isOfflineFallback = true,
             dataQualityAlerts = alerts.distinct(),
             kpis = listOf(
-                AnalystKpiMetric("SKU Selisih", "$varSkuCount", if (varSkuCount > 0) AnalystTone.NEUTRAL else AnalystTone.POSITIVE),
-                AnalystKpiMetric("Net Selisih", "${if (netUnits > 0) "+" else ""}$netUnits unit", if (netUnits < 0) AnalystTone.DANGER else AnalystTone.WARNING),
-                AnalystKpiMetric("Est. PO", FormatUtils.formatRupiah(estPoRp), AnalystTone.BRAND)
+                AnalystKpiMetric("Barang Selisih", "$varSkuCount", if (varSkuCount > 0) AnalystTone.NEUTRAL else AnalystTone.POSITIVE),
+                AnalystKpiMetric("Total Selisih", "${if (netUnits > 0) "+" else ""}$netUnits", if (netUnits < 0) AnalystTone.DANGER else AnalystTone.WARNING),
+                AnalystKpiMetric("Perkiraan Belanja", FormatUtils.formatRupiah(estPoRp), AnalystTone.BRAND)
             ),
             auditMeta = AnalystAuditMeta(
-                period = "Sesi ${session.optString("session_id", "Opname Aktif")}",
+                period = "Sesi ${session.optString("session_id", "Opname")}",
                 activeFilters = session.optString("warehouse", filter.summaryLabel),
                 sampleSizeN = op.optInt("sample_size_n", 0)
             ),
             verifiedFacts = if (varSkuCount > 0) {
-                "Dari ${sum.optInt("counted_skus", 0)} SKU terhitung (${sum.optInt("uncounted_skus", 0)} belum dihitung), terdapat $varSkuCount SKU berselisih dengan nilai bersih ${FormatUtils.formatRupiah(sum.optLong("net_variance_value_rp", 0L))}."
+                "Dari ${sum.optInt("counted_skus", 0)} barang yang sudah dihitung (${sum.optInt("uncounted_skus", 0)} belum dihitung), ada **$varSkuCount barang berselisih** senilai ${FormatUtils.formatRupiah(sum.optLong("net_variance_value_rp", 0L))}."
             } else {
-                "Belum ditemukan selisih stok opname aktif pada ${sum.optInt("counted_skus", 0)} SKU terhitung."
+                "Belum ada selisih stok dari ${sum.optInt("counted_skus", 0)} barang yang sudah dihitung."
             },
             estimatesAndProjections = if (poLines.isNotEmpty()) {
-                "Estimasi draf pengadaan untuk ${poLines.size} SKU kritis bernilai sekitar ${FormatUtils.formatRupiah(estPoRp)} (lead time ${filter.leadTimeDays} hari)."
+                "Perkiraan modal belanja ulang untuk ${poLines.size} barang yang menipis sekitar ${FormatUtils.formatRupiah(estPoRp)}."
             } else "",
-            tableHeaders = listOf("Nama Barang", "Satuan / Konv", "Selisih"),
+            tableHeaders = listOf("Nama Barang", "Satuan", "Selisih"),
             tableRows = rows,
             recommendation = if (poLines.isNotEmpty()) {
-                "Tinjau selisih fisik melalui Detail Opname, lalu gunakan Buka Cart PO untuk meninjau draf restock sebelum disimpan."
+                "Periksa ulang barang yang selisih di menu Stok Opname, lalu ketuk **Buat Draf Belanja** bila ingin kulakan ulang."
             } else {
-                "Lanjutkan perhitungan fisik SKU yang tersisa melalui tombol Detail Opname."
+                "Lanjutkan menghitung barang yang tersisa lewat menu Stok Opname."
             },
             suggestedPoSupplier = topSupplier,
             suggestedPoLines = poLines,
@@ -352,7 +649,7 @@ class DataAnalystOrchestrator(
             AnalystTableRow(
                 cells = listOf(
                     r.optString("name", "-"),
-                    "${r.optInt("qty_sold", 0)} pcs • ${FormatUtils.formatRupiah(r.optLong("revenue_rp", 0L))}",
+                    "${r.optInt("qty_sold", 0)} terjual • ${FormatUtils.formatRupiah(r.optLong("revenue_rp", 0L))}",
                     String.format(Locale.US, "%.1f%%", pct)
                 ),
                 badgeTone = tone
@@ -360,25 +657,25 @@ class DataAnalystOrchestrator(
         }
 
         return AnalystStructuredCard(
-            title = "Analisis Penjualan & Margin",
-            modeLabel = "Lokal",
+            title = "Penjualan & Keuntungan",
+            modeLabel = "Offline",
             isOfflineFallback = true,
             dataQualityAlerts = baseAlerts,
             kpis = listOf(
                 AnalystKpiMetric("Omzet", FormatUtils.formatRupiah(rev), AnalystTone.BRAND),
-                AnalystKpiMetric("Est. Laba", FormatUtils.formatRupiah(profit), if (profit >= 0L) AnalystTone.POSITIVE else AnalystTone.DANGER),
-                AnalystKpiMetric("Margin", String.format(Locale.US, "%.1f%%", marginPct), if (marginPct >= 15.0) AnalystTone.POSITIVE else AnalystTone.WARNING)
+                AnalystKpiMetric("Untung Kotor", FormatUtils.formatRupiah(profit), if (profit >= 0L) AnalystTone.POSITIVE else AnalystTone.DANGER),
+                AnalystKpiMetric("Untung %", String.format(Locale.US, "%.1f%%", marginPct), if (marginPct >= 15.0) AnalystTone.POSITIVE else AnalystTone.WARNING)
             ),
             auditMeta = AnalystAuditMeta(
                 period = sales.optString("period", "${filter.periodDays} hari"),
                 activeFilters = filter.summaryLabel,
                 sampleSizeN = sales.optInt("sample_size_n", 0)
             ),
-            verifiedFacts = "Tercatat ${sum.optInt("transaction_count", 0)} transaksi aktif dengan omzet ${FormatUtils.formatRupiah(rev)}, diskon ${FormatUtils.formatRupiah(sum.optLong("total_discount_rp", 0L))}, dan piutang berjalan ${FormatUtils.formatRupiah(sum.optLong("open_receivable_rp", 0L))}.",
-            estimatesAndProjections = "Estimasi HPP ${FormatUtils.formatRupiah(sum.optLong("total_est_cogs_rp", 0L))} dan laba kotor ${FormatUtils.formatRupiah(profit)} dihitung dari HPP katalog terkini.",
-            tableHeaders = listOf("Produk", "Terjual & Omzet", "Margin"),
+            verifiedFacts = "Tercatat **${sum.optInt("transaction_count", 0)}** nota penjualan dengan omzet **${FormatUtils.formatRupiah(rev)}**, diskon ${FormatUtils.formatRupiah(sum.optLong("total_discount_rp", 0L))}, dan piutang pelanggan ${FormatUtils.formatRupiah(sum.optLong("open_receivable_rp", 0L))}.",
+            estimatesAndProjections = "Perkiraan total modal barang ${FormatUtils.formatRupiah(sum.optLong("total_est_cogs_rp", 0L))} sehingga untung kotor sekitar ${FormatUtils.formatRupiah(profit)}.",
+            tableHeaders = listOf("Barang", "Terjual & Omzet", "Untung"),
             tableRows = rows,
-            recommendation = "Prioritaskan evaluasi harga jual untuk SKU ber-margin tipis atau HPP belum terisi, lalu ekspor tabel ke CSV untuk tinjauan tim.",
+            recommendation = if (rows.isNotEmpty()) "Cek kembali barang yang untungnya tipis atau modal belinya masih kosong agar tidak merugi." else "Belum ada nota penjualan tercatat untuk periode ini.",
             toolsUsed = listOf("get_sync_and_data_health", "query_sales_and_margin")
         )
     }
@@ -410,38 +707,39 @@ class DataAnalystOrchestrator(
             }
             AnalystTableRow(
                 cells = listOf(
-                    "[${abc}] ${r.optString("name", "-")}",
-                    "Stok ${r.optInt("stock", 0)} / ROP ${r.optInt("rop_qty", 0)}",
-                    if (sug > 0) "+$sug ${r.optString("unit", "pcs")}" else "Aman"
+                    r.optString("name", "-"),
+                    "Sisa ${r.optInt("stock", 0)} (Batas ${r.optInt("rop_qty", 0)})",
+                    if (sug > 0) "Beli $sug ${r.optString("unit", "pcs")}" else "Aman"
                 ),
                 badgeTone = tone
             )
         }
 
         val estPo = sum.optLong("est_total_po_rp", 0L)
+        val belowCount = sum.optInt("skus_below_rop", 0)
         return AnalystStructuredCard(
-            title = "Klasifikasi ABC/Pareto & Simulasi ROP",
-            modeLabel = "Lokal",
+            title = "Stok Menipis & Saran Belanja",
+            modeLabel = "Offline",
             isOfflineFallback = true,
             dataQualityAlerts = baseAlerts,
             kpis = listOf(
-                AnalystKpiMetric("Kelas A/B/C", "${sum.optInt("class_a_count", 0)}/${sum.optInt("class_b_count", 0)}/${sum.optInt("class_c_count", 0)}", AnalystTone.NEUTRAL),
-                AnalystKpiMetric("Di Bawah ROP", "${sum.optInt("skus_below_rop", 0)} SKU", if (sum.optInt("skus_below_rop", 0) > 0) AnalystTone.DANGER else AnalystTone.POSITIVE),
-                AnalystKpiMetric("Est. Draf PO", FormatUtils.formatRupiah(estPo), AnalystTone.BRAND)
+                AnalystKpiMetric("Barang Laris", "${sum.optInt("class_a_count", 0)} barang", AnalystTone.NEUTRAL),
+                AnalystKpiMetric("Perlu Kulakan", "$belowCount barang", if (belowCount > 0) AnalystTone.DANGER else AnalystTone.POSITIVE),
+                AnalystKpiMetric("Est. Belanja", FormatUtils.formatRupiah(estPo), AnalystTone.BRAND)
             ),
             auditMeta = AnalystAuditMeta(
-                period = "${filter.periodDays} hari • Lead Time ${filter.leadTimeDays} hr",
+                period = "${filter.periodDays} hari • Kirim ${filter.leadTimeDays} hr",
                 activeFilters = filter.summaryLabel,
                 sampleSizeN = rop.optInt("sample_size_n", 0)
             ),
-            verifiedFacts = "Dari ${rop.optInt("sample_size_n", 0)} SKU aktif, terdapat ${sum.optInt("class_a_count", 0)} SKU kontributor utama (Kelas A) dan ${sum.optInt("skus_below_rop", 0)} SKU berada di bawah ambang stok aman.",
-            estimatesAndProjections = "Simulasi ROP menggunakan kecepatan jual ${filter.periodDays} hari terakhir dengan lead time ${filter.leadTimeDays} hari menghasilkan estimasi draf PO ${FormatUtils.formatRupiah(estPo)}.",
-            tableHeaders = listOf("SKU & Kelas", "Stok vs ROP", "Saran PO"),
+            verifiedFacts = "Dari ${rop.optInt("sample_size_n", 0)} barang aktif, ada **${sum.optInt("class_a_count", 0)} barang paling laris** dan **$belowCount barang** yang stoknya sudah hampir habis.",
+            estimatesAndProjections = if (poLines.isNotEmpty()) "Berdasarkan penjualan ${filter.periodDays} hari terakhir dan waktu kirim pemasok ${filter.leadTimeDays} hari, perkiraan dana kulakan sekitar ${FormatUtils.formatRupiah(estPo)}." else "",
+            tableHeaders = listOf("Nama Barang", "Stok Sekarang", "Saran Beli"),
             tableRows = rows,
             recommendation = if (poLines.isNotEmpty()) {
-                "Ketuk Buka Cart PO untuk meninjau dan mengonfirmasi draf pembelian ${poLines.size} SKU kritis."
+                "Ketuk **Buat Draf Belanja** untuk mengecek daftar belanja ${poLines.size} barang sebelum diajukan ke pemasok."
             } else {
-                "Seluruh stok produk masih berada di atas titik pesan ulang (ROP)."
+                "Semua stok barang saat ini masih cukup aman."
             },
             suggestedPoSupplier = snapshot.suppliers.firstOrNull()?.name.orEmpty(),
             suggestedPoLines = poLines,
@@ -460,7 +758,7 @@ class DataAnalystOrchestrator(
         val anomaliesArr = po.optJSONArray("price_anomalies") ?: JSONArray()
         val alerts = baseAlerts.toMutableList()
         if (anomaliesArr.length() > 0) {
-            alerts.add(0, "Terdeteksi ${anomaliesArr.length()} SKU mengalami perubahan harga beli >=15% dibanding HPP master.")
+            alerts.add(0, "Ada ${anomaliesArr.length()} barang yang harga belinya naik/turun cukup jauh (>=15%) dibanding harga modal biasa.")
         }
 
         val rows = (0 until ordersArr.length()).mapNotNull { i ->
@@ -478,24 +776,24 @@ class DataAnalystOrchestrator(
         }
 
         return AnalystStructuredCard(
-            title = "Ringkasan Pembelian, PO & Pemasok",
-            modeLabel = "Lokal",
+            title = "Pembelian & Tagihan Pemasok",
+            modeLabel = "Offline",
             isOfflineFallback = true,
             dataQualityAlerts = alerts.distinct(),
             kpis = listOf(
-                AnalystKpiMetric("PO Terbuka", "${sum.optInt("open_po_count", 0)}", AnalystTone.WARNING),
+                AnalystKpiMetric("Belum Diterima", "${sum.optInt("open_po_count", 0)}", AnalystTone.WARNING),
                 AnalystKpiMetric("Total Belanja", FormatUtils.formatRupiah(sum.optLong("total_purchase_value_rp", 0L)), AnalystTone.BRAND),
-                AnalystKpiMetric("Sisa Hutang", FormatUtils.formatRupiah(sum.optLong("total_remaining_debt_rp", 0L)), if (sum.optLong("total_remaining_debt_rp", 0L) > 0L) AnalystTone.DANGER else AnalystTone.POSITIVE)
+                AnalystKpiMetric("Sisa Tagihan", FormatUtils.formatRupiah(sum.optLong("total_remaining_debt_rp", 0L)), if (sum.optLong("total_remaining_debt_rp", 0L) > 0L) AnalystTone.DANGER else AnalystTone.POSITIVE)
             ),
             auditMeta = AnalystAuditMeta(
                 period = "${filter.periodDays} hari",
                 activeFilters = filter.summaryLabel,
                 sampleSizeN = po.optInt("sample_size_n", 0)
             ),
-            verifiedFacts = "Tercatat ${sum.optInt("total_po_count", 0)} dokumen pembelian pada ${sum.optInt("supplier_count", 0)} pemasok terdaftar (kontak pemasok disamarkan sesuai kebijakan privasi).",
-            tableHeaders = listOf("Pemasok", "No. PO", "Status & Nilai"),
+            verifiedFacts = "Ada **${sum.optInt("total_po_count", 0)}** catatan pembelian pada ${sum.optInt("supplier_count", 0)} pemasok.",
+            tableHeaders = listOf("Pemasok", "No. Order", "Status & Nilai"),
             tableRows = rows,
-            recommendation = "Pantau PO berstatus Menunggu/Dikirim dan tinjau SKU dengan lonjakan harga beli agar margin jual tetap terjaga.",
+            recommendation = "Pantau order yang belum tiba dan cek ulang harga jual jika ada kenaikan harga kulakan dari pemasok.",
             toolsUsed = listOf("get_sync_and_data_health", "query_purchasing_and_suppliers")
         )
     }
@@ -510,7 +808,7 @@ class DataAnalystOrchestrator(
         val missingConv = inv.optInt("conversion_missing_count", 0)
         val alerts = baseAlerts.toMutableList()
         if (missingConv > 0) {
-            alerts.add(0, "$missingConv SKU bersatuan besar (dus/box/pack) belum memiliki faktor konversi satuan dasar; tidak dilakukan penebakan angka.")
+            alerts.add(0, "Ada $missingConv barang satuan besar (dus/box/pack) yang belum diisi isi per dus-nya.")
         }
 
         val rows = (0 until itemsArr.length()).mapNotNull { i ->
@@ -529,24 +827,24 @@ class DataAnalystOrchestrator(
         }
 
         return AnalystStructuredCard(
-            title = "Normalisasi Multi-Satuan & Stok Dasar",
-            modeLabel = "Lokal",
+            title = "Cek Satuan Dus & Eceran",
+            modeLabel = "Offline",
             isOfflineFallback = true,
             dataQualityAlerts = alerts.distinct(),
             kpis = listOf(
-                AnalystKpiMetric("SKU Diperiksa", "${inv.optInt("total_matched", 0)}", AnalystTone.NEUTRAL),
-                AnalystKpiMetric("Konversi Hilang", "$missingConv SKU", if (missingConv > 0) AnalystTone.WARNING else AnalystTone.POSITIVE),
-                AnalystKpiMetric("Mode Baca", "Multi-Satuan", AnalystTone.BRAND)
+                AnalystKpiMetric("Barang Dicek", "${inv.optInt("total_matched", 0)}", AnalystTone.NEUTRAL),
+                AnalystKpiMetric("Belum Diatur", "$missingConv barang", if (missingConv > 0) AnalystTone.WARNING else AnalystTone.POSITIVE),
+                AnalystKpiMetric("Satuan", "Dus & Eceran", AnalystTone.BRAND)
             ),
             auditMeta = AnalystAuditMeta(
-                period = "Snapshot terkini",
+                period = "Saat ini",
                 activeFilters = filter.summaryLabel,
                 sampleSizeN = inv.optInt("sample_size_n", 0)
             ),
-            verifiedFacts = "Setiap baris memisahkan kuantitas pada satuan asli katalog dan ekuivalen satuan dasar sesuai faktor konversi yang tersimpan.",
-            tableHeaders = listOf("Nama Barang", "Qty Asli", "Ekuivalen Dasar"),
+            verifiedFacts = "Tabel memisahkan stok dalam satuan dus/karton dengan jumlah satuan eceran (pcs) bila sudah diatur.",
+            tableHeaders = listOf("Nama Barang", "Stok Asli", "Isi Eceran"),
             tableRows = rows,
-            recommendation = "Lengkapi faktor konversi pada produk bertanda 'Konversi belum diatur' di menu Master Barang agar kalkulasi stok dasar akurat 100%.",
+            recommendation = "Lengkapi isi satuan eceran di menu Master Barang untuk produk yang masih bertanda 'Konversi belum diatur'.",
             toolsUsed = listOf("get_sync_and_data_health", "query_inventory_and_units")
         )
     }
@@ -567,41 +865,41 @@ class DataAnalystOrchestrator(
 
         val rows = (0 until minOf(anomArr.length(), 10)).mapNotNull { i ->
             val a = anomArr.optJSONObject(i) ?: return@mapNotNull null
+            val itemName = a.optString("item_name", "").trim()
+            if (itemName.isBlank()) return@mapNotNull null
             val sev = a.optString("severity", "warning")
             AnalystTableRow(
                 cells = listOf(
-                    a.optString("item_name", a.optString("type", "Sistem")).ifBlank { "Sistem" },
+                    itemName,
                     a.optString("detail", "-"),
-                    if (sev == "danger") "Kritis" else "Perlu Cek"
+                    if (sev == "danger") "Penting" else "Perlu Cek"
                 ),
                 badgeTone = if (sev == "danger") AnalystTone.DANGER else AnalystTone.WARNING
             )
         }
 
         return AnalystStructuredCard(
-            title = "Audit Kualitas Data Operasional",
-            modeLabel = "Lokal",
+            title = "Kondisi Data Barang & Toko",
+            modeLabel = "Offline",
             isOfflineFallback = true,
-            dataQualityAlerts = baseAlerts.ifEmpty {
-                if (totalIssues == 0) emptyList() else listOf("Ditemukan $totalIssues temuan kualitas data yang perlu ditinjau sebelum pengambilan keputusan.")
-            },
+            dataQualityAlerts = baseAlerts,
             kpis = listOf(
-                AnalystKpiMetric("Total SKU", "${snapshot.items.size}", AnalystTone.NEUTRAL),
-                AnalystKpiMetric("Stok Negatif", "$negCount", if (negCount > 0) AnalystTone.DANGER else AnalystTone.POSITIVE),
-                AnalystKpiMetric("Harga < HPP", "$belowCost", if (belowCost > 0) AnalystTone.DANGER else AnalystTone.POSITIVE)
+                AnalystKpiMetric("Jumlah Barang", "${snapshot.items.size}", AnalystTone.NEUTRAL),
+                AnalystKpiMetric("Stok Minus", "$negCount", if (negCount > 0) AnalystTone.DANGER else AnalystTone.POSITIVE),
+                AnalystKpiMetric("Rugi Harga", "$belowCost", if (belowCost > 0) AnalystTone.DANGER else AnalystTone.POSITIVE)
             ),
             auditMeta = AnalystAuditMeta(
-                period = "Snapshot terkini",
+                period = "Saat ini",
                 activeFilters = filter.summaryLabel,
                 sampleSizeN = snapshot.items.size
             ),
-            verifiedFacts = "Audit mencakup ${snapshot.items.size} produk, ${snapshot.suppliers.size} pemasok, ${snapshot.purchaseOrders.size} PO, dan ${snapshot.sales.size} transaksi penjualan. HPP nol: $zeroCost SKU; konversi hilang: $missingConv SKU.",
-            tableHeaders = listOf("Objek", "Temuan Audit", "Prioritas"),
+            verifiedFacts = "Toko memiliki **${snapshot.items.size}** barang, **${snapshot.suppliers.size}** pemasok, **${snapshot.purchaseOrders.size}** order pembelian, dan **${snapshot.sales.size}** transaksi penjualan. Harga modal kosong: $zeroCost barang; konversi satuan belum diisi: $missingConv barang.",
+            tableHeaders = if (rows.isNotEmpty()) listOf("Barang", "Catatan", "Status") else emptyList(),
             tableRows = rows,
             recommendation = if (totalIssues > 0) {
-                "Perbaiki terlebih dahulu SKU berstatus Kritis (stok negatif / harga jual di bawah HPP) melalui Stok Opname atau Master Barang."
+                "Berikan perhatian lebih dulu pada barang yang stoknya minus atau harga jualnya lebih kecil dari modal di Master Barang."
             } else {
-                "Kualitas data master dan operasional dalam kondisi sehat."
+                "Semua catatan barang dan harga toko terlihat rapi dan sehat."
             },
             showOpnameAction = negCount > 0,
             toolsUsed = listOf("get_sync_and_data_health")
@@ -610,15 +908,17 @@ class DataAnalystOrchestrator(
 
     private fun buildQualityAlerts(qs: JSONObject, syncMeta: SyncFreshnessMeta): List<String> {
         val alerts = mutableListOf<String>()
-        if (!syncMeta.isOnline || syncMeta.isStale) {
-            alerts += "Status data: ${if (!syncMeta.isOnline) "Offline" else "Sinkronisasi usang"} (${syncMeta.lastSyncLabel})."
+        if (!syncMeta.isOnline) {
+            alerts += "Mode offline aktif — data memakai catatan terakhir di HP (${syncMeta.lastSyncLabel})."
+        } else if (syncMeta.isStale) {
+            alerts += "Data di HP terakhir diperbarui ${syncMeta.lastSyncLabel}."
         }
         val neg = qs.optInt("negative_stock_count", 0)
-        if (neg > 0) alerts += "$neg SKU memiliki stok negatif."
+        if (neg > 0) alerts += "Ada $neg barang yang stoknya minus."
         val below = qs.optInt("sell_below_cost_count", 0)
-        if (below > 0) alerts += "$below SKU memiliki harga jual di bawah HPP."
+        if (below > 0) alerts += "Ada $below barang dengan harga jual di bawah modal."
         val missingConv = qs.optInt("missing_conversion_count", 0)
-        if (missingConv > 0) alerts += "$missingConv SKU multi-satuan belum memiliki faktor konversi dasar."
+        if (missingConv > 0) alerts += "Ada $missingConv barang kemasan dus/pack yang belum diisi isi ecerannya."
         return alerts
     }
 
@@ -641,12 +941,21 @@ class DataAnalystOrchestrator(
     }
 
     private fun progressLabelForTool(toolName: String): String = when (toolName) {
-        "get_sync_and_data_health" -> "Mengaudit kualitas & kesegaran data..."
-        "query_inventory_and_units" -> "Membaca katalog & konversi multi-satuan..."
-        "query_stock_opname_progress" -> "Menganalisis sesi stok opname berjalan..."
-        "query_sales_and_margin" -> "Menghitung penjualan, HPP & margin..."
-        "query_purchasing_and_suppliers" -> "Memeriksa PO, pemasok & riwayat harga..."
-        "compute_abc_turnover_and_rop" -> "Menghitung ABC/Pareto, turnover & ROP..."
-        else -> "Membaca data operasional..."
+        "get_current_datetime" -> "Mengecek tanggal & jam saat ini..."
+        "search_store_data" -> "Mencari barang, pelanggan & pemasok..."
+        "query_receivables_payables_and_giro" -> "Mengecek piutang, hutang & giro..."
+        "query_expiring_items" -> "Memeriksa barang mendekati kedaluwarsa..."
+        "fetch_live_store_summary" -> "Mengambil ringkasan toko terbaru..."
+        "fetch_live_store_reminders" -> "Mengecek pengingat jatuh tempo & stok..."
+        "fetch_live_warehouse_stock_and_card" -> "Mengecek stok gudang & kartu stok..."
+        "fetch_live_finance_and_promo" -> "Mengecek promo & tagihan pemasok..."
+        "get_sync_and_data_health" -> "Memeriksa kelengkapan catatan barang..."
+        "query_inventory_and_units" -> "Mengecek stok barang & satuan..."
+        "query_stock_opname_progress" -> "Membaca hasil hitung stok opname..."
+        "query_sales_and_margin" -> "Menghitung penjualan & keuntungan..."
+        "query_purchasing_and_suppliers" -> "Memeriksa order beli & harga pemasok..."
+        "compute_abc_turnover_and_rop" -> "Menghitung barang laris & saran belanja..."
+        "web_search" -> "Mencari informasi terbaru di web..."
+        else -> "Membaca data toko..."
     }
 }

@@ -139,10 +139,10 @@ fun ReceiveOrderDetailSheetContent(
     }
     var selectedWarehouse by remember(po, whList) { mutableStateOf(whList.firstOrNull().orEmpty()) }
     var noFaktur by remember(po) { mutableStateOf("") }
-    var caraBayar by remember(po) { mutableStateOf(po.paymentMethod.ifBlank { "Tempo 14 Hari" }) }
+    var caraBayar by remember(po) { mutableStateOf(po.paymentMethod.ifBlank { "Tunai" }) }
     var jmlBayarText by remember(po) {
         mutableStateOf(
-            if (po.paymentMethod.equals("Cash", true) || po.paymentMethod.equals("Tunai", true)) {
+            if (po.paymentMethod.isBlank() || po.paymentMethod.equals("Cash", true) || po.paymentMethod.equals("Tunai", true)) {
                 po.total.toString()
             } else "0"
         )

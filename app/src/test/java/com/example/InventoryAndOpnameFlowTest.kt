@@ -5,29 +5,42 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import com.example.data.AppPreferences
 import com.example.data.LocalDraftCodec
 import com.example.data.MasterItemEntity
+import com.example.data.MasterItemSearchMatcher
 import com.example.data.StockOpnameMode
+import com.example.data.findByBarcodeOrCode
+import com.example.data.matchesBarcodeExact
+import com.example.data.matchesSearchQuery
 import com.example.data.api.ApiResult
 import com.example.data.api.GudangStockRow
 import com.example.data.api.InventoryOverviewSummary
+import com.example.data.api.LookupTable
 import com.example.data.api.LowStockSuggestionRow
+import com.example.data.api.MasterLookupRegistry
 import com.example.data.api.OpnameScanMode
 import com.example.data.api.RbacPermissions
+import com.example.data.api.ScannedProductResult
 import com.example.ui.OperationalUiState
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StockOpnameScreen
+import com.example.ui.screens.buildOpnameFilterOptions
 import com.example.ui.theme.BackOfficeTheme
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -96,6 +109,7 @@ class InventoryAndOpnameFlowTest {
                     isSubmitting = false,
                     opnameMode = StockOpnameMode.BLIND,
                     warehouseStockMap = mapOf("BRG001" to 25),
+                    lookupsOverride = MasterLookupRegistry.EMPTY,
                     onSaveDraftJson = { savedDraft = it },
                     onScanLookup = { ApiResult.NetworkError("offline") },
                     onSubmitBatch = { _, _, _, _ -> },
@@ -105,25 +119,21 @@ class InventoryAndOpnameFlowTest {
             }
         }
 
-        // Mode badge shows Hitung Buta, system stock text is completely hidden during count
         composeRule.onNodeWithTag("so_mode_badge").assertIsDisplayed()
         composeRule.onNodeWithText("Hitung Buta").assertIsDisplayed()
         composeRule.onAllNodesWithText("Sistem 25", substring = true).assertCountEquals(0)
         composeRule.onAllNodesWithText("Sistem 12", substring = true).assertCountEquals(0)
         composeRule.onAllNodesWithText("Cocok (", substring = true).assertCountEquals(0)
 
-        // Decrementing an uncounted item must NOT leak system stock (starts at 0, stays 0)
         composeRule.onNodeWithTag("so_dec_btn_BRG001").performScrollTo().performClick()
         composeRule.waitForIdle()
         val draftObj = JSONObject(savedDraft)
         assertEquals(0, draftObj.getJSONObject("counts").getInt("BRG001"))
 
-        // Increment twice -> counted = 2 (while warehouse system stock = 25 -> diff = -23)
         composeRule.onNodeWithTag("so_inc_btn_BRG001").performClick()
         composeRule.onNodeWithTag("so_inc_btn_BRG001").performClick()
         composeRule.waitForIdle()
 
-        // Confirm sheet reveals blind reconciliation and system stock 25 -> 2
         composeRule.onNodeWithTag("so_submit_batch_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("so_confirm_sheet").assertIsDisplayed()
@@ -133,7 +143,7 @@ class InventoryAndOpnameFlowTest {
     }
 
     @Test
-    fun stockOpname_partialRackScope_scopesProgressAndPersistsInDraft() {
+    fun stockOpname_partialRackScope_scopesProgressAndPersistsScannerModeInDraft() {
         var savedDraft = ""
 
         composeRule.setContent {
@@ -144,6 +154,7 @@ class InventoryAndOpnameFlowTest {
                     isSubmitting = false,
                     opnameMode = StockOpnameMode.OPEN,
                     initialRackFilter = "A1",
+                    lookupsOverride = MasterLookupRegistry.EMPTY,
                     onSaveDraftJson = { savedDraft = it },
                     onScanLookup = { ApiResult.NetworkError("offline") },
                     onSubmitBatch = { _, _, _, _ -> },
@@ -153,7 +164,6 @@ class InventoryAndOpnameFlowTest {
             }
         }
 
-        // Only 2 items belong to Rak A1 (BRG003 in B2 is excluded)
         composeRule.onNodeWithText("Rak A1 • 0% (0/2)").assertIsDisplayed()
         composeRule.onNodeWithTag("so_lazy_list").performScrollToNode(hasTestTag("so_item_row_BRG001"))
         composeRule.onNodeWithTag("so_item_row_BRG001").assertIsDisplayed()
@@ -161,22 +171,191 @@ class InventoryAndOpnameFlowTest {
         composeRule.onNodeWithTag("so_item_row_BRG002").assertIsDisplayed()
         composeRule.onAllNodesWithText("Beras Premium 5kg").assertCountEquals(0)
 
-        // Counting 1 of 2 items gives 50% (1/2)
         composeRule.onNodeWithTag("so_lazy_list").performScrollToNode(hasTestTag("so_item_row_BRG001"))
         composeRule.onNodeWithTag("so_inc_btn_BRG001").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Rak A1 • 50% (1/2)").assertIsDisplayed()
 
-        // Toggle scan mode to Input Qty and verify draft stores both scope and scanMode
-        composeRule.onNodeWithTag("so_lazy_list").performScrollToNode(hasTestTag("opname_controls_header").or(hasTestTag("so_scan_mode_qty_input")))
-        composeRule.onNodeWithTag("so_scan_mode_qty_input").performScrollTo().performClick()
+        // Switch scan mode inside top-bar Stock Opname Scanner panel
+        composeRule.onNodeWithTag("so_scan_barcode_button").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("opname_scanner_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("opname_scanner_mode_qty").performClick()
+        composeRule.waitForIdle()
+
         val parsed = JSONObject(savedDraft)
         assertEquals("A1", parsed.getString("rackFilter"))
         assertEquals(OpnameScanMode.QTY_INPUT.name, parsed.getString("scanMode"))
 
         val summary = LocalDraftCodec.summarizeStockOpnameDraft(savedDraft)
         assertTrue(summary?.subtitle?.contains("Rak A1") == true)
+    }
+
+    @Test
+    fun stockOpname_inlineScanner_countsDirectlyInBothModesAndRespectsBlindMode() {
+        var savedDraft = ""
+
+        composeRule.setContent {
+            BackOfficeTheme {
+                StockOpnameScreen(
+                    items = sampleItems,
+                    savedDraftJson = "",
+                    isSubmitting = false,
+                    opnameMode = StockOpnameMode.BLIND,
+                    lookupsOverride = MasterLookupRegistry.EMPTY,
+                    onSaveDraftJson = { savedDraft = it },
+                    onScanLookup = { ApiResult.NetworkError("offline") },
+                    onSubmitBatch = { _, _, _, _ -> },
+                    onNotify = { _, _ -> },
+                    onBack = {}
+                )
+            }
+        }
+
+        // Open top-bar Stock Opname Scanner
+        composeRule.onNodeWithTag("so_scan_barcode_button").performClick()
+        composeRule.waitForIdle()
+
+        // Mode 1: +1 Beruntun via manual code
+        composeRule.onNode(
+            hasSetTextAction() and hasAnyAncestor(hasTestTag("opname_scanner_manual_input"))
+        ).performTextInput("8991001")
+        composeRule.onNodeWithTag("opname_scanner_manual_submit_btn").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("opname_scanner_last_card").assertIsDisplayed()
+        composeRule.onNodeWithText("1 pcs").assertIsDisplayed()
+        // System stock hidden in Blind mode inside scanner panel too!
+        composeRule.onAllNodesWithText("Sistem 12", substring = true).assertCountEquals(0)
+        assertEquals(1, JSONObject(savedDraft).getJSONObject("counts").getInt("BRG001"))
+
+        // Undo +1
+        composeRule.onNodeWithTag("opname_scanner_undo_btn").performClick()
+        composeRule.waitForIdle()
+        assertTrue(savedDraft.isBlank())
+
+        // Mode 2: Input Qty inline form beneath camera
+        composeRule.onNodeWithTag("opname_scanner_mode_qty").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(
+            hasSetTextAction() and hasAnyAncestor(hasTestTag("opname_scanner_manual_input"))
+        ).performTextInput("8991002")
+        composeRule.onNodeWithTag("opname_scanner_manual_submit_btn").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("opname_scanner_qty_form").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Sistem 8", substring = true).assertCountEquals(0)
+        composeRule.onNodeWithTag("opname_scanner_step_5").performClick()
+        composeRule.onNodeWithTag("opname_scanner_step_1").performClick()
+        composeRule.onNodeWithTag("opname_scanner_qty_save_btn").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(6, JSONObject(savedDraft).getJSONObject("counts").getInt("BRG002"))
+    }
+
+    @Test
+    fun stockOpname_searchOnlyScanner_filtersListWithoutChangingCounts() {
+        var savedDraft = ""
+
+        composeRule.setContent {
+            BackOfficeTheme {
+                StockOpnameScreen(
+                    items = sampleItems,
+                    savedDraftJson = "",
+                    isSubmitting = false,
+                    opnameMode = StockOpnameMode.OPEN,
+                    lookupsOverride = MasterLookupRegistry.EMPTY,
+                    onSaveDraftJson = { savedDraft = it },
+                    onScanLookup = { ApiResult.NetworkError("offline") },
+                    onSubmitBatch = { _, _, _, _ -> },
+                    onNotify = { _, _ -> },
+                    onBack = {}
+                )
+            }
+        }
+
+        // Open Search-only Scanner next to search bar
+        composeRule.onNodeWithTag("so_search_scan_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Scan Barcode Cari").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Scan Beruntun (+1)").assertCountEquals(0)
+
+        // Scan barcode via manual fallback inside search scanner
+        composeRule.onNode(
+            hasSetTextAction() and hasAnyAncestor(hasTestTag("scanner_manual_input"))
+        ).performTextInput("8991001")
+        composeRule.onNodeWithText("Cari").performClick()
+        composeRule.waitForIdle()
+
+        // Must NOT touch physical counts (draft stays empty!)
+        assertTrue(savedDraft.isBlank())
+        composeRule.onNodeWithTag("so_lazy_list").performScrollToNode(hasTestTag("so_item_row_BRG001"))
+        composeRule.onNodeWithTag("so_item_row_BRG001").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Beras Premium 5kg").assertCountEquals(0)
+    }
+
+    @Test
+    fun stockOpname_emptyDatabaseLookups_hideWarehouseAndEmptyFilters() {
+        val placeholderItems = listOf(
+            MasterItemEntity(
+                id = "X1",
+                sku = "X1",
+                name = "Barang Tanpa Rak",
+                category = "Umum",
+                groupName = "Umum",
+                unit = "PCS",
+                rack = "-",
+                cost = 1_000L,
+                stock = 5,
+                price = 2_000L
+            )
+        )
+
+        val emptyOpts = buildOpnameFilterOptions(placeholderItems, MasterLookupRegistry.EMPTY)
+        assertTrue(emptyOpts.warehouses.isEmpty())
+        assertTrue(emptyOpts.racks.isEmpty())
+        assertTrue(emptyOpts.divisions.isEmpty())
+        assertTrue(emptyOpts.groups.isEmpty())
+
+        val realLookups = MasterLookupRegistry(
+            warehouses = LookupTable.fromPairs(listOf("G01" to "Toko Pusat")),
+            racks = LookupTable.fromPairs(listOf("R01" to "Rak Depan")),
+            divisions = LookupTable.fromPairs(listOf("D01" to "Minuman"))
+        )
+        val realOpts = buildOpnameFilterOptions(placeholderItems, realLookups)
+        assertEquals(listOf("G01 - Toko Pusat"), realOpts.warehouses)
+        assertEquals(listOf("Rak Depan"), realOpts.racks)
+        assertEquals(listOf("Minuman"), realOpts.divisions)
+        assertTrue(realOpts.groups.isEmpty())
+
+        composeRule.setContent {
+            BackOfficeTheme {
+                StockOpnameScreen(
+                    items = placeholderItems,
+                    savedDraftJson = "",
+                    isSubmitting = false,
+                    lookupsOverride = MasterLookupRegistry.EMPTY,
+                    onSaveDraftJson = {},
+                    onScanLookup = { ApiResult.NetworkError("offline") },
+                    onSubmitBatch = { _, _, _, _ -> },
+                    onNotify = { _, _ -> },
+                    onBack = {}
+                )
+            }
+        }
+
+        // No hardcoded "Gudang Utama" when database warehouse lookup is empty
+        composeRule.onAllNodesWithTag("so_scope_warehouse").assertCountEquals(0)
+        composeRule.onAllNodesWithText("Gudang Utama", substring = true).assertCountEquals(0)
+
+        // Open filter sheet -> empty filters hidden, friendly notice displayed
+        composeRule.onNodeWithTag("so_toggle_filter_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("so_filter_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("so_filter_empty_notice").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("so_filter_rack_dropdown").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("so_filter_division_dropdown").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("so_filter_group_dropdown").assertCountEquals(0)
     }
 
     @Test
@@ -235,11 +414,9 @@ class InventoryAndOpnameFlowTest {
             }
         }
 
-        // Default tab shows compact Gudang Stock row and quick actions
         composeRule.onNodeWithTag("inv_stock_row_BRG001").assertIsDisplayed()
         composeRule.onNodeWithTag("inv_warehouse_mutation_button").assertIsDisplayed()
 
-        // Switch to Restok tab, select item, and create PO draft
         composeRule.onNodeWithTag("inv_tab_restock").performClick()
         composeRule.onNodeWithTag("inv_restock_row_BRG003").assertIsDisplayed()
         composeRule.onNodeWithTag("inv_restock_row_BRG003").performClick()
@@ -282,5 +459,215 @@ class InventoryAndOpnameFlowTest {
         composeRule.onNodeWithTag("settings_opname_mode_blind").performClick()
         composeRule.waitForIdle()
         assertEquals(StockOpnameMode.BLIND, selectedMode)
+    }
+
+    @Test
+    fun masterItemSearchMatcher_matchesPluPrimaryFactoryAliasLeadingZeroAndMultiWord() {
+        val signature = MasterItemEntity(
+            id = "01009901",
+            sku = "0899100123456",
+            factoryBarcode = "899-888-777666",
+            name = "GUDANG GARAM SIGNATURE KRETEK 12",
+            alias = "GG SIG 12",
+            category = "Rokok",
+            groupName = "Kretek",
+            unit = "BKS",
+            rack = "R02",
+            cost = 22_000L,
+            stock = 10,
+            price = 25_000L
+        )
+        val catalog = listOf(signature) + sampleItems
+
+        // PLU, primary barcode, factory barcode (with/without separators), alias, multi-word name
+        assertTrue(signature.matchesSearchQuery("01009901"))
+        assertTrue(signature.matchesSearchQuery("0899100123456"))
+        assertTrue(signature.matchesSearchQuery("899100123456")) // EAN-13 <-> UPC-A leading zero
+        assertTrue(signature.matchesSearchQuery("899888777666")) // stripped hyphens
+        assertTrue(signature.matchesSearchQuery("gg sig"))
+        assertTrue(signature.matchesSearchQuery("signature 12"))
+        assertTrue(signature.matchesBarcodeExact("899100123456"))
+        assertTrue(signature.matchesBarcodeExact("899 888 777666"))
+
+        // findByBarcodeOrCode resolves secondary barcode and leading-zero variant
+        assertEquals("01009901", catalog.findByBarcodeOrCode("899888777666")?.id)
+        assertEquals("01009901", catalog.findByBarcodeOrCode("899100123456")?.id)
+        assertEquals(null, catalog.findByBarcodeOrCode("999999999"))
+        assertTrue(!signature.matchesSearchQuery("signature 16"))
+    }
+
+    @Test
+    fun stockOpname_searchOnlyScanner_findsFactoryBarcodeAndLeadingZeroVariant() {
+        var savedDraft = ""
+        val signature = MasterItemEntity(
+            id = "PLU-SIG12",
+            sku = "0899100123456",
+            factoryBarcode = "899-777-001122",
+            name = "GUDANG GARAM SIGNATURE 12",
+            alias = "SIG12",
+            category = "Rokok",
+            groupName = "Kretek",
+            unit = "BKS",
+            rack = "R01",
+            cost = 22_000L,
+            stock = 5,
+            price = 25_000L
+        )
+
+        composeRule.setContent {
+            BackOfficeTheme {
+                StockOpnameScreen(
+                    items = listOf(signature) + sampleItems,
+                    savedDraftJson = "",
+                    isSubmitting = false,
+                    opnameMode = StockOpnameMode.OPEN,
+                    lookupsOverride = MasterLookupRegistry.EMPTY,
+                    onSaveDraftJson = { savedDraft = it },
+                    onScanLookup = { ApiResult.NetworkError("offline") },
+                    onSubmitBatch = { _, _, _, _ -> },
+                    onNotify = { _, _ -> },
+                    onBack = {}
+                )
+            }
+        }
+
+        // Scan secondary factory barcode (hyphens stripped)
+        composeRule.onNodeWithTag("so_search_scan_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(
+            hasSetTextAction() and hasAnyAncestor(hasTestTag("scanner_manual_input"))
+        ).performTextInput("899777001122")
+        composeRule.onNodeWithText("Cari").performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(savedDraft.isBlank())
+        composeRule.onNodeWithTag("so_lazy_list").performScrollToNode(hasTestTag("so_item_row_PLU-SIG12"))
+        composeRule.onNodeWithTag("so_item_row_PLU-SIG12").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Beras Premium 5kg").assertCountEquals(0)
+
+        // Scan leading-zero-stripped primary barcode (UPC-A 12 vs EAN-13 13)
+        composeRule.onNodeWithTag("so_search_scan_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(
+            hasSetTextAction() and hasAnyAncestor(hasTestTag("scanner_manual_input"))
+        ).performTextInput("899100123456")
+        composeRule.onNodeWithText("Cari").performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(savedDraft.isBlank())
+        composeRule.onNodeWithTag("so_lazy_list").performScrollToNode(hasTestTag("so_item_row_PLU-SIG12"))
+        composeRule.onNodeWithTag("so_item_row_PLU-SIG12").assertIsDisplayed()
+    }
+
+    @Test
+    fun stockOpname_searchOnlyScanner_cachesServerAliasForExistingItemAndResetsRestrictiveFilter() {
+        var savedDraft = ""
+
+        composeRule.setContent {
+            BackOfficeTheme {
+                StockOpnameScreen(
+                    items = sampleItems,
+                    savedDraftJson = "",
+                    isSubmitting = false,
+                    opnameMode = StockOpnameMode.OPEN,
+                    lookupsOverride = MasterLookupRegistry.EMPTY,
+                    onSaveDraftJson = { savedDraft = it },
+                    onScanLookup = { code ->
+                        if (code == "8990009998881") {
+                            ApiResult.Success(
+                                ScannedProductResult(
+                                    kodeBarang = "BRG001",
+                                    barcode = "8991001",
+                                    barcode2 = "8990009998881",
+                                    namaBarang = "Kopi Susu Gula Aren",
+                                    satuan = "pcs",
+                                    rak = "A1",
+                                    stokSistem = 12,
+                                    hargaJual = 18_000L
+                                )
+                            )
+                        } else {
+                            ApiResult.HttpError(404, "Tidak ditemukan")
+                        }
+                    },
+                    onSubmitBatch = { _, _, _, _ -> },
+                    onNotify = { _, _ -> },
+                    onBack = {}
+                )
+            }
+        }
+
+        // Switch to restrictive filter Cocok (0) where BRG001 would normally be hidden
+        composeRule.onNodeWithText("Cocok (0)").performClick()
+        composeRule.waitForIdle()
+
+        // Scan server-side alias barcode for BRG001 (which ALREADY exists in local catalog)
+        composeRule.onNodeWithTag("so_search_scan_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(
+            hasSetTextAction() and hasAnyAncestor(hasTestTag("scanner_manual_input"))
+        ).performTextInput("8990009998881")
+        composeRule.onNodeWithText("Cari").performClick()
+        composeRule.waitForIdle()
+
+        // Must reset filter so BRG001 is visible AND must never modify physicalCounts
+        assertTrue(savedDraft.isBlank())
+        composeRule.onNodeWithTag("so_lazy_list").performScrollToNode(hasTestTag("so_item_row_BRG001"))
+        composeRule.onNodeWithTag("so_item_row_BRG001").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Beras Premium 5kg").assertCountEquals(0)
+    }
+
+    @Test
+    fun stockOpname_emptyState_serverLookupFindsItemWithoutModifyingCounts() {
+        var savedDraft = ""
+
+        composeRule.setContent {
+            BackOfficeTheme {
+                StockOpnameScreen(
+                    items = sampleItems,
+                    savedDraftJson = "",
+                    isSubmitting = false,
+                    opnameMode = StockOpnameMode.OPEN,
+                    lookupsOverride = MasterLookupRegistry.EMPTY,
+                    onSaveDraftJson = { savedDraft = it },
+                    onScanLookup = { code ->
+                        if (code == "8995554443332") {
+                            ApiResult.Success(
+                                ScannedProductResult(
+                                    kodeBarang = "BRG002",
+                                    barcode = "8991002",
+                                    barcode2 = "8995554443332",
+                                    namaBarang = "Teh Melati Botol",
+                                    satuan = "pcs",
+                                    rak = "A1",
+                                    stokSistem = 8,
+                                    hargaJual = 9_000L
+                                )
+                            )
+                        } else {
+                            ApiResult.HttpError(404, "Tidak ditemukan")
+                        }
+                    },
+                    onSubmitBatch = { _, _, _, _ -> },
+                    onNotify = { _, _ -> },
+                    onBack = {}
+                )
+            }
+        }
+
+        val searchInput = composeRule.onNode(
+            hasSetTextAction() and hasAnyAncestor(hasTestTag("so_search_input"))
+        )
+        searchInput.performTextClearance()
+        searchInput.performTextInput("8995554443332")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("so_lazy_list").performScrollToNode(hasTestTag("so_empty_server_lookup_btn"))
+        composeRule.onNodeWithTag("so_empty_server_lookup_btn").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(savedDraft.isBlank())
+        composeRule.onNodeWithTag("so_lazy_list").performScrollToNode(hasTestTag("so_item_row_BRG002"))
+        composeRule.onNodeWithTag("so_item_row_BRG002").assertIsDisplayed()
     }
 }

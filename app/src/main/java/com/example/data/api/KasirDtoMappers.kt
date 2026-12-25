@@ -142,7 +142,12 @@ object KasirDtoMappers {
             MasterItemEntity(
                 id = id.ifBlank { sku },
                 sku = sku,
-                factoryBarcode = n.str("barcode2", "barcodePabrik", "BARCODE2", "BARCODE_PABRIK", "ean", default = ""),
+                factoryBarcode = n.str(
+                    "barcode2", "barcodePabrik", "BARCODE2", "BARCODE_PABRIK",
+                    "ean", "EAN", "sBarcode", "S_BARCODE", "barcodeSatuan", "BARCODE_SATUAN",
+                    "barcodeDus", "barcodeBox",
+                    default = ""
+                ),
                 name = name.ifBlank { id },
                 alias = n.str("alias", "namaPendek", default = ""),
                 unit = satuan,

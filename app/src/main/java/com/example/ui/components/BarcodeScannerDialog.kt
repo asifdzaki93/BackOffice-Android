@@ -101,6 +101,7 @@ fun BarcodeScannerDialog(
     lastScannedSummary: String? = null,
     title: String = "Scan Barcode SO",
     subtitle: String = "Arahkan barcode barang ke dalam kotak",
+    showModeToggle: Boolean = true,
     onBarcodeDetected: (code: String, closeAfter: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -363,22 +364,24 @@ fun BarcodeScannerDialog(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FluentPillButton(
-                            text = "Scan 1x",
-                            selected = !continuousMode,
-                            onClick = { continuousMode = false },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FluentPillButton(
-                            text = "Scan Beruntun (+1)",
-                            selected = continuousMode,
-                            onClick = { continuousMode = true },
-                            modifier = Modifier.weight(1f)
-                        )
+                    if (showModeToggle) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FluentPillButton(
+                                text = "Scan 1x",
+                                selected = !continuousMode,
+                                onClick = { continuousMode = false },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FluentPillButton(
+                                text = "Scan Beruntun (+1)",
+                                selected = continuousMode,
+                                onClick = { continuousMode = true },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
 
                     FluentSecondaryButton(
@@ -404,7 +407,9 @@ fun BarcodeScannerDialog(
                             onValueChange = { manualCode = it },
                             placeholder = "Ketik kode/barcode manual...",
                             leadingIcon = FluentIcons.BarcodeScanner,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("scanner_manual_input")
                         )
                         FluentPrimaryButton(
                             text = "Cari",
@@ -424,7 +429,7 @@ fun BarcodeScannerDialog(
 
 @OptIn(ExperimentalGetImage::class)
 @Composable
-private fun CameraBarcodePreview(
+internal fun CameraBarcodePreview(
     modifier: Modifier,
     lifecycleOwner: androidx.lifecycle.LifecycleOwner,
     onCameraBound: (Camera?) -> Unit,

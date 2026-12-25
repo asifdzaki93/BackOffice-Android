@@ -470,7 +470,9 @@ data class ScannedProductResult(
     val satuan: String,
     val rak: String,
     val stokSistem: Int,
-    val hargaJual: Long
+    val hargaJual: Long,
+    val barcode2: String = "",
+    val alias: String = ""
 )
 
 data class UnitConversionRow(

@@ -847,7 +847,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.isLoggingIn) return
         val normalized = KasirApiClient.normalizeBaseUrl(serverUrl)
         if (normalized == null) {
-            showToast("Alamat server tidak valid. Gunakan format https://...", isWarning = true)
+            showToast("Alamat server tidak valid. Contoh: https://domain atau 192.168.1.10:5050", isWarning = true)
             return
         }
         if (username.isBlank() || password.isBlank()) {
@@ -1544,7 +1544,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveServerUrl(url: String) {
         val normalized = KasirApiClient.normalizeBaseUrl(url)
         if (normalized == null) {
-            showToast("Alamat server tidak valid. Gunakan format https://...", isWarning = true)
+            showToast("Alamat server tidak valid. Contoh: https://domain atau 192.168.1.10:5050", isWarning = true)
             return
         }
         viewModelScope.launch {

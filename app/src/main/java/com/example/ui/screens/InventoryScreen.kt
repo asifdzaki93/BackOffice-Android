@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.DraftBannerSummary
 import com.example.data.MasterItemEntity
+import com.example.data.findByBarcodeOrCode
 import com.example.data.StockPolicy
 import com.example.data.StockStatus
 import com.example.data.api.BranchMutationRequest
@@ -788,9 +789,8 @@ fun InventoryScreen(
             onScanned = { raw ->
                 showStockScanner = false
                 val clean = raw.trim()
-                val match = catalogItems.firstOrNull {
-                    it.sku.equals(clean, true) || it.id.equals(clean, true) || it.name.equals(clean, true)
-                }
+                val match = catalogItems.findByBarcodeOrCode(clean)
+                    ?: catalogItems.firstOrNull { it.name.equals(clean, true) }
                 stockQuery = match?.id ?: clean
                 onLoadGudangStock(currentWhCode(), stockQuery, 1, selectedSort)
             }
@@ -805,9 +805,8 @@ fun InventoryScreen(
             onScanned = { raw ->
                 showKartuScanner = false
                 val clean = raw.trim()
-                val match = catalogItems.firstOrNull {
-                    it.sku.equals(clean, true) || it.id.equals(clean, true) || it.name.equals(clean, true)
-                }
+                val match = catalogItems.findByBarcodeOrCode(clean)
+                    ?: catalogItems.firstOrNull { it.name.equals(clean, true) }
                 val codeToLoad = match?.id ?: clean
                 kartuQuery = codeToLoad
                 onLoadKartuStok(codeToLoad, 1, state.kartuStokSortDesc)

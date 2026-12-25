@@ -200,6 +200,7 @@ private fun BackOfficeRoot(vm: MainViewModel) {
             LoginScreen(
                 initialServerUrl = prefs.serverUrl,
                 isLoading = uiState.isLoggingIn,
+                onServerUrlSaved = { url -> vm.saveServerUrl(url) },
                 onLogin = { url, user, pass -> vm.login(url, user, pass) }
             )
         } else {

@@ -145,11 +145,32 @@ class KasirApiClient(
          * - Hanya menerima skema https:// atau http:// dengan host valid
          * - Menghapus akhiran /swagger/... atau /api jika pengguna tidak sengaja menyalin URL Swagger
          */
+        fun isLikelyLocalAddress(rawWithoutScheme: String): Boolean {
+            val authority = rawWithoutScheme
+                .substringBefore("/")
+                .substringBefore("?")
+                .substringBefore("#")
+                .trim()
+                .lowercase()
+            if (authority.isEmpty()) return false
+            val host = authority.substringBefore(":").trim()
+            val port = if (":" in authority) authority.substringAfter(":").toIntOrNull() else null
+            if (port == 5050) return true
+            if (host == "localhost" || host == "10.0.2.2" || host.endsWith(".local")) return true
+            val ipv4Regex = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
+            val match = ipv4Regex.matchEntire(host) ?: return false
+            return match.groupValues.drop(1).all { part ->
+                val n = part.toIntOrNull()
+                n != null && n in 0..255
+            }
+        }
+
         fun normalizeBaseUrl(raw: String): String? {
             var trimmed = raw.trim()
             if (trimmed.isEmpty()) return null
             if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
-                trimmed = "https://$trimmed"
+                val scheme = if (isLikelyLocalAddress(trimmed)) "http" else "https"
+                trimmed = "$scheme://$trimmed"
             }
             val parsed = trimmed.toHttpUrlOrNull() ?: return null
             val scheme = parsed.scheme.lowercase()

@@ -515,12 +515,19 @@ class OperationalRepository(
                     ApiResult.Success(
                         ScannedProductResult(
                             kodeBarang = kode.ifBlank { clean },
-                            barcode = node.str("BARCODE", "barcode", "KODE_CARI", default = clean),
+                            barcode = node.str("BARCODE", "barcode", "BARCODE1", "barcode1", "KODE_CARI", default = clean),
                             namaBarang = nama.ifBlank { kode },
                             satuan = lookup.resolveUnitName(node.str("SATUAN", "satuan", default = "PCS")),
                             rak = lookup.resolveRackName(node.str("KODE_RAK", "kodeRak", "rak", default = "-")),
                             stokSistem = node.int("STOK", "STOK_AKHIR", "stok", "stock"),
-                            hargaJual = node.lng("HRG_JUAL", "hrgJual", "hargaJual", "price")
+                            hargaJual = node.lng("HRG_JUAL", "hrgJual", "hargaJual", "price"),
+                            barcode2 = node.str(
+                                "BARCODE2", "barcode2", "barcodePabrik", "BARCODE_PABRIK",
+                                "sBarcode", "S_BARCODE", "barcodeSatuan", "BARCODE_SATUAN",
+                                "ean", "EAN",
+                                default = ""
+                            ),
+                            alias = node.str("ALIAS", "alias", "namaPendek", default = "")
                         )
                     )
                 }

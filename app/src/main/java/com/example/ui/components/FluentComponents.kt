@@ -446,7 +446,9 @@ fun FluentDropdownChip(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    isHighlighted: Boolean = false
+    isHighlighted: Boolean = false,
+    pickerTitle: String = "Pilih Opsi",
+    wrapContent: Boolean = false
 ) {
     var expanded by remember { mutableStateOf(false) }
     val colors = FluentTheme.colors
@@ -465,9 +467,8 @@ fun FluentDropdownChip(
     }
     Box(modifier = modifier) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = textBoxTokens.height)
+            modifier = (if (wrapContent) Modifier else Modifier.fillMaxWidth())
+                .heightIn(min = if (wrapContent) 36.dp else textBoxTokens.height)
                 .clip(shape)
                 .background(activeBg)
                 .border(
@@ -486,9 +487,9 @@ fun FluentDropdownChip(
                     }
                 }
                 .clickable(enabled = enabled) { expanded = true }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = if (wrapContent) 10.dp else 12.dp, vertical = if (wrapContent) 6.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = if (wrapContent) Arrangement.spacedBy(6.dp) else Arrangement.SpaceBetween
         ) {
             Text(
                 text = selectedLabel,
@@ -501,9 +502,11 @@ fun FluentDropdownChip(
                 fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                modifier = if (wrapContent) Modifier else Modifier.weight(1f)
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            if (!wrapContent) {
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             FluentIcon(
                 resId = FluentIcons.ChevronDown,
                 tint = if (isHighlighted) alias.brandForeground1 else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -512,7 +515,7 @@ fun FluentDropdownChip(
         }
         if (expanded) {
             FluentOptionPickerSheet(
-                title = "Pilih Opsi",
+                title = pickerTitle,
                 options = options,
                 selectedOption = selectedLabel,
                 onSelect = { onSelect(it) },

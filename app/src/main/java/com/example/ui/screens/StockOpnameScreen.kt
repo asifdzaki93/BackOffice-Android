@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,8 +56,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.MasterItemEntity
+import com.example.data.MasterItemSearchMatcher
 import com.example.data.StockOpnameMode
+import com.example.data.findByBarcodeOrCode
 import com.example.data.api.ApiResult
+import com.example.data.api.MasterLookupRegistry
 import com.example.data.api.MasterLookupStore
 import com.example.data.api.OpnameScanMode
 import com.example.data.api.ScannedProductResult
@@ -70,18 +74,20 @@ import com.example.ui.components.FluentSearchField
 import com.example.ui.components.FluentSecondaryButton
 import com.example.ui.components.FullScreenEditorTopBar
 import com.example.ui.components.LineNoteMicroSheet
+import com.example.ui.components.OpnameScannerDialog
+import com.example.ui.components.OpnameScannerLastItem
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.theme.FluentBlue
 import com.example.ui.theme.FluentTheme
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-private enum class OpnameCountFilter(val shortLabel: String) {
-    ALL("Semua"),
-    UNCOUNTED("Belum"),
-    COUNTED("Terhitung"),
-    MATCHED("Cocok"),
-    VARIANCE("Selisih")
+private enum class OpnameCountFilter {
+    ALL,
+    UNCOUNTED,
+    COUNTED,
+    MATCHED,
+    VARIANCE
 }
 
 private data class LastScanAction(
@@ -93,11 +99,12 @@ private data class LastScanAction(
 )
 
 /**
- * Halaman penuh Stok Opname Berjalan (Fluent 2 ringkas & bersih):
- * - Mendukung Mode Terbuka & Hitung Buta (diatur dari Pengaturan)
- * - Mendukung hitung parsial per Gudang, Rak, Divisi, atau Kelompok (tersimpan dalam draf)
- * - Dual mode scan: +1 Cepat (kontinu) & Input Qty (buka keypad angka ringkas)
- * - Baris produk clean, compact, dan simple dengan pemisah garis tipis
+ * Halaman penuh Stok Opname (Fluent 2 clean, compact & simple):
+ * - 2 mode scan yang terpisah tegas:
+ *   1. Tombol Scan atas -> OpnameScannerDialog (hitung langsung di bawah kamera: +1 Beruntun / Input Qty)
+ *   2. Tombol Scan sebelah kolom cari -> Scan Cari 1x (hanya mengisi pencarian tanpa mengubah hitungan)
+ * - Dropdown Gudang rapi & murni dari database (tanpa hardcode "Gudang Utama")
+ * - Filter Rak / Divisi / Kelompok berada di Filter Sheet dan disembunyikan jika kosong di database
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,6 +118,7 @@ fun StockOpnameScreen(
     warehouseStockMap: Map<String, Int> = emptyMap(),
     isWarehouseStockLoading: Boolean = false,
     onLoadWarehouseStock: (String) -> Unit = {},
+    lookupsOverride: MasterLookupRegistry? = null,
     onSaveDraftJson: (String) -> Unit,
     onScanLookup: suspend (String) -> ApiResult<ScannedProductResult>,
     onSubmitBatch: (kodeGudang: String, keterangan: String, counts: Map<String, Int>, onSuccess: () -> Unit) -> Unit,
@@ -121,13 +129,16 @@ fun StockOpnameScreen(
     val alias = FluentTheme.alias
     val scope = rememberCoroutineScope()
     val isBlindMode = opnameMode == StockOpnameMode.BLIND
+    val lookups = lookupsOverride ?: MasterLookupStore.current
 
-    val warehouseOptions = remember {
-        MasterLookupStore.current.warehouseCodeNameOptions()
+    val mergedCatalogBase = remember(items) { items }
+    val dbOptions = remember(mergedCatalogBase, lookups) {
+        buildOpnameFilterOptions(mergedCatalogBase, lookups)
     }
+    val warehouseOptions = dbOptions.warehouses
 
     var selectedWarehouse by remember(warehouseOptions) {
-        mutableStateOf(warehouseOptions.firstOrNull().orEmpty().ifBlank { "Gudang Utama" })
+        mutableStateOf(warehouseOptions.firstOrNull().orEmpty())
     }
     var sessionNote by remember { mutableStateOf("Stok Opname Berjalan") }
     var searchQuery by remember { mutableStateOf("") }
@@ -136,12 +147,20 @@ fun StockOpnameScreen(
     var rackFilter by remember { mutableStateOf("Semua") }
     var countFilter by remember { mutableStateOf(OpnameCountFilter.ALL) }
     var scanMode by remember { mutableStateOf(OpnameScanMode.QUICK_PLUS_ONE) }
-    var showExtraFilters by remember { mutableStateOf(false) }
-    var showScanner by remember { mutableStateOf(false) }
+
+    var showFilterSheet by remember { mutableStateOf(false) }
+    var showOpnameScanner by remember { mutableStateOf(false) }
+    var showSearchScanner by remember { mutableStateOf(false) }
     var showConfirmSheet by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
+
     var lastScanAction by remember { mutableStateOf<LastScanAction?>(null) }
+    var scannerLastItem by remember { mutableStateOf<OpnameScannerLastItem?>(null) }
+    var scannerQtyItem by remember { mutableStateOf<MasterItemEntity?>(null) }
+    var scannerFeedback by remember { mutableStateOf<String?>(null) }
+    var scannerFeedbackIsError by remember { mutableStateOf(false) }
     var scanErrorBanner by remember { mutableStateOf<String?>(null) }
+
     var highlightedCode by remember { mutableStateOf<String?>(null) }
     var noteEditingItem by remember { mutableStateOf<MasterItemEntity?>(null) }
     var qtySheetItem by remember { mutableStateOf<MasterItemEntity?>(null) }
@@ -149,13 +168,16 @@ fun StockOpnameScreen(
     val physicalCounts = remember { mutableStateMapOf<String, Int>() }
     val itemNotes = remember { mutableStateMapOf<String, String>() }
     val extraScannedItems = remember { mutableStateMapOf<String, MasterItemEntity>() }
+    // Normalized scanned/server barcode -> item.id (covers server barcode2/sBarcode when item already exists locally)
+    val scannedCodeAliases = remember { mutableStateMapOf<String, String>() }
+    var isSearchingServer by remember { mutableStateOf(false) }
     var draftRestored by remember { mutableStateOf(false) }
 
     fun systemStockOf(item: MasterItemEntity): Int {
         return warehouseStockMap[item.id.uppercase()] ?: item.stock
     }
 
-    // Load authoritative stock per selected warehouse
+    // Load authoritative stock per selected warehouse code when known from DB
     LaunchedEffect(selectedWarehouse) {
         val code = selectedWarehouse.substringBefore(" - ").trim()
         if (code.isNotBlank()) {
@@ -163,7 +185,6 @@ fun StockOpnameScreen(
         }
     }
 
-    // Reset mode-specific filter if user switches into Blind mode
     LaunchedEffect(isBlindMode) {
         if (isBlindMode && (countFilter == OpnameCountFilter.MATCHED || countFilter == OpnameCountFilter.VARIANCE)) {
             countFilter = OpnameCountFilter.ALL
@@ -175,7 +196,7 @@ fun StockOpnameScreen(
             try {
                 val obj = JSONObject(savedDraftJson)
                 val savedWh = obj.optString("warehouse")
-                if (savedWh.isNotBlank() && (warehouseOptions.isEmpty() || savedWh in warehouseOptions)) {
+                if (savedWh.isNotBlank() && savedWh in warehouseOptions) {
                     selectedWarehouse = savedWh
                 }
                 val savedNote = obj.optString("note")
@@ -220,7 +241,7 @@ fun StockOpnameScreen(
             return
         }
         val root = JSONObject().apply {
-            put("warehouse", selectedWarehouse)
+            if (selectedWarehouse.isNotBlank()) put("warehouse", selectedWarehouse)
             put("note", sessionNote)
             put("rackFilter", rackFilter)
             put("divisionFilter", divisionFilter)
@@ -236,7 +257,6 @@ fun StockOpnameScreen(
         onSaveDraftJson(root.toString())
     }
 
-    // Apply preselected rack scope launched from Inventory screen
     LaunchedEffect(initialRackFilter) {
         val incoming = initialRackFilter?.trim().orEmpty()
         if (incoming.isNotEmpty()) {
@@ -258,7 +278,6 @@ fun StockOpnameScreen(
     }
 
     val hasUnsavedWork = physicalCounts.isNotEmpty() || itemNotes.isNotEmpty()
-
     val handleRequestExit = {
         if (hasUnsavedWork && !isSubmitting) {
             showExitDialog = true
@@ -278,24 +297,11 @@ fun StockOpnameScreen(
         byId.values.toList()
     }
 
-    val divisionOptions = remember(mergedCatalog) {
-        listOf("Semua") + mergedCatalog.map { it.category }.filter { it.isNotBlank() }.distinct().sorted()
-    }
-    val groupOptions = remember(mergedCatalog, divisionFilter) {
-        listOf("Semua") + mergedCatalog
-            .filter { divisionFilter == "Semua" || it.category == divisionFilter }
-            .map { it.groupName }.filter { it.isNotBlank() }.distinct().sorted()
-    }
-    val rackOptions = remember(mergedCatalog) {
-        listOf("Semua") + mergedCatalog.map { it.rack }.filter { it.isNotBlank() && it != "-" }.distinct().sorted()
-    }
-
-    // Partial cycle-count scope: progress & filter pill counts follow ONLY scoped items
     val scopedItems = remember(mergedCatalog, divisionFilter, groupFilter, rackFilter) {
         mergedCatalog.filter { item ->
-            (divisionFilter == "Semua" || item.category == divisionFilter) &&
-                (groupFilter == "Semua" || item.groupName == groupFilter) &&
-                (rackFilter == "Semua" || item.rack == rackFilter)
+            (divisionFilter == "Semua" || item.category.equals(divisionFilter, ignoreCase = true)) &&
+                (groupFilter == "Semua" || item.groupName.equals(groupFilter, ignoreCase = true)) &&
+                (rackFilter == "Semua" || item.rack.equals(rackFilter, ignoreCase = true))
         }
     }
 
@@ -336,16 +342,27 @@ fun StockOpnameScreen(
     } else 0f
     val progressPercent = (progressFraction * 100f).toInt()
 
+    val aliasSnapshot = scannedCodeAliases.toMap()
+    val aliasesByItemId = remember(aliasSnapshot) {
+        if (aliasSnapshot.isEmpty()) {
+            emptyMap()
+        } else {
+            val grouped = HashMap<String, MutableSet<String>>()
+            aliasSnapshot.forEach { (normCode, itemId) ->
+                grouped.getOrPut(itemId) { LinkedHashSet() }.add(normCode)
+            }
+            grouped
+        }
+    }
+
     val filteredItems = remember(
-        scopedItems, searchQuery, countFilter, countsMapSnapshot, highlightedCode, warehouseStockMap, isBlindMode
+        scopedItems, searchQuery, countFilter, countsMapSnapshot, highlightedCode,
+        warehouseStockMap, isBlindMode, aliasesByItemId
     ) {
-        val q = searchQuery.trim().lowercase()
+        val compiledQuery = MasterItemSearchMatcher.compile(searchQuery)
         scopedItems.filter { item ->
-            val matchesSearch = q.isEmpty() ||
-                item.name.lowercase().contains(q) ||
-                item.id.lowercase().contains(q) ||
-                item.sku.lowercase().contains(q) ||
-                item.rack.lowercase().contains(q)
+            val matchesSearch = compiledQuery.isEmpty ||
+                compiledQuery.matches(item, aliasesByItemId[item.id].orEmpty())
             val counted = countsMapSnapshot[item.id]
             val sys = systemStockOf(item)
             val matchesCount = when (countFilter) {
@@ -363,68 +380,148 @@ fun StockOpnameScreen(
         )
     }
 
-    fun applyScannedItem(entity: MasterItemEntity, closeAfter: Boolean) {
-        highlightedCode = entity.id
-        scanErrorBanner = null
-        if (scanMode == OpnameScanMode.QTY_INPUT) {
-            showScanner = false
-            qtySheetItem = entity
-            return
+    fun recordServerAliases(itemId: String, vararg rawCodes: String) {
+        rawCodes.forEach { code ->
+            val norm = MasterItemSearchMatcher.normalizeBarcodeKey(code)
+            if (norm.isNotEmpty()) {
+                scannedCodeAliases[norm] = itemId
+            }
         }
-        val prevQty = physicalCounts[entity.id]
-        val nextQty = (prevQty ?: 0) + 1
-        updateCount(entity.id, nextQty)
-        lastScanAction = LastScanAction(
-            itemId = entity.id,
-            itemName = entity.name,
-            unit = entity.unit,
-            previousQty = prevQty,
-            newQty = nextQty
-        )
-        onNotify("Scan: ${entity.name} → Fisik $nextQty", false)
-        if (closeAfter) showScanner = false
     }
 
-    fun handleBarcodeScanned(code: String, closeAfter: Boolean) {
+    fun ensureItemVisibleForSearch(matched: MasterItemEntity): Boolean {
+        var adjusted = false
+        val counted = physicalCounts[matched.id]
+        val sys = systemStockOf(matched)
+        val hiddenByCount = when (countFilter) {
+            OpnameCountFilter.ALL -> false
+            OpnameCountFilter.UNCOUNTED -> counted != null
+            OpnameCountFilter.COUNTED -> counted == null
+            OpnameCountFilter.MATCHED -> isBlindMode || counted == null || counted != sys
+            OpnameCountFilter.VARIANCE -> isBlindMode || counted == null || counted == sys
+        }
+        if (hiddenByCount) {
+            countFilter = OpnameCountFilter.ALL
+            adjusted = true
+        }
+        var scopeChanged = false
+        if (divisionFilter != "Semua" && !matched.category.equals(divisionFilter, ignoreCase = true)) {
+            divisionFilter = "Semua"
+            scopeChanged = true
+        }
+        if (groupFilter != "Semua" && !matched.groupName.equals(groupFilter, ignoreCase = true)) {
+            groupFilter = "Semua"
+            scopeChanged = true
+        }
+        if (rackFilter != "Semua" && !matched.rack.equals(rackFilter, ignoreCase = true)) {
+            rackFilter = "Semua"
+            scopeChanged = true
+        }
+        if (scopeChanged) {
+            persistDraft()
+            adjusted = true
+        }
+        return adjusted
+    }
+
+    // Helper shared by Opname Scanner (direct counting) and Search Scanner (lookup only)
+    suspend fun resolveItemByBarcode(clean: String): MasterItemEntity? {
+        mergedCatalog.findByBarcodeOrCode(clean, aliasesByItemId)?.let { return it }
+
+        return when (val res = onScanLookup(clean)) {
+            is ApiResult.Success -> {
+                val found = res.data
+                val entity = MasterItemEntity(
+                    id = found.kodeBarang,
+                    sku = found.barcode,
+                    factoryBarcode = found.barcode2,
+                    name = found.namaBarang,
+                    alias = found.alias,
+                    category = "",
+                    unit = found.satuan,
+                    rack = found.rak,
+                    cost = 0L,
+                    stock = found.stokSistem,
+                    price = found.hargaJual
+                )
+                extraScannedItems.putIfAbsent(entity.id, entity)
+                recordServerAliases(entity.id, clean, found.barcode, found.barcode2)
+                mergedCatalog.firstOrNull { it.id == entity.id } ?: entity
+            }
+            else -> null
+        }
+    }
+
+    // Mode 1: Top-bar Scan Stok Opname (direct counting right below camera)
+    fun handleOpnameScan(code: String) {
         val clean = code.trim()
         if (clean.isEmpty()) return
         scope.launch {
-            val localMatch = mergedCatalog.firstOrNull {
-                it.sku.equals(clean, ignoreCase = true) || it.id.equals(clean, ignoreCase = true)
-            }
-            if (localMatch != null) {
-                applyScannedItem(localMatch, closeAfter)
+            val item = resolveItemByBarcode(clean)
+            if (item == null) {
+                scannerFeedback = "Kode $clean tidak ditemukan di katalog."
+                scannerFeedbackIsError = true
+                scanErrorBanner = "Kode $clean tidak ditemukan di katalog."
                 return@launch
             }
-            when (val res = onScanLookup(clean)) {
-                is ApiResult.Success -> {
-                    val found = res.data
-                    val entity = MasterItemEntity(
-                        id = found.kodeBarang,
-                        sku = found.barcode,
-                        name = found.namaBarang,
-                        category = "Umum",
-                        unit = found.satuan,
-                        rack = found.rak,
-                        cost = 0L,
-                        stock = found.stokSistem,
-                        price = found.hargaJual
-                    )
-                    extraScannedItems[entity.id] = entity
-                    applyScannedItem(entity, closeAfter)
-                }
-                else -> {
-                    scanErrorBanner = "Kode $clean tidak ditemukan di katalog."
-                    onNotify("Barang dengan barcode $clean tidak ditemukan.", true)
-                }
+            highlightedCode = item.id
+            scanErrorBanner = null
+            if (scanMode == OpnameScanMode.QTY_INPUT) {
+                scannerQtyItem = item
+                scannerFeedback = null
+                scannerFeedbackIsError = false
+            } else {
+                val prevQty = physicalCounts[item.id]
+                val nextQty = (prevQty ?: 0) + 1
+                updateCount(item.id, nextQty)
+                val sysStock = systemStockOf(item)
+                lastScanAction = LastScanAction(
+                    itemId = item.id,
+                    itemName = item.name,
+                    unit = item.unit,
+                    previousQty = prevQty,
+                    newQty = nextQty
+                )
+                scannerLastItem = OpnameScannerLastItem(
+                    item = item,
+                    systemStock = sysStock,
+                    previousQty = prevQty,
+                    newQty = nextQty
+                )
+                scannerFeedback = null
+                scannerFeedbackIsError = false
+            }
+        }
+    }
+
+    // Mode 2: Search-bar Scan (lookup & filter ONLY — NEVER touches physicalCounts!)
+    fun handleSearchOnlyScan(code: String) {
+        val clean = code.trim()
+        if (clean.isEmpty()) return
+        showSearchScanner = false
+        scope.launch {
+            val matched = mergedCatalog.findByBarcodeOrCode(clean, aliasesByItemId)
+                ?: resolveItemByBarcode(clean)
+            if (matched != null) {
+                val filterAdjusted = ensureItemVisibleForSearch(matched)
+                searchQuery = clean
+                highlightedCode = matched.id
+                scanErrorBanner = null
+                val suffix = if (filterAdjusted) " (filter disesuaikan)" else ""
+                onNotify("Menampilkan hasil cari: ${matched.name}$suffix", false)
+            } else {
+                searchQuery = clean
+                scanErrorBanner = null
+                onNotify("Kode $clean tidak ditemukan di daftar.", true)
             }
         }
     }
 
     if (showExitDialog) {
+        val whDesc = selectedWarehouse.ifBlank { "sesi ini" }
         UnsavedChangesDialog(
             title = "Keluar dari Stok Opname?",
-            message = "Anda telah menghitung $countedAllTotal barang di $selectedWarehouse. Simpan sebagai draf lokal untuk dilanjutkan nanti, atau buang sesi ini?",
+            message = "Anda telah menghitung $countedAllTotal barang di $whDesc. Simpan sebagai draf lokal untuk dilanjutkan nanti, atau buang sesi ini?",
             saveDraftLabel = "Simpan Draf & Keluar",
             discardLabel = "Buang Draf",
             continueLabel = "Lanjutkan Hitung",
@@ -440,6 +537,8 @@ fun StockOpnameScreen(
                 itemNotes.clear()
                 highlightedCode = null
                 lastScanAction = null
+                scannerLastItem = null
+                scannerQtyItem = null
                 onSaveDraftJson("")
                 onNotify("Draf stok opname dibuang.", false)
                 onBack()
@@ -495,7 +594,9 @@ fun StockOpnameScreen(
 
     val activeFilterCount = listOf(divisionFilter, groupFilter, rackFilter).count { it != "Semua" }
     val warehouseShortName = selectedWarehouse.substringAfter(" - ", selectedWarehouse)
-    val lastScanBannerText = lastScanAction?.let { "${it.itemName} • Fisik ${it.newQty} ${it.unit}" } ?: scanErrorBanner
+    val effectiveWarehouseLabel = selectedWarehouse.ifBlank {
+        lookups.defaultWarehouseLabel().ifBlank { "" }
+    }
 
     Surface(
         modifier = Modifier
@@ -504,37 +605,53 @@ fun StockOpnameScreen(
         color = MaterialTheme.colorScheme.background
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. Top Bar
+            // 1. Top Bar: Scan Stok Opname (direct count) + Filter Sheet button with badge dot
             FullScreenEditorTopBar(
                 title = "Stok Opname",
                 onBack = handleRequestExit,
                 actions = {
                     IconButton(
-                        onClick = { showScanner = true },
+                        onClick = {
+                            scannerFeedback = null
+                            scannerFeedbackIsError = false
+                            showOpnameScanner = true
+                        },
                         modifier = Modifier.testTag("so_scan_barcode_button")
                     ) {
                         FluentIcon(
                             resId = FluentIcons.BarcodeScanner,
-                            contentDescription = "Scan barcode",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(21.dp)
+                            contentDescription = "Scan stok opname langsung",
+                            tint = alias.brandForeground1,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
-                    IconButton(
-                        onClick = { showExtraFilters = !showExtraFilters },
-                        modifier = Modifier.testTag("so_toggle_filter_button")
-                    ) {
-                        FluentIcon(
-                            resId = FluentIcons.Filter,
-                            contentDescription = "Filter tambahan",
-                            tint = if (showExtraFilters || activeFilterCount > 0) alias.brandForeground1 else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(21.dp)
-                        )
+                    Box(contentAlignment = Alignment.Center) {
+                        IconButton(
+                            onClick = { showFilterSheet = true },
+                            modifier = Modifier.testTag("so_toggle_filter_button")
+                        ) {
+                            FluentIcon(
+                                resId = FluentIcons.Filter,
+                                contentDescription = "Filter cakupan",
+                                tint = if (activeFilterCount > 0) alias.brandForeground1 else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        if (activeFilterCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = (-9).dp, y = 9.dp)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(FluentBlue)
+                            )
+                        }
                     }
                 }
             )
 
-            // 2. Compact Progress + Mode Indicator Strip
+            // 2. Compact Progress + Database Warehouse Selector + Mode Badge
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = colors.inputBackground.copy(alpha = if (alias.isDark) 0.55f else 0.72f)
@@ -542,28 +659,50 @@ fun StockOpnameScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (warehouseOptions.isNotEmpty()) {
+                            FluentDropdownChip(
+                                selectedLabel = warehouseShortName.ifBlank { selectedWarehouse },
+                                options = warehouseOptions,
+                                onSelect = {
+                                    selectedWarehouse = it
+                                    persistDraft()
+                                },
+                                pickerTitle = "Pilih Gudang",
+                                wrapContent = true,
+                                modifier = Modifier.testTag("so_scope_warehouse")
+                            )
+                        }
+
                         Text(
                             text = buildString {
-                                append(scopeSummaryLabel ?: warehouseShortName)
-                                append(" • $progressPercent% ($countedScopedTotal/$totalScopedCount)")
-                                if (isWarehouseStockLoading) append(" • memuat...")
+                                if (warehouseOptions.isEmpty()) {
+                                    append(scopeSummaryLabel ?: "Semua Barang")
+                                    append(" • ")
+                                } else if (scopeSummaryLabel != null) {
+                                    append(scopeSummaryLabel)
+                                    append(" • ")
+                                }
+                                append("$progressPercent% ($countedScopedTotal/$totalScopedCount)")
+                                if (isWarehouseStockLoading) append(" …")
                             },
                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            modifier = Modifier
+                                .weight(1f)
                                 .testTag("so_progress_label")
                         )
+
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = if (isBlindMode) colors.amberBg else colors.cardBackground,
@@ -594,20 +733,51 @@ fun StockOpnameScreen(
                             }
                         }
                     }
+
                     LinearProgressIndicator(
                         progress = { progressFraction },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(4.dp)
+                            .height(3.5.dp)
                             .clip(RoundedCornerShape(2.dp)),
                         color = FluentBlue,
                         trackColor = colors.dividerColor
                     )
+
+                    if (activeFilterCount > 0) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (rackFilter != "Semua") {
+                                ActiveScopeChip("Rak: $rackFilter") {
+                                    rackFilter = "Semua"
+                                    persistDraft()
+                                }
+                            }
+                            if (divisionFilter != "Semua") {
+                                ActiveScopeChip(divisionFilter) {
+                                    divisionFilter = "Semua"
+                                    groupFilter = "Semua"
+                                    persistDraft()
+                                }
+                            }
+                            if (groupFilter != "Semua") {
+                                ActiveScopeChip(groupFilter) {
+                                    groupFilter = "Semua"
+                                    persistDraft()
+                                }
+                            }
+                        }
+                    }
                 }
             }
             HorizontalDivider(color = colors.dividerColor)
 
-            // 3. Scrollable List with Compact Controls Header + Clean Product Rows
+            // 3. Clean Search + Search-Only Scan + Status Pills inside LazyColumn
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
@@ -621,180 +791,106 @@ fun StockOpnameScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surface)
-                            .padding(horizontal = 14.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                    // Always-visible compact partial-count scope row
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (warehouseOptions.isNotEmpty()) {
-                            FluentDropdownChip(
-                                selectedLabel = warehouseShortName,
-                                options = warehouseOptions,
-                                onSelect = {
-                                    selectedWarehouse = it
-                                    persistDraft()
-                                },
-                                modifier = Modifier.testTag("so_scope_warehouse")
-                            )
-                        }
-                        FluentDropdownChip(
-                            selectedLabel = if (rackFilter == "Semua") "Rak: Semua" else "Rak: $rackFilter",
-                            options = rackOptions,
-                            onSelect = {
-                                rackFilter = it
-                                persistDraft()
-                            },
-                            modifier = Modifier.testTag("so_scope_rack")
-                        )
-                        FluentDropdownChip(
-                            selectedLabel = if (divisionFilter == "Semua") "Divisi: Semua" else divisionFilter,
-                            options = divisionOptions,
-                            onSelect = {
-                                divisionFilter = it
-                                groupFilter = "Semua"
-                                persistDraft()
-                            },
-                            modifier = Modifier.testTag("so_scope_division")
-                        )
-                    }
-
-                    if (showExtraFilters) {
+                        // Search bar + dedicated 1x Search Scan button (no +1/Qty toggle clutter!)
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            FluentDropdownChip(
-                                selectedLabel = "Kel: $groupFilter",
-                                options = groupOptions,
-                                onSelect = {
-                                    groupFilter = it
-                                    persistDraft()
-                                },
-                                modifier = Modifier.weight(1f)
+                            FluentSearchField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = "Cari nama, kode, atau barcode...",
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("so_search_input")
                             )
-                            FluentSecondaryButton(
-                                text = "Reset Filter",
-                                onClick = {
-                                    divisionFilter = "Semua"
-                                    groupFilter = "Semua"
-                                    rackFilter = "Semua"
-                                    countFilter = OpnameCountFilter.ALL
-                                    searchQuery = ""
-                                    persistDraft()
+                            Surface(
+                                onClick = { showSearchScanner = true },
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(44.dp)
+                                    .testTag("so_search_scan_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    FluentIcon(
+                                        resId = FluentIcons.BarcodeScanner,
+                                        contentDescription = "Scan barcode untuk cari barang",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
-                            )
-                        }
-                    }
-
-                    // Search + Dual Scan Mode Toggle + Scan Button
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FluentSearchField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = "Cari barang atau rak...",
-                            modifier = Modifier.weight(1f)
-                        )
-                        OpnameScanModeToggle(
-                            mode = scanMode,
-                            onSelect = {
-                                scanMode = it
-                                persistDraft()
                             }
-                        )
-                        Surface(
-                            onClick = { showScanner = true },
-                            shape = RoundedCornerShape(10.dp),
-                            color = FluentBlue.copy(alpha = 0.1f),
-                            border = BorderStroke(1.dp, FluentBlue.copy(alpha = 0.35f)),
+                        }
+
+                        // Status Filter Pills
+                        Row(
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(42.dp)
-                                .testTag("so_inline_scan_button")
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                FluentIcon(
-                                    resId = FluentIcons.BarcodeScanner,
-                                    contentDescription = "Pindai barcode",
-                                    tint = alias.brandForeground1,
-                                    modifier = Modifier.size(20.dp)
+                            OpnameCountFilterPill(
+                                label = "Semua ($totalScopedCount)",
+                                selected = countFilter == OpnameCountFilter.ALL,
+                                selectedBg = FluentBlue,
+                                selectedFg = Color.White,
+                                unselectedBg = MaterialTheme.colorScheme.surface,
+                                unselectedFg = MaterialTheme.colorScheme.onSurface,
+                                borderColor = colors.cardBorder,
+                                onClick = { countFilter = OpnameCountFilter.ALL }
+                            )
+                            OpnameCountFilterPill(
+                                label = "Belum ($uncountedScopedTotal)",
+                                selected = countFilter == OpnameCountFilter.UNCOUNTED,
+                                selectedBg = FluentBlue,
+                                selectedFg = Color.White,
+                                unselectedBg = MaterialTheme.colorScheme.surface,
+                                unselectedFg = MaterialTheme.colorScheme.onSurfaceVariant,
+                                borderColor = colors.cardBorder,
+                                onClick = { countFilter = OpnameCountFilter.UNCOUNTED }
+                            )
+                            if (isBlindMode) {
+                                OpnameCountFilterPill(
+                                    label = "Terhitung ($countedScopedTotal)",
+                                    selected = countFilter == OpnameCountFilter.COUNTED,
+                                    selectedBg = colors.emeraldText,
+                                    selectedFg = Color.White,
+                                    unselectedBg = colors.emeraldBg,
+                                    unselectedFg = colors.emeraldText,
+                                    borderColor = colors.emeraldText.copy(alpha = 0.25f),
+                                    onClick = { countFilter = OpnameCountFilter.COUNTED }
+                                )
+                            } else {
+                                OpnameCountFilterPill(
+                                    label = "Cocok ($matchedScopedTotal)",
+                                    selected = countFilter == OpnameCountFilter.MATCHED,
+                                    selectedBg = colors.emeraldText,
+                                    selectedFg = Color.White,
+                                    unselectedBg = colors.emeraldBg,
+                                    unselectedFg = colors.emeraldText,
+                                    borderColor = colors.emeraldText.copy(alpha = 0.25f),
+                                    onClick = { countFilter = OpnameCountFilter.MATCHED }
+                                )
+                                OpnameCountFilterPill(
+                                    label = "Selisih ($varianceScopedTotal)",
+                                    selected = countFilter == OpnameCountFilter.VARIANCE,
+                                    selectedBg = colors.roseText,
+                                    selectedFg = Color.White,
+                                    unselectedBg = colors.roseBg,
+                                    unselectedFg = colors.roseText,
+                                    borderColor = colors.roseText.copy(alpha = 0.25f),
+                                    onClick = { countFilter = OpnameCountFilter.VARIANCE }
                                 )
                             }
                         }
-                    }
-
-                    // Filter Pills (Blind mode hides Cocok / Selisih)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OpnameCountFilterPill(
-                            label = "Semua ($totalScopedCount)",
-                            selected = countFilter == OpnameCountFilter.ALL,
-                            selectedBg = FluentBlue,
-                            selectedFg = Color.White,
-                            unselectedBg = MaterialTheme.colorScheme.surface,
-                            unselectedFg = MaterialTheme.colorScheme.onSurface,
-                            borderColor = colors.cardBorder,
-                            onClick = { countFilter = OpnameCountFilter.ALL }
-                        )
-                        OpnameCountFilterPill(
-                            label = "Belum ($uncountedScopedTotal)",
-                            selected = countFilter == OpnameCountFilter.UNCOUNTED,
-                            selectedBg = FluentBlue,
-                            selectedFg = Color.White,
-                            unselectedBg = MaterialTheme.colorScheme.surface,
-                            unselectedFg = MaterialTheme.colorScheme.onSurfaceVariant,
-                            borderColor = colors.cardBorder,
-                            onClick = { countFilter = OpnameCountFilter.UNCOUNTED }
-                        )
-                        if (isBlindMode) {
-                            OpnameCountFilterPill(
-                                label = "Terhitung ($countedScopedTotal)",
-                                selected = countFilter == OpnameCountFilter.COUNTED,
-                                selectedBg = colors.emeraldText,
-                                selectedFg = Color.White,
-                                unselectedBg = colors.emeraldBg,
-                                unselectedFg = colors.emeraldText,
-                                borderColor = colors.emeraldText.copy(alpha = 0.25f),
-                                onClick = { countFilter = OpnameCountFilter.COUNTED }
-                            )
-                        } else {
-                            OpnameCountFilterPill(
-                                label = "Cocok ($matchedScopedTotal)",
-                                selected = countFilter == OpnameCountFilter.MATCHED,
-                                selectedBg = colors.emeraldText,
-                                selectedFg = Color.White,
-                                unselectedBg = colors.emeraldBg,
-                                unselectedFg = colors.emeraldText,
-                                borderColor = colors.emeraldText.copy(alpha = 0.25f),
-                                onClick = { countFilter = OpnameCountFilter.MATCHED }
-                            )
-                            OpnameCountFilterPill(
-                                label = "Selisih ($varianceScopedTotal)",
-                                selected = countFilter == OpnameCountFilter.VARIANCE,
-                                selectedBg = colors.roseText,
-                                selectedFg = Color.White,
-                                unselectedBg = colors.roseBg,
-                                unselectedFg = colors.roseText,
-                                borderColor = colors.roseText.copy(alpha = 0.25f),
-                                onClick = { countFilter = OpnameCountFilter.VARIANCE }
-                            )
-                        }
-                    }
                     }
                     HorizontalDivider(color = colors.dividerColor)
                 }
@@ -843,11 +939,37 @@ fun StockOpnameScreen(
                                     )
                                     Text("Tidak ada barang yang cocok", style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        "Ubah cakupan rak/kategori atau tekan ikon Scan untuk mulai menghitung.",
+                                        "Ubah kata pencarian atau filter cakupan untuk melihat barang lain.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center
                                     )
+                                    val trimmedQuery = searchQuery.trim()
+                                    val canLookupOnServer = trimmedQuery.length >= 4 && trimmedQuery.none { it.isWhitespace() }
+                                    if (canLookupOnServer) {
+                                        FluentSecondaryButton(
+                                            text = if (isSearchingServer) "Mencari..." else "Cari kode di server",
+                                            enabled = !isSearchingServer,
+                                            onClick = {
+                                                scope.launch {
+                                                    isSearchingServer = true
+                                                    val found = resolveItemByBarcode(trimmedQuery)
+                                                    isSearchingServer = false
+                                                    if (found != null) {
+                                                        val filterAdjusted = ensureItemVisibleForSearch(found)
+                                                        highlightedCode = found.id
+                                                        val suffix = if (filterAdjusted) " (filter disesuaikan)" else ""
+                                                        onNotify("Menampilkan hasil cari: ${found.name}$suffix", false)
+                                                    } else {
+                                                        onNotify("Kode $trimmedQuery tidak ditemukan di server.", true)
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .padding(top = 6.dp)
+                                                .testTag("so_empty_server_lookup_btn")
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -872,7 +994,7 @@ fun StockOpnameScreen(
                 }
             }
 
-            // 5. Sticky Bottom Summary & Action Bar
+            // 4. Sticky Bottom Summary & Action Bar
             HorizontalDivider(color = colors.dividerColor)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -955,18 +1077,128 @@ fun StockOpnameScreen(
         }
     }
 
-    if (showScanner) {
+    // Filter Sheet (database-driven, hides empty filters)
+    if (showFilterSheet) {
+        OpnameFilterSheet(
+            catalog = mergedCatalog,
+            lookups = lookups,
+            initialRack = rackFilter,
+            initialDivision = divisionFilter,
+            initialGroup = groupFilter,
+            onApply = { rack, division, group ->
+                rackFilter = rack
+                divisionFilter = division
+                groupFilter = group
+                showFilterSheet = false
+                persistDraft()
+            },
+            onDismiss = { showFilterSheet = false }
+        )
+    }
+
+    // Mode 1: Dedicated Stock Opname Scanner with inline direct counting panel beneath camera
+    if (showOpnameScanner) {
+        OpnameScannerDialog(
+            scanMode = scanMode,
+            isBlindMode = isBlindMode,
+            lastScanned = scannerLastItem,
+            activeQtyItem = scannerQtyItem,
+            activeQtySystemStock = scannerQtyItem?.let { systemStockOf(it) } ?: 0,
+            activeQtyInitialCount = scannerQtyItem?.let { physicalCounts[it.id] ?: 0 } ?: 0,
+            activeQtyInitialNote = scannerQtyItem?.let { itemNotes[it.id].orEmpty() }.orEmpty(),
+            feedbackMessage = scannerFeedback,
+            feedbackIsError = scannerFeedbackIsError,
+            onChangeScanMode = { nextMode ->
+                scanMode = nextMode
+                persistDraft()
+                if (nextMode == OpnameScanMode.QUICK_PLUS_ONE) {
+                    scannerQtyItem = null
+                }
+            },
+            onBarcodeDetected = { code -> handleOpnameScan(code) },
+            onAdjustLastItem = { itemId, newQty ->
+                updateCount(itemId, newQty)
+                scannerLastItem = scannerLastItem?.let { cur ->
+                    if (cur.item.id == itemId) cur.copy(newQty = newQty) else cur
+                }
+                lastScanAction = lastScanAction?.let { cur ->
+                    if (cur.itemId == itemId) cur.copy(newQty = newQty) else cur
+                }
+            },
+            onUndoLastItem = {
+                val cur = scannerLastItem ?: return@OpnameScannerDialog
+                if (cur.previousQty == null) {
+                    physicalCounts.remove(cur.item.id)
+                    persistDraft()
+                } else {
+                    updateCount(cur.item.id, cur.previousQty)
+                }
+                scannerLastItem = null
+                lastScanAction = null
+                scannerFeedback = "Hitungan +1 untuk ${cur.item.name} dibatalkan."
+                scannerFeedbackIsError = false
+            },
+            onOpenLastInQtyForm = {
+                val cur = scannerLastItem ?: return@OpnameScannerDialog
+                scanMode = OpnameScanMode.QTY_INPUT
+                scannerQtyItem = cur.item
+                scannerFeedback = null
+                persistDraft()
+            },
+            onSaveQtyItem = { itemId, qty, note ->
+                val target = scannerQtyItem ?: return@OpnameScannerDialog
+                val prevQty = physicalCounts[itemId]
+                updateCount(itemId, qty)
+                updateItemNote(itemId, note)
+                highlightedCode = itemId
+                val sysStock = systemStockOf(target)
+                scannerLastItem = OpnameScannerLastItem(
+                    item = target,
+                    systemStock = sysStock,
+                    previousQty = prevQty,
+                    newQty = qty
+                )
+                lastScanAction = LastScanAction(
+                    itemId = itemId,
+                    itemName = target.name,
+                    unit = target.unit,
+                    previousQty = prevQty,
+                    newQty = qty
+                )
+                scannerQtyItem = null
+                scannerFeedback = "Tersimpan: ${target.name} = $qty ${target.unit}"
+                scannerFeedbackIsError = false
+            },
+            onCancelQtyItem = {
+                scannerQtyItem = null
+            },
+            onDismissFeedback = {
+                scannerFeedback = null
+                scannerFeedbackIsError = false
+            },
+            onDismiss = {
+                showOpnameScanner = false
+                scannerQtyItem = null
+            }
+        )
+    }
+
+    // Mode 2: Search-Only Scanner (1x, hides +1 mode, NEVER modifies counts!)
+    if (showSearchScanner) {
         BarcodeScannerDialog(
-            initialContinuousMode = scanMode == OpnameScanMode.QUICK_PLUS_ONE,
-            lastScannedSummary = lastScanBannerText,
-            onBarcodeDetected = { code, closeAfter -> handleBarcodeScanned(code, closeAfter) },
-            onDismiss = { showScanner = false }
+            initialContinuousMode = false,
+            lastScannedSummary = null,
+            title = "Scan Barcode Cari",
+            subtitle = "Arahkan barcode untuk mencari barang di daftar",
+            showModeToggle = false,
+            onBarcodeDetected = { code, _ -> handleSearchOnlyScan(code) },
+            onDismiss = { showSearchScanner = false }
         )
     }
 
     if (showConfirmSheet) {
         OpnameConfirmSheet(
-            warehouseLabel = selectedWarehouse,
+            warehouseLabel = effectiveWarehouseLabel.ifBlank { "Gudang Default Server" },
             scopeLabel = scopeSummaryLabel,
             isBlindMode = isBlindMode,
             sessionNote = sessionNote,
@@ -991,6 +1223,8 @@ fun StockOpnameScreen(
                     itemNotes.clear()
                     highlightedCode = null
                     lastScanAction = null
+                    scannerLastItem = null
+                    scannerQtyItem = null
                     scanErrorBanner = null
                     showConfirmSheet = false
                 }
@@ -1001,48 +1235,33 @@ fun StockOpnameScreen(
 }
 
 @Composable
-private fun OpnameScanModeToggle(
-    mode: OpnameScanMode,
-    onSelect: (OpnameScanMode) -> Unit
-) {
-    val colors = FluentTheme.colors
+private fun ActiveScopeChip(label: String, onClear: () -> Unit) {
     val alias = FluentTheme.alias
     Surface(
-        shape = RoundedCornerShape(9.dp),
-        color = colors.inputBackground,
-        border = BorderStroke(1.dp, colors.cardBorder)
+        onClick = onClear,
+        shape = RoundedCornerShape(14.dp),
+        color = alias.brandBackground2.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, alias.brandForeground1.copy(alpha = 0.35f)),
+        modifier = Modifier.minimumInteractiveComponentSize()
     ) {
         Row(
-            modifier = Modifier.padding(2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            OpnameScanMode.entries.forEach { option ->
-                val selected = mode == option
-                Surface(
-                    onClick = { onSelect(option) },
-                    shape = RoundedCornerShape(7.dp),
-                    color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                    border = if (selected) BorderStroke(0.75.dp, colors.cardBorder) else null,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .heightIn(min = 34.dp)
-                        .testTag("so_scan_mode_${option.name.lowercase()}")
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (option == OpnameScanMode.QUICK_PLUS_ONE) "+1" else "Qty",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) alias.brandForeground1 else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = alias.brandForeground1,
+                maxLines = 1
+            )
+            FluentIcon(
+                resId = FluentIcons.Dismiss,
+                contentDescription = "Hapus filter $label",
+                tint = alias.brandForeground1,
+                modifier = Modifier.size(11.dp)
+            )
         }
     }
 }
@@ -1176,11 +1395,6 @@ private fun OpnameCountFilterPill(
     }
 }
 
-/**
- * Baris produk Stok Opname yang clean, compact, dan simple:
- * - Kiri: Nama barang (1–2 baris) + 1 baris meta ringkas (SKU • Rak • Sistem hanya saat mode terbuka)
- * - Kanan: Badge status/selisih ringkas + stepper statis compact + ikon catatan
- */
 @Composable
 private fun StockOpnameCleanRow(
     item: MasterItemEntity,
@@ -1214,7 +1428,6 @@ private fun StockOpnameCleanRow(
             .testTag("so_item_row_${item.id}"),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        // Line 1: Clean full-width name + compact status pill + note trigger
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1278,14 +1491,8 @@ private fun StockOpnameCleanRow(
                     .testTag("so_status_badge_${item.id}")
             }
 
-            Box(
-                modifier = pillModifier,
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = badgeBg
-                ) {
+            Box(modifier = pillModifier, contentAlignment = Alignment.Center) {
+                Surface(shape = RoundedCornerShape(8.dp), color = badgeBg) {
                     Text(
                         text = badgeLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -1313,7 +1520,6 @@ private fun StockOpnameCleanRow(
             }
         }
 
-        // Line 2: Compact meta (SKU • Rak • Sistem only when open) + static stepper
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1338,7 +1544,6 @@ private fun StockOpnameCleanRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(0.dp)
             ) {
-                // "-" stepper NEVER falls back to system stock (prevents blind count leak!)
                 Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()

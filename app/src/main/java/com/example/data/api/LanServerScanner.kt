@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -126,6 +127,15 @@ object LanServerScanner {
                 normalizedUrl = rawUrl.trim(),
                 errorMessage = "Format alamat server tidak valid."
             )
+
+        val parsedUrl = normalized.toHttpUrlOrNull()
+        if (parsedUrl == null || !KasirApiClient.isCleartextAllowed(parsedUrl)) {
+            return@withContext ServerHealthResult(
+                isOnline = false,
+                normalizedUrl = normalized,
+                errorMessage = "Koneksi HTTP hanya diizinkan untuk jaringan LAN lokal. Gunakan HTTPS untuk server publik."
+            )
+        }
 
         val client = if (useFastProbeTimeout) probeClient else verifyClient
         val url = "${normalized}$HEALTH_PATH"

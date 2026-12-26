@@ -27,13 +27,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.Cameraswitch
-import androidx.compose.material.icons.rounded.FlashOff
-import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -61,6 +55,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.ai.ReceiptImageHelper
 import com.example.ui.theme.FluentBlue
+import com.example.ui.theme.FluentCameraErrorBg
+import com.example.ui.theme.FluentCameraErrorBorder
+import com.example.ui.theme.FluentCameraOverlayBg
+import com.example.ui.theme.FluentCameraTorchActive
 
 /**
  * Dialog kamera in-app berbasis CameraX (Preview + ImageCapture) yang otomatis
@@ -170,7 +168,7 @@ fun ReceiptCameraCaptureDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0B101B))
+                .background(FluentCameraOverlayBg)
                 .testTag("receipt_camera_dialog")
         ) {
             AndroidView(
@@ -201,7 +199,7 @@ fun ReceiptCameraCaptureDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
-                    .background(Color(0xFF0B101B).copy(alpha = 0.62f))
+                    .background(FluentCameraOverlayBg.copy(alpha = 0.62f))
                     .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -243,10 +241,10 @@ fun ReceiptCameraCaptureDialog(
                             onClick = { torchEnabled = !torchEnabled },
                             modifier = Modifier.testTag("receipt_camera_flash_btn")
                         ) {
-                            Icon(
-                                imageVector = if (torchEnabled) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
+                            FluentIcon(
+                                resId = if (torchEnabled) FluentIcons.Flash else FluentIcons.FlashOff,
                                 contentDescription = if (torchEnabled) "Matikan lampu kilat" else "Nyalakan lampu kilat",
-                                tint = if (torchEnabled) Color(0xFFFFD54F) else Color.White,
+                                tint = if (torchEnabled) FluentCameraTorchActive else Color.White,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -256,8 +254,8 @@ fun ReceiptCameraCaptureDialog(
                             onClick = { if (!isCapturing) useBackCamera = !useBackCamera },
                             modifier = Modifier.testTag("receipt_camera_flip_btn")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Cameraswitch,
+                            FluentIcon(
+                                resId = FluentIcons.CameraSwitch,
                                 contentDescription = "Ganti kamera",
                                 tint = Color.White,
                                 modifier = Modifier.size(22.dp)
@@ -275,7 +273,7 @@ fun ReceiptCameraCaptureDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .background(Color(0xFF0B101B).copy(alpha = 0.78f))
+                    .background(FluentCameraOverlayBg.copy(alpha = 0.78f))
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -284,8 +282,8 @@ fun ReceiptCameraCaptureDialog(
                 if (!errorMessage.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = Color(0xFF5A1D1D).copy(alpha = 0.92f),
-                        border = BorderStroke(1.dp, Color(0xFFFF8A80).copy(alpha = 0.6f))
+                        color = FluentCameraErrorBg.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, FluentCameraErrorBorder.copy(alpha = 0.6f))
                     ) {
                         Text(
                             text = errorMessage.orEmpty(),
@@ -395,8 +393,8 @@ fun ReceiptCameraCaptureDialog(
                                     modifier = Modifier.size(28.dp)
                                 )
                             } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.CameraAlt,
+                                FluentIcon(
+                                    resId = FluentIcons.Camera,
                                     contentDescription = "Ambil foto struk",
                                     tint = Color.White,
                                     modifier = Modifier.size(30.dp)

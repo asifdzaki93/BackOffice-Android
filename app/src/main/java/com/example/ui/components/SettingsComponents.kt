@@ -38,6 +38,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.example.ui.theme.FluentBluePrintAccent
+import com.example.ui.theme.FluentLabelDivider
+import com.example.ui.theme.FluentLabelInkMuted
+import com.example.ui.theme.FluentLabelInkPrimary
+import com.example.ui.theme.FluentLabelInkSecondary
+import com.example.ui.theme.FluentLabelInkStrike
+import com.example.ui.theme.FluentLabelPaperBorder
+import com.example.ui.theme.FluentReceiptInk
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -65,7 +73,7 @@ import com.example.ui.theme.FluentTheme
 enum class SettingsTab(val label: String, @DrawableRes val iconRes: Int) {
     APPEARANCE("Tampilan", FluentIcons.Layer),
     PRINTER("Printer & Label", FluentIcons.Print),
-    LOYALTY("Loyalitas", FluentIcons.Tag)
+    SYSTEM("Aturan Toko", FluentIcons.Settings)
 }
 
 @Composable
@@ -346,7 +354,7 @@ fun LivePriceTagPreview(
                 ) {
                     Text(
                         text = "Kopi Kapal Api Special 165g",
-                        color = Color(0xFF111827),
+                        color = FluentLabelInkPrimary,
                         style = if (isCompact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -364,14 +372,14 @@ fun LivePriceTagPreview(
                         )
                         Text(
                             text = "/ PCS",
-                            color = Color(0xFF6B7280),
+                            color = FluentLabelInkMuted,
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(bottom = 2.dp)
                         )
                         if (isPromo) {
                             Text(
                                 text = "Rp 21.000",
-                                color = Color(0xFF9CA3AF),
+                                color = FluentLabelInkStrike,
                                 style = MaterialTheme.typography.labelSmall,
                                 textDecoration = TextDecoration.LineThrough,
                                 modifier = Modifier.padding(bottom = 2.dp)
@@ -381,19 +389,19 @@ fun LivePriceTagPreview(
                     if (profile.showWholesalePrice && !isCompact) {
                         Text(
                             text = "Grosir ≥ 6 pcs: Rp 17.500  •  ≥ 12 pcs: Rp 16.900",
-                            color = Color(0xFF374151),
+                            color = FluentLabelInkSecondary,
                             style = MaterialTheme.typography.labelSmall
                         )
                     }
                     if (profile.showPlu || profile.showRackCode) {
-                        HorizontalDivider(color = Color(0xFFE5E7EB), modifier = Modifier.padding(top = 3.dp))
+                        HorizontalDivider(color = FluentLabelDivider, modifier = Modifier.padding(top = 3.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
                                 text = if (profile.showPlu) "PLU BRG-0001 • 8992761136024" else "",
-                                color = Color(0xFF6B7280),
+                                color = FluentLabelInkMuted,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace,
                                 maxLines = 1,
@@ -405,7 +413,7 @@ fun LivePriceTagPreview(
                                     .firstOrNull()?.takeIf { it.isNotBlank() }?.let { "RAK $it" } ?: "RAK"
                                 Text(
                                     text = previewRack,
-                                    color = Color(0xFF1F2937),
+                                    color = FluentReceiptInk,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -458,7 +466,7 @@ fun LiveBarcodeLabelPreview(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(10.dp),
             color = Color.White,
-            border = BorderStroke(1.dp, Color(0xFFD1D5DB)),
+            border = BorderStroke(1.dp, FluentLabelPaperBorder),
             shadowElevation = 1.dp
         ) {
             Column(
@@ -471,7 +479,7 @@ fun LiveBarcodeLabelPreview(
                 if (profile.showName && topLabel.isNotBlank()) {
                     Text(
                         text = topLabel,
-                        color = Color(0xFF111827),
+                        color = FluentLabelInkPrimary,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -488,7 +496,7 @@ fun LiveBarcodeLabelPreview(
                 if (priceLine.isNotBlank()) {
                     Text(
                         text = priceLine,
-                        color = Color(0xFF0F6CBD),
+                        color = FluentBluePrintAccent,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.ExtraBold
                     )
@@ -505,7 +513,7 @@ fun LiveBarcodeLabelPreview(
                     var x = 0f
                     bars.forEach { w ->
                         drawRect(
-                            color = Color(0xFF111827),
+                            color = FluentLabelInkPrimary,
                             topLeft = Offset(x, 0f),
                             size = Size(w * unitW, size.height)
                         )
@@ -515,7 +523,7 @@ fun LiveBarcodeLabelPreview(
                 if (profile.showPlu) {
                     Text(
                         text = codeText,
-                        color = Color(0xFF374151),
+                        color = FluentLabelInkSecondary,
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         letterSpacing = 1.2.sp

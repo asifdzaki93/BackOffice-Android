@@ -602,40 +602,17 @@ fun FluentSelectionHeaderBar(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onViewSelected != null) {
-                    TextButton(
+                    FluentSubtleButton(
+                        text = "Lihat",
+                        leadingIcon = FluentIcons.Eye,
                         onClick = onViewSelected,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         modifier = Modifier.testTag("selection_view_selected_button")
-                    ) {
-                        FluentIcon(
-                            resId = FluentIcons.Eye,
-                            tint = alias.brandForeground1,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Lihat",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = alias.brandForeground1,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = onToggleSelectAll,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                ) {
-                    Text(
-                        text = if (allVisibleSelected) "Batal Semua" else "Pilih Semua",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = alias.brandForeground1,
-                        maxLines = 1,
-                        softWrap = false
                     )
                 }
+                FluentSubtleButton(
+                    text = if (allVisibleSelected) "Batal Semua" else "Pilih Semua",
+                    onClick = onToggleSelectAll
+                )
                 IconButton(onClick = onClearSelection) {
                     FluentIcon(
                         resId = FluentIcons.Dismiss,

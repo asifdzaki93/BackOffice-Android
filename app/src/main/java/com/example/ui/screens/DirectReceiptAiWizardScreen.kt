@@ -58,6 +58,7 @@ import com.example.ui.components.DirectReceiptStepperBar
 import com.example.ui.components.DirectReceiptSupplierStep
 import com.example.ui.components.DirectReceiptWizardFooter
 import com.example.ui.components.FluentInfoBar
+import com.example.ui.components.FluentSubtleButton
 import com.example.ui.components.FullScreenEditorTopBar
 import com.example.ui.components.InfoBarSeverity
 import com.example.ui.components.PurchaseOptionPickerDrawer
@@ -487,31 +488,19 @@ fun DirectReceiptAiWizardScreen(
                 onBack = onRequestExit,
                 actions = {
                     if (activeStep != DirectReceiptStep.CAPTURE) {
-                        TextButton(
+                        FluentSubtleButton(
+                            text = "AI",
                             onClick = { showAiConfigDialog = true },
                             modifier = Modifier.testTag("direct_receipt_topbar_ai_config")
-                        ) {
-                            Text(
-                                text = "AI",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.accentBlue
-                            )
-                        }
+                        )
                     }
                     if (onSaveDraftAndExit != null) {
-                        TextButton(
-                            onClick = onSaveDraftAndExit,
+                        FluentSubtleButton(
+                            text = "Simpan Draf",
                             enabled = !isBusy && !isAiScanning,
+                            onClick = onSaveDraftAndExit,
                             modifier = Modifier.testTag("goods_receipt_save_draft_btn")
-                        ) {
-                            Text(
-                                text = "Simpan Draf",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.accentBlue
-                            )
-                        }
+                        )
                     }
                 }
             )

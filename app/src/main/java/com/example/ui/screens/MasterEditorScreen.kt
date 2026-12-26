@@ -38,6 +38,7 @@ import com.example.ui.MainViewModel
 import com.example.ui.MasterEditorSession
 import com.example.ui.components.CustomerEditorSheetContent
 import com.example.ui.components.EmployeeEditorSheetContent
+import com.example.ui.components.FluentSubtleButton
 import com.example.ui.components.FullScreenEditorTopBar
 import com.example.ui.components.ItemEditorSheetContent
 import com.example.ui.components.SupplierEditorSheetContent
@@ -125,19 +126,13 @@ fun MasterEditorScreen(
                 onBack = handleRequestExit,
                 actions = {
                     if (isDirty) {
-                        TextButton(
+                        FluentSubtleButton(
+                            text = "Simpan Draf",
                             onClick = {
                                 viewModel.closeMasterEditor(saveDraft = true, draftPayload = latestDraft)
                             },
                             modifier = Modifier.testTag("master_editor_save_draft_button")
-                        ) {
-                            Text(
-                                text = "Simpan Draf",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.accentBlue
-                            )
-                        }
+                        )
                     }
                 }
             )

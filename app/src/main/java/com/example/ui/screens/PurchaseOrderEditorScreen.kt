@@ -14,9 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -552,8 +549,8 @@ fun PurchaseOrderEditorScreen(
                         onClick = { viewModel.openDirectReceiptAiDrawer() },
                         modifier = Modifier.testTag("new_po_open_ai_receipt")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                        FluentIcon(
+                            resId = FluentIcons.Sparkle,
                             contentDescription = "Scan foto struk AI",
                             tint = alias.brandForeground1,
                             modifier = Modifier.size(21.dp)
@@ -564,8 +561,8 @@ fun PurchaseOrderEditorScreen(
                             onClick = { showOverflowMenu = true },
                             modifier = Modifier.testTag("po_editor_more_menu")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
+                            FluentIcon(
+                                resId = FluentIcons.MoreVertical,
                                 contentDescription = "Opsi lainnya",
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(21.dp)
@@ -802,6 +799,8 @@ fun PurchaseOrderEditorScreen(
                             receiveImmediately = receiveImmediately,
                             filledCount = optionalFilledCount,
                             computedSubtotal = computedSubtotal,
+                            grandTotal = grandTotal,
+                            paymentMethod = paymentMethod,
                             noFaktur = noFaktur,
                             onNoFakturChange = { noFaktur = it },
                             potonganText = potonganText,

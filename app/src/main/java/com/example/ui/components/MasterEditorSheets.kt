@@ -209,20 +209,22 @@ fun ItemEditorSheetContent(
                 (costText.isNotBlank() && costText != "0") ||
                 (stockText.isNotBlank() && stockText != "0")
         } else {
-            val orig = item!!
-            name != orig.name ||
-                code != orig.id ||
-                sku != orig.sku ||
-                factoryBarcode != orig.factoryBarcode ||
-                category != orig.category ||
-                groupName != orig.groupName ||
-                unit != orig.unit ||
-                itemType != orig.itemType ||
-                supplier != orig.supplier ||
-                costText != orig.cost.toString() ||
-                priceText != orig.price.toString() ||
-                stockText != orig.stock.toString() ||
-                isActive != orig.isActive
+            val orig = item
+            orig != null && (
+                name != orig.name ||
+                    code != orig.id ||
+                    sku != orig.sku ||
+                    factoryBarcode != orig.factoryBarcode ||
+                    category != orig.category ||
+                    groupName != orig.groupName ||
+                    unit != orig.unit ||
+                    itemType != orig.itemType ||
+                    supplier != orig.supplier ||
+                    costText != orig.cost.toString() ||
+                    priceText != orig.price.toString() ||
+                    stockText != orig.stock.toString() ||
+                    isActive != orig.isActive
+                )
         }
         onDraftSnapshot?.invoke(
             MasterDraftPayload(

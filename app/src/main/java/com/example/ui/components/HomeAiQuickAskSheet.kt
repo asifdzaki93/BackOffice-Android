@@ -16,10 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -102,8 +98,8 @@ fun HomeAiQuickAskSheet(
                         .background(alias.brandBackground2.copy(alpha = if (alias.isDark) 0.38f else 0.8f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                    FluentIcon(
+                        resId = FluentIcons.SparkleFilled,
                         contentDescription = "Asisten AI",
                         tint = alias.brandForeground1,
                         modifier = Modifier.size(20.dp)
@@ -126,8 +122,8 @@ fun HomeAiQuickAskSheet(
                     onClick = onDismiss,
                     modifier = Modifier.testTag("home_ai_popup_close")
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
+                    FluentIcon(
+                        resId = FluentIcons.Dismiss,
                         contentDescription = "Tutup Asisten AI",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
@@ -180,25 +176,14 @@ fun HomeAiQuickAskSheet(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                FluentTextBox(
                     value = question,
                     onValueChange = { question = it },
-                    placeholder = {
-                        Text(
-                            text = "Tulis pertanyaan untuk Asisten AI...",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    },
+                    placeholder = "Tulis pertanyaan untuk Asisten AI...",
+                    singleLine = false,
                     maxLines = 3,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { submit() }),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = FluentBlue,
-                        unfocusedBorderColor = colors.cardBorder,
-                        focusedContainerColor = colors.inputBackground,
-                        unfocusedContainerColor = colors.inputBackground
-                    ),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("home_ai_popup_input")
@@ -216,8 +201,8 @@ fun HomeAiQuickAskSheet(
                         .size(48.dp)
                         .testTag("home_ai_popup_send")
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                    FluentIcon(
+                        resId = FluentIcons.SendFilled,
                         contentDescription = "Kirim Pertanyaan",
                         modifier = Modifier.size(20.dp)
                     )

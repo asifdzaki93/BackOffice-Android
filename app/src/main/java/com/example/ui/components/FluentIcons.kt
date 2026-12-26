@@ -88,6 +88,21 @@ object FluentIcons {
     val ArrowReset = R.drawable.ic_fluent_arrow_reset_20_regular
     val DocumentTable = R.drawable.ic_fluent_table_20_regular
     val Share = R.drawable.ic_fluent_share_20_regular
+
+    // AI, Menu, Chat & Kamera (pengganti Material Icons)
+    val Sparkle = R.drawable.ic_fluent_sparkle_20_regular
+    val SparkleFilled = R.drawable.ic_fluent_sparkle_24_filled
+    val BotSparkleFilled = R.drawable.ic_fluent_bot_sparkle_24_filled
+    val MoreVertical = R.drawable.ic_fluent_more_vertical_24_regular
+    val ArrowLeft = R.drawable.ic_fluent_arrow_left_24_regular
+    val ChatAdd = R.drawable.ic_fluent_chat_add_20_regular
+    val SendFilled = R.drawable.ic_fluent_send_20_filled
+    val Copy = R.drawable.ic_fluent_copy_20_regular
+    val TextBulletList = R.drawable.ic_fluent_text_bullet_list_20_regular
+    val Camera = R.drawable.ic_fluent_camera_24_regular
+    val CameraSwitch = R.drawable.ic_fluent_camera_switch_24_regular
+    val Flash = R.drawable.ic_fluent_flash_24_filled
+    val FlashOff = R.drawable.ic_fluent_flash_off_24_regular
 }
 
 @Composable

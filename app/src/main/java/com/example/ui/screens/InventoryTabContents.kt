@@ -6,6 +6,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,7 +52,9 @@ import com.example.data.api.GudangStockRow
 import com.example.data.api.InventoryOverviewSummary
 import com.example.data.api.KartuStokRow
 import com.example.data.api.LowStockSuggestionRow
+import com.example.data.api.UnitConversionRow
 import com.example.ui.FormatUtils
+import com.example.ui.components.FluentCheckBox
 import com.example.ui.components.FluentDropdownChip
 import com.example.ui.components.FluentIcon
 import com.example.ui.components.FluentIcons
@@ -58,6 +63,7 @@ import com.example.ui.components.FluentPillButton
 import com.example.ui.components.FluentPrimaryButton
 import com.example.ui.components.FluentSecondaryButton
 import com.example.ui.components.FluentSheetHandle
+import com.example.ui.components.FluentSubtleButton
 import com.example.ui.components.InfoBarSeverity
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.FluentTheme
@@ -68,14 +74,19 @@ internal fun InventoryKpiStrip(
     isLoading: Boolean,
     onTapOutOfStock: () -> Unit,
     onTapLowStock: () -> Unit,
-    onTapRestock: () -> Unit
+    onTapAccuracy: () -> Unit
 ) {
     val colors = FluentTheme.colors
+    val accuracyPct = summary.lastOpnameAccuracyPercent
+    val (accuracyFg, accuracyBg) = when {
+        accuracyPct == null -> MaterialTheme.colorScheme.onSurfaceVariant to colors.inputBackground
+        accuracyPct >= 95 -> colors.emeraldText to colors.emeraldBg
+        accuracyPct >= 80 -> colors.amberText to colors.amberBg
+        else -> colors.roseText to colors.roseBg
+    }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         CompactKpiChip(
             label = "Nilai Aset",
@@ -83,7 +94,8 @@ internal fun InventoryKpiStrip(
             valueColor = MaterialTheme.colorScheme.onSurface,
             bgColor = colors.inputBackground,
             onClick = null,
-            tag = "inv_kpi_asset"
+            tag = "inv_kpi_asset",
+            modifier = Modifier.weight(1.18f)
         )
         CompactKpiChip(
             label = "Habis",
@@ -91,7 +103,8 @@ internal fun InventoryKpiStrip(
             valueColor = if (summary.outOfStockCount > 0) colors.roseText else MaterialTheme.colorScheme.onSurface,
             bgColor = if (summary.outOfStockCount > 0) colors.roseBg else colors.inputBackground,
             onClick = onTapOutOfStock,
-            tag = "inv_kpi_out"
+            tag = "inv_kpi_out",
+            modifier = Modifier.weight(0.92f)
         )
         CompactKpiChip(
             label = "Menipis",
@@ -99,15 +112,17 @@ internal fun InventoryKpiStrip(
             valueColor = if (summary.lowStockCount > 0) colors.amberText else MaterialTheme.colorScheme.onSurface,
             bgColor = if (summary.lowStockCount > 0) colors.amberBg else colors.inputBackground,
             onClick = onTapLowStock,
-            tag = "inv_kpi_low"
+            tag = "inv_kpi_low",
+            modifier = Modifier.weight(0.92f)
         )
         CompactKpiChip(
-            label = "Restok",
-            value = summary.needsReorderCount.toString(),
-            valueColor = if (summary.needsReorderCount > 0) colors.accentBlue else MaterialTheme.colorScheme.onSurface,
-            bgColor = if (summary.needsReorderCount > 0) colors.navPillActiveBg.copy(alpha = 0.65f) else colors.inputBackground,
-            onClick = onTapRestock,
-            tag = "inv_kpi_restock"
+            label = "Akurasi",
+            value = accuracyPct?.let { "$it%" } ?: "—",
+            valueColor = accuracyFg,
+            bgColor = accuracyBg,
+            onClick = onTapAccuracy,
+            tag = "inv_kpi_accuracy",
+            modifier = Modifier.weight(0.98f)
         )
     }
 }
@@ -119,12 +134,13 @@ private fun CompactKpiChip(
     valueColor: Color,
     bgColor: Color,
     onClick: (() -> Unit)?,
-    tag: String
+    tag: String,
+    modifier: Modifier = Modifier
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = bgColor,
-        modifier = Modifier
+        modifier = modifier
             .heightIn(min = 48.dp)
             .then(
                 if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick)
@@ -133,21 +149,23 @@ private fun CompactKpiChip(
             .testTag(tag)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
             verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = value,
                 style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Bold,
                 color = valueColor,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -157,6 +175,7 @@ private fun CompactKpiChip(
 internal fun CompactGudangStockRow(
     row: GudangStockRow,
     minThreshold: Int,
+    rackLabel: String? = null,
     onClick: () -> Unit
 ) {
     val colors = FluentTheme.colors
@@ -166,12 +185,19 @@ internal fun CompactGudangStockRow(
         minThreshold > 0 && stockInt <= minThreshold -> colors.amberText to colors.amberBg
         else -> colors.emeraldText to colors.emeraldBg
     }
+    val metaLine = remember(row.kodeBarang, row.kodeGudang, rackLabel) {
+        listOfNotNull(
+            row.kodeBarang.trim().takeIf { it.isNotEmpty() },
+            rackLabel?.trim()?.takeIf { it.isNotEmpty() && it != "-" }?.let { "Rak $it" },
+            row.kodeGudang.trim().takeIf { it.isNotEmpty() }
+        ).joinToString(" • ")
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 54.dp)
+            .heightIn(min = 52.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("inv_stock_row_${row.kodeBarang}"),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -190,13 +216,15 @@ internal fun CompactGudangStockRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = "${row.kodeBarang} • ${row.kodeGudang}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (metaLine.isNotEmpty()) {
+                Text(
+                    text = metaLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         StatusBadge(
             text = "$stockInt ${row.satuan}",
@@ -287,23 +315,13 @@ internal fun KartuStokSummaryHeader(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(
-                        onClick = onRecalc,
+                    FluentSubtleButton(
+                        text = if (isSubmitting) "Menghitung…" else "Hitung Ulang Saldo",
+                        leadingIcon = FluentIcons.ArrowReset,
                         enabled = !isSubmitting,
+                        onClick = onRecalc,
                         modifier = Modifier.testTag("kartu_stok_recalc_btn")
-                    ) {
-                        FluentIcon(
-                            resId = FluentIcons.ArrowReset,
-                            tint = colors.accentBlue,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = if (isSubmitting) "Menghitung…" else "Hitung Ulang Saldo",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.accentBlue
-                        )
-                    }
+                    )
                 }
             }
         }
@@ -436,7 +454,8 @@ internal fun RestockTabContent(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        TextButton(
+                        FluentSubtleButton(
+                            text = if (selectedRows.size == visibleRows.size) "Batal Pilih" else "Pilih Semua",
                             onClick = {
                                 if (selectedRows.size == visibleRows.size) {
                                     selectedCodes.clear()
@@ -446,13 +465,7 @@ internal fun RestockTabContent(
                                 }
                             },
                             modifier = Modifier.testTag("inv_restock_select_all_btn")
-                        ) {
-                            Text(
-                                text = if (selectedRows.size == visibleRows.size) "Batal Pilih" else "Pilih Semua",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.accentBlue
-                            )
-                        }
+                        )
                     }
                 }
 
@@ -480,10 +493,12 @@ internal fun RestockTabContent(
                                         .testTag("inv_restock_row_${row.kodeBarang}"),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Checkbox(
-                                        checked = checked,
-                                        onCheckedChange = { toggle() }
-                                    )
+                                    Box(modifier = Modifier.padding(horizontal = 8.dp)) {
+                                        FluentCheckBox(
+                                            checked = checked,
+                                            onCheckedChange = { toggle() }
+                                        )
+                                    }
                                     Column(
                                         modifier = Modifier.weight(1f).padding(end = 8.dp),
                                         verticalArrangement = Arrangement.spacedBy(1.dp)
@@ -560,19 +575,39 @@ internal fun RestockTabContent(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun InventoryItemActionSheet(
     row: GudangStockRow,
     matchedItem: MasterItemEntity?,
+    canAdjust: Boolean,
     canOpname: Boolean,
     canWarehouseMutation: Boolean,
+    onLoadItemUnits: (suspend (String) -> List<UnitConversionRow>)? = null,
     onDismiss: () -> Unit,
     onOpenKartuStok: () -> Unit,
+    onOpenQuickAdjust: () -> Unit,
     onOpenOpnameForRack: (String?) -> Unit,
     onOpenMutationForItem: () -> Unit
 ) {
     val colors = FluentTheme.colors
+    var unitConversions by remember(row.kodeBarang) {
+        mutableStateOf<List<UnitConversionRow>>(emptyList())
+    }
+    LaunchedEffect(row.kodeBarang) {
+        if (onLoadItemUnits != null) {
+            unitConversions = runCatching { onLoadItemUnits(row.kodeBarang) }.getOrDefault(emptyList())
+        }
+    }
+    val subtitleText = remember(row, matchedItem) {
+        listOfNotNull(
+            row.kodeBarang.trim().takeIf { it.isNotEmpty() },
+            row.kodeGudang.trim().takeIf { it.isNotEmpty() },
+            "Stok ${row.stokAkhir.toInt()} ${row.satuan}",
+            matchedItem?.rack?.trim()?.takeIf { it.isNotEmpty() && it != "-" }?.let { "Rak $it" }
+        ).joinToString(" • ")
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -587,7 +622,7 @@ internal fun InventoryItemActionSheet(
                 .padding(start = 16.dp, end = 16.dp, bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = row.namaBarang.ifBlank { row.kodeBarang },
                     style = MaterialTheme.typography.titleMedium,
@@ -596,17 +631,39 @@ internal fun InventoryItemActionSheet(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = buildString {
-                        append("${row.kodeBarang} • ${row.kodeGudang} • Stok ${row.stokAkhir.toInt()} ${row.satuan}")
-                        if (matchedItem != null && matchedItem.rack.isNotBlank() && matchedItem.rack != "-") {
-                            append(" • Rak ${matchedItem.rack}")
-                        }
-                    },
+                    text = subtitleText,
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (unitConversions.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        unitConversions.forEach { u ->
+                            StatusBadge(
+                                text = "1 ${u.kodeSatuan} = ${u.jmlKonversi} ${row.satuan}",
+                                textColor = colors.accentBlue,
+                                backgroundColor = colors.navPillActiveBg.copy(alpha = 0.65f)
+                            )
+                        }
+                    }
+                }
             }
             HorizontalDivider(color = colors.dividerColor)
+            if (canAdjust) {
+                SheetActionRow(
+                    iconRes = FluentIcons.Edit,
+                    title = "Koreksi Stok Cepat",
+                    subtitle = "Sesuaikan stok fisik dengan kode alasan audit",
+                    onClick = {
+                        onDismiss()
+                        onOpenQuickAdjust()
+                    },
+                    tag = "inv_action_adjust"
+                )
+            }
             SheetActionRow(
                 iconRes = FluentIcons.DataTrending,
                 title = "Lihat Kartu Stok",

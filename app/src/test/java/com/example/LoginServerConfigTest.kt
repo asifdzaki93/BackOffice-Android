@@ -47,7 +47,21 @@ class LoginServerConfigTest {
         assertEquals("http://10.0.2.2:5050/", KasirApiClient.normalizeBaseUrl("10.0.2.2:5050/swagger"))
         assertEquals("https://kasir.sarungtambalan.my.id/", KasirApiClient.normalizeBaseUrl("kasir.sarungtambalan.my.id"))
         assertEquals("https://kasir.sarungtambalan.my.id/", KasirApiClient.normalizeBaseUrl("https://kasir.sarungtambalan.my.id/api"))
+        assertEquals("https://8.8.8.8/", KasirApiClient.normalizeBaseUrl("8.8.8.8"))
+        assertEquals("https://public.tokobaru.id:5050/", KasirApiClient.normalizeBaseUrl("public.tokobaru.id:5050"))
         assertEquals(null, KasirApiClient.normalizeBaseUrl("   "))
+    }
+
+    @Test
+    fun cleartextPolicy_allowsOnlyPrivateLanHosts() {
+        assertTrue(KasirApiClient.isPrivateLanHost("192.168.1.10"))
+        assertTrue(KasirApiClient.isPrivateLanHost("10.0.2.2"))
+        assertTrue(KasirApiClient.isPrivateLanHost("172.16.0.5"))
+        assertTrue(KasirApiClient.isPrivateLanHost("localhost"))
+        assertTrue(KasirApiClient.isPrivateLanHost("kasir.local"))
+        assertFalse(KasirApiClient.isPrivateLanHost("172.32.0.1"))
+        assertFalse(KasirApiClient.isPrivateLanHost("8.8.8.8"))
+        assertFalse(KasirApiClient.isPrivateLanHost("kasir.sarungtambalan.my.id"))
     }
 
     @Test

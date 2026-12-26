@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.CustomerEntity
 import com.example.data.EmployeeEntity
 import com.example.data.SupplierEntity
+import com.example.data.api.CustomerMemberStatus
 import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
 import com.example.ui.theme.FluentTheme
@@ -117,7 +118,12 @@ private fun PartnerInfoRow(label: String, value: String) {
 @Composable
 fun CustomerDetailSheetContent(
     customer: CustomerEntity,
+    memberStatus: CustomerMemberStatus? = null,
+    isMemberStatusLoading: Boolean = false,
+    isRenewingMember: Boolean = false,
     onLoadPhotoBytes: (suspend (String, String) -> ByteArray?)? = null,
+    onLoadMemberStatus: ((String) -> Unit)? = null,
+    onRenewMember: ((String, Int) -> Unit)? = null,
     onEdit: () -> Unit,
     onViewLoyaltyHistory: (() -> Unit)? = null,
     onExtendExpired: (() -> Unit)? = null
@@ -125,9 +131,11 @@ fun CustomerDetailSheetContent(
     val colors = FluentTheme.colors
     val alias = FluentTheme.alias
     var photoBytes by remember(customer.id) { mutableStateOf<ByteArray?>(null) }
+    var showRenewChoices by remember(customer.id) { mutableStateOf(false) }
 
     LaunchedEffect(customer.id) {
         photoBytes = onLoadPhotoBytes?.invoke("customers", customer.id)
+        onLoadMemberStatus?.invoke(customer.id)
     }
 
     val photoBitmap = remember(photoBytes) {
@@ -136,7 +144,15 @@ fun CustomerDetailSheetContent(
         }
     }
 
-    val isExpired = customer.expiryDate.isNotBlank() && customer.expiryDate < FilterDateUtils.REFERENCE_TODAY_ISO
+    val activeStatus = memberStatus?.takeIf { it.kodePelanggan.equals(customer.id, true) }
+    val isExpired = activeStatus?.isExpired
+        ?: (customer.expiryDate.isNotBlank() && customer.expiryDate < FilterDateUtils.REFERENCE_TODAY_ISO)
+    val displayPoints = activeStatus?.poin ?: customer.points
+    val displayLevel = activeStatus?.level?.takeIf { it.isNotBlank() } ?: customer.tier
+    val displayLimit = activeStatus?.batasKredit ?: customer.creditLimit
+    val displayReceivable = activeStatus?.piutangBerjalan ?: customer.balance
+    val displayRemainingLimit = activeStatus?.sisaBatasKredit ?: (displayLimit - displayReceivable).coerceAtLeast(0L)
+    val displayExpiry = activeStatus?.expiredDate?.takeIf { it.isNotBlank() } ?: customer.expiryDate
 
     Column(
         modifier = Modifier
@@ -189,33 +205,52 @@ fun CustomerDetailSheetContent(
                     color = alias.neutralForeground2
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatusBadge(text = customer.tier, textColor = colors.accentBlue, backgroundColor = colors.navPillActiveBg)
+                    StatusBadge(text = displayLevel, textColor = colors.accentBlue, backgroundColor = colors.navPillActiveBg)
                     StatusBadge(
                         text = if (customer.isActive) "Aktif" else "Nonaktif",
                         textColor = if (customer.isActive) alias.statusSuccessFg else alias.neutralForeground2,
                         backgroundColor = if (customer.isActive) alias.statusSuccessBg else alias.neutralBackground3
                     )
                     if (isExpired) {
-                        StatusBadge(text = "Expired", textColor = colors.roseText, backgroundColor = colors.roseBg)
+                        StatusBadge(
+                            text = "Habis Masa",
+                            textColor = colors.roseText,
+                            backgroundColor = colors.roseBg
+                        )
+                    }
+                    if (activeStatus?.isBirthdayToday == true) {
+                        StatusBadge(
+                            text = if (activeStatus.age != null) "Ulang Tahun ke-${activeStatus.age}" else "Ulang Tahun!",
+                            textColor = colors.amberText,
+                            backgroundColor = colors.amberBg
+                        )
                     }
                 }
             }
         }
 
+        if (activeStatus?.isBirthdayToday == true) {
+            FluentInfoBar(
+                message = "Hari ini ulang tahun pelanggan${activeStatus.age?.let { " (ke-$it tahun)" }.orEmpty()}. Anda bisa menawarkan promo atau bonus poin.",
+                severity = InfoBarSeverity.INFO,
+                modifier = Modifier.testTag("customer_birthday_banner")
+            )
+        }
+
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PartnerMetricBox(
-                label = "Saldo Poin",
-                value = "${customer.points} pts",
-                sub = if (customer.pointsEnabled) "Poin aktif" else "Poin nonaktif",
+                label = "Poin Member",
+                value = "$displayPoints poin",
+                sub = if (isMemberStatusLoading) "Memperbarui..." else if (customer.pointsEnabled) "Poin aktif" else "Poin nonaktif",
                 valueColor = colors.accentBlue,
                 modifier = Modifier.weight(1f)
             )
             PartnerMetricBox(
-                label = "Sisa Piutang",
-                value = FormatUtils.formatRupiah(customer.balance),
-                sub = "Limit ${FormatUtils.formatRupiah(customer.creditLimit)}",
-                valueColor = if (customer.balance > 0L) colors.roseText else colors.emeraldText,
-                modifier = Modifier.weight(1f)
+                label = "Sisa Limit Hutang",
+                value = FormatUtils.formatRupiah(displayRemainingLimit),
+                sub = "Terpakai ${FormatUtils.formatRupiah(displayReceivable)} dari ${FormatUtils.formatRupiah(displayLimit)}",
+                valueColor = if (displayReceivable > 0L) colors.amberText else colors.emeraldText,
+                modifier = Modifier.weight(1f).testTag("customer_credit_remaining_box")
             )
         }
 
@@ -226,15 +261,36 @@ fun CustomerDetailSheetContent(
             HorizontalDivider(color = alias.neutralStroke1.copy(alpha = 0.45f))
             PartnerInfoRow("Kota / Alamat", listOf(customer.city, customer.address).filter { it.isNotBlank() && it != "-" }.joinToString(" — "))
             HorizontalDivider(color = alias.neutralStroke1.copy(alpha = 0.45f))
-            PartnerInfoRow("Daftar / Expired", "${customer.joinDate.ifBlank { "-" }} s/d ${customer.expiryDate.ifBlank { "-" }}")
+            PartnerInfoRow("Masa Berlaku", "${customer.joinDate.ifBlank { "-" }} s/d ${displayExpiry.ifBlank { "-" }}")
             HorizontalDivider(color = alias.neutralStroke1.copy(alpha = 0.45f))
             PartnerInfoRow(
-                "Hak Member",
+                "Keuntungan Member",
                 "Diskon: ${if (customer.discountEnabled) "Ya" else "Tidak"} • Poin: ${if (customer.pointsEnabled) "Ya" else "Tidak"}"
             )
         }
 
-        if (onViewLoyaltyHistory != null || onExtendExpired != null) {
+        if (showRenewChoices && onRenewMember != null) {
+            FluentFormSection(title = "Pilih Lama Perpanjangan") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().testTag("customer_renew_choices"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(6, 12, 24).forEach { months ->
+                        FluentSecondaryButton(
+                            text = "+$months Bulan",
+                            enabled = !isRenewingMember,
+                            onClick = {
+                                onRenewMember(customer.id, months)
+                                showRenewChoices = false
+                            },
+                            modifier = Modifier.weight(1f).testTag("customer_renew_${months}m_btn")
+                        )
+                    }
+                }
+            }
+        }
+
+        if (onViewLoyaltyHistory != null || onExtendExpired != null || onRenewMember != null) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (onViewLoyaltyHistory != null) {
                     FluentSecondaryButton(
@@ -244,7 +300,15 @@ fun CustomerDetailSheetContent(
                         modifier = Modifier.weight(1f).testTag("customer_detail_loyalty_btn")
                     )
                 }
-                if (onExtendExpired != null) {
+                if (onRenewMember != null) {
+                    FluentSecondaryButton(
+                        text = if (isRenewingMember) "Memproses..." else "Perpanjang",
+                        leadingIcon = FluentIcons.Calendar,
+                        enabled = !isRenewingMember,
+                        onClick = { showRenewChoices = !showRenewChoices },
+                        modifier = Modifier.weight(1f).testTag("customer_detail_extend_btn")
+                    )
+                } else if (onExtendExpired != null) {
                     FluentSecondaryButton(
                         text = "Perpanjang",
                         leadingIcon = FluentIcons.Calendar,

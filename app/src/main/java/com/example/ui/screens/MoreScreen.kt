@@ -35,7 +35,6 @@ import androidx.compose.ui.unit.dp
 import com.example.data.DraftBannerSummary
 import com.example.data.api.RbacPermissions
 import com.example.ui.AppDestination
-import com.example.ui.components.DraftResumeBanner
 import com.example.ui.components.FluentIcon
 import com.example.ui.components.FluentIcons
 import com.example.ui.theme.FluentTheme
@@ -70,19 +69,14 @@ fun MoreScreen(
                 title = "OPERASIONAL & STOK",
                 items = listOf(
                     MoreMenuItem(
-                        title = "Stok Opname",
-                        subtitle = "Scan barcode & hitung stok fisik",
-                        iconRes = FluentIcons.BarcodeScanner,
-                        destination = AppDestination.STOCK_OPNAME,
-                        allowed = rbac.canOpname,
-                        badgeText = stockOpnameDraftSummary?.let { "Draf (${it.itemCount})" }
-                    ),
-                    MoreMenuItem(
                         title = "Inventori & Mutasi",
-                        subtitle = "Stok gudang, kartu stok & mutasi cabang",
+                        subtitle = "Stok gudang, opname, koreksi & mutasi",
                         iconRes = FluentIcons.BoxRegular,
                         destination = AppDestination.INVENTORY,
-                        allowed = rbac.canViewInventory
+                        allowed = rbac.canViewInventory,
+                        badgeText = if (rbac.canOpname) {
+                            stockOpnameDraftSummary?.let { "Opname (${it.itemCount})" }
+                        } else null
                     ),
                     MoreMenuItem(
                         title = "Promo & Voucher",
@@ -168,17 +162,6 @@ fun MoreScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        if (stockOpnameDraftSummary != null && rbac.canOpname) {
-            item(key = "more_opname_draft_banner") {
-                DraftResumeBanner(
-                    summary = stockOpnameDraftSummary,
-                    onResume = { onOpenModule(AppDestination.STOCK_OPNAME) },
-                    onDiscard = onDiscardStockOpnameDraft,
-                    tagPrefix = "more_opname_draft_banner"
-                )
-            }
-        }
-
         sections.forEach { section ->
             item(key = "section_${section.title}") {
                 Column(

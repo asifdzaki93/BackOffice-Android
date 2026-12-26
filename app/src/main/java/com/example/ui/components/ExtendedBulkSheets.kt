@@ -318,14 +318,16 @@ fun CustomerLoyaltyHistorySheetContent(
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Text("Memuat riwayat dari server...", style = MaterialTheme.typography.bodySmall)
                 }
-            } else if (history == null || history!!.entries.isEmpty()) {
-                Text(
-                    "Belum ada riwayat mutasi poin dari server untuk pelanggan ini.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             } else {
-                history!!.entries.take(15).forEachIndexed { idx, entry ->
+                val historyEntries = history?.entries.orEmpty()
+                if (historyEntries.isEmpty()) {
+                    Text(
+                        "Belum ada riwayat mutasi poin dari server untuk pelanggan ini.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    historyEntries.take(15).forEachIndexed { idx, entry ->
                     if (idx > 0) HorizontalDivider(color = colors.dividerColor)
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -343,6 +345,7 @@ fun CustomerLoyaltyHistorySheetContent(
                             fontWeight = FontWeight.Bold,
                             color = if (entry.pointsDelta >= 0) colors.emeraldText else colors.roseText
                         )
+                    }
                     }
                 }
             }

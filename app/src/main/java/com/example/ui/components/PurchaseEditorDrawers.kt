@@ -568,18 +568,13 @@ fun PurchaseLowStockSuggestionsDrawer(
                 }
                 if (!isLoading && suggestions.isNotEmpty()) {
                     val allChecked = selectedItems.size == suggestions.size
-                    TextButton(
+                    FluentSubtleButton(
+                        text = if (allChecked) "Batal Semua" else "Pilih Semua",
                         onClick = {
                             val nextVal = !allChecked
                             suggestions.forEach { checkedMap[it.kodeBarang] = nextVal }
                         }
-                    ) {
-                        Text(
-                            text = if (allChecked) "Batal Semua" else "Pilih Semua",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = alias.brandForeground1
-                        )
-                    }
+                    )
                 }
             }
 

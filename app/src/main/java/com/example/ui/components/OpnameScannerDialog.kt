@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import com.example.ui.theme.FluentCameraOverlayBg
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -216,7 +217,7 @@ fun OpnameScannerDialog(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0B101B))
+                .background(FluentCameraOverlayBg)
                 .testTag("opname_scanner_dialog")
         ) {
             // Upper Camera Region — fills all remaining vertical space with NO white gap
@@ -224,7 +225,7 @@ fun OpnameScannerDialog(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(Color(0xFF0B101B))
+                    .background(FluentCameraOverlayBg)
             ) {
                 if (hasCameraPermission) {
                     CameraBarcodePreview(

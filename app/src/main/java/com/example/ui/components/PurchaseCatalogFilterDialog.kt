@@ -142,7 +142,8 @@ fun PurchaseCatalogFilterDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    TextButton(
+                    FluentSubtleButton(
+                        text = "Reset",
                         onClick = {
                             searchQuery = ""
                             selectedSupplier = "Semua"
@@ -150,9 +151,7 @@ fun PurchaseCatalogFilterDialog(
                             selectedGroup = "Semua"
                             selectedStock = "Semua"
                         }
-                    ) {
-                        Text("Reset", color = colors.accentBlue, fontWeight = FontWeight.SemiBold)
-                    }
+                    )
                 }
             },
             body = {

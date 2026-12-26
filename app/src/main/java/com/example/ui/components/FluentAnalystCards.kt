@@ -19,11 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -186,8 +181,8 @@ fun AnalystResponseCard(
                         .background(alias.brandBackground2.copy(alpha = if (alias.isDark) 0.4f else 0.85f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                    FluentIcon(
+                        resId = FluentIcons.SparkleFilled,
                         contentDescription = null,
                         tint = alias.brandForeground1,
                         modifier = Modifier.size(14.dp)
@@ -325,8 +320,8 @@ fun AnalystResponseCard(
                         label = "Cek Stok Opname",
                         isPrimary = false,
                         icon = {
-                            Icon(
-                                imageVector = Icons.Rounded.FormatListBulleted,
+                            FluentIcon(
+                                resId = FluentIcons.TextBulletList,
                                 contentDescription = null,
                                 tint = alias.brandForeground1,
                                 modifier = Modifier.size(15.dp)
@@ -356,8 +351,8 @@ fun AnalystResponseCard(
                     label = if (copiedRecently) "Disalin" else "Salin",
                     isPrimary = false,
                     icon = {
-                        Icon(
-                            imageVector = if (copiedRecently) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        FluentIcon(
+                            resId = if (copiedRecently) FluentIcons.Checkmark else FluentIcons.Copy,
                             contentDescription = "Salin jawaban",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(14.dp)
@@ -423,8 +418,8 @@ fun AnalystPlainResponse(
                         .background(alias.brandBackground2.copy(alpha = if (alias.isDark) 0.4f else 0.85f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                    FluentIcon(
+                        resId = FluentIcons.SparkleFilled,
                         contentDescription = null,
                         tint = alias.brandForeground1,
                         modifier = Modifier.size(14.dp)
@@ -451,8 +446,8 @@ fun AnalystPlainResponse(
                     label = if (copiedRecently) "Disalin" else "Salin",
                     isPrimary = false,
                     icon = {
-                        Icon(
-                            imageVector = if (copiedRecently) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        FluentIcon(
+                            resId = if (copiedRecently) FluentIcons.Checkmark else FluentIcons.Copy,
                             contentDescription = "Salin jawaban",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(14.dp)
@@ -932,8 +927,8 @@ fun AnalystSkillInfoSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
+                FluentIcon(
+                    resId = FluentIcons.SparkleFilled,
                     contentDescription = null,
                     tint = alias.brandForeground1,
                     modifier = Modifier.size(20.dp)

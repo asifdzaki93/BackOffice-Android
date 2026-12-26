@@ -178,21 +178,13 @@ fun UnsavedChangesDialog(
                         .weight(1f)
                         .testTag("unsaved_dialog_discard_button")
                 )
-                TextButton(
+                FluentSubtleButton(
+                    text = continueLabel,
                     onClick = onDismiss,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
                         .testTag("unsaved_dialog_continue_button")
-                ) {
-                    Text(
-                        text = continueLabel,
-                        color = colors.accentBlue,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                )
             }
         }
     }

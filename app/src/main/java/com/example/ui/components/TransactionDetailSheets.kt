@@ -58,6 +58,7 @@ fun EnhancedSaleDetailSheet(
     creditSummary: SaleCreditSummary? = null,
     scheduleRows: List<InstallmentScheduleRow> = emptyList(),
     onPrintPdf: () -> Unit,
+    onOpenThermalReceipt: (() -> Unit)? = null,
     onOpenReturn: () -> Unit,
     onOpenInstallment: () -> Unit,
     onPayInstallmentRow: ((InstallmentScheduleRow) -> Unit)? = null,
@@ -227,26 +228,58 @@ fun EnhancedSaleDetailSheet(
             )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            FluentSecondaryButton(
-                text = "Cetak PDF",
-                leadingIcon = FluentIcons.Print,
-                onClick = onPrintPdf,
-                modifier = Modifier.weight(1f).testTag("sale_detail_print_pdf")
-            )
-            if (sale.status != "Batal" && sale.itemsList.isNotEmpty()) {
+        if (onOpenThermalReceipt != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 FluentSecondaryButton(
-                    text = "Retur Jual",
-                    leadingIcon = FluentIcons.ArrowReset,
-                    onClick = onOpenReturn,
-                    modifier = Modifier.weight(1f).testTag("sale_detail_return")
+                    text = "Lihat Struk",
+                    leadingIcon = FluentIcons.ReceiptRegular,
+                    onClick = onOpenThermalReceipt,
+                    modifier = Modifier.weight(1f).testTag("sale_detail_thermal_receipt")
                 )
-            } else {
+                FluentSecondaryButton(
+                    text = "Lihat PDF",
+                    leadingIcon = FluentIcons.DocumentPdf,
+                    onClick = onPrintPdf,
+                    modifier = Modifier.weight(1f).testTag("sale_detail_print_pdf")
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                if (sale.status != "Batal" && sale.itemsList.isNotEmpty()) {
+                    FluentSecondaryButton(
+                        text = "Retur Jual",
+                        leadingIcon = FluentIcons.ArrowReset,
+                        onClick = onOpenReturn,
+                        modifier = Modifier.weight(1f).testTag("sale_detail_return")
+                    )
+                }
                 FluentPrimaryButton(
                     text = "Tutup",
                     onClick = onClose,
                     modifier = Modifier.weight(1f)
                 )
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                FluentSecondaryButton(
+                    text = "Cetak PDF",
+                    leadingIcon = FluentIcons.Print,
+                    onClick = onPrintPdf,
+                    modifier = Modifier.weight(1f).testTag("sale_detail_print_pdf")
+                )
+                if (sale.status != "Batal" && sale.itemsList.isNotEmpty()) {
+                    FluentSecondaryButton(
+                        text = "Retur Jual",
+                        leadingIcon = FluentIcons.ArrowReset,
+                        onClick = onOpenReturn,
+                        modifier = Modifier.weight(1f).testTag("sale_detail_return")
+                    )
+                } else {
+                    FluentPrimaryButton(
+                        text = "Tutup",
+                        onClick = onClose,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
@@ -607,7 +640,8 @@ fun BilyetGiroDetailSheet(
     onMarkCleared: () -> Unit,
     onMarkRejected: () -> Unit,
     onPrintPdf: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onEdit: (() -> Unit)? = null
 ) {
     val colors = FluentTheme.colors
     val (statusText, statusBg) = when (giro.status) {
@@ -671,6 +705,15 @@ fun BilyetGiroDetailSheet(
                     modifier = Modifier.weight(1f).testTag("giro_mark_rejected")
                 )
             }
+        }
+
+        if (onEdit != null) {
+            FluentSecondaryButton(
+                text = "Edit Nominal / Jatuh Tempo",
+                leadingIcon = FluentIcons.Edit,
+                onClick = onEdit,
+                modifier = Modifier.fillMaxWidth().testTag("giro_edit_button")
+            )
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {

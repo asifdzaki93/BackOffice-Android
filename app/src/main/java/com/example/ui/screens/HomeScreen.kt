@@ -71,7 +71,9 @@ import com.example.ui.components.FluentHomeShimmer
 import com.example.ui.components.FluentIcon
 import com.example.ui.components.FluentIcons
 import com.example.ui.components.FluentPillButton
+import com.example.ui.components.FluentPrimaryButton
 import com.example.ui.components.FluentSecondaryButton
+import com.example.ui.components.FluentSubtleButton
 import com.example.ui.components.GroupDonutChart
 import com.example.ui.components.RevenueProfitBarChart
 import com.example.ui.components.StatusBadge
@@ -544,9 +546,7 @@ private fun HomeCustomDateRangeSheet(
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = onDismiss) {
-                        Text("Tutup")
-                    }
+                    FluentSubtleButton(text = "Tutup", onClick = onDismiss)
                 }
                 Text(
                     text = "Berlaku serempak untuk KPI, grafik tren, omzet, dan kategori.",
@@ -580,17 +580,13 @@ private fun HomeCustomDateRangeSheet(
                 }
             },
             footer = {
-                Button(
+                FluentPrimaryButton(
+                    text = "Terapkan Rentang",
                     onClick = { onApply(fromIso, toIso) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("home_custom_apply_button"),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = FluentBlue)
-                ) {
-                    Text("Terapkan Rentang", fontWeight = FontWeight.SemiBold)
-                }
+                        .testTag("home_custom_apply_button")
+                )
             }
         )
     }

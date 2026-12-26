@@ -659,8 +659,8 @@ fun StockOpnameScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -738,46 +738,61 @@ fun StockOpnameScreen(
                         progress = { progressFraction },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(3.5.dp)
+                            .height(3.dp)
                             .clip(RoundedCornerShape(2.dp)),
                         color = FluentBlue,
                         trackColor = colors.dividerColor
                     )
+                }
+            }
+            HorizontalDivider(color = colors.dividerColor)
 
-                    if (activeFilterCount > 0) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (rackFilter != "Semua") {
-                                ActiveScopeChip("Rak: $rackFilter") {
-                                    rackFilter = "Semua"
-                                    persistDraft()
-                                }
-                            }
-                            if (divisionFilter != "Semua") {
-                                ActiveScopeChip(divisionFilter) {
-                                    divisionFilter = "Semua"
-                                    groupFilter = "Semua"
-                                    persistDraft()
-                                }
-                            }
-                            if (groupFilter != "Semua") {
-                                ActiveScopeChip(groupFilter) {
-                                    groupFilter = "Semua"
-                                    persistDraft()
-                                }
-                            }
+            // 3. Sticky Search Bar + Search-Only Scan Button (always pinned while scrolling)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("so_sticky_search_bar"),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FluentSearchField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = "Cari nama, kode, atau barcode...",
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("so_search_input")
+                    )
+                    Surface(
+                        onClick = { showSearchScanner = true },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(44.dp)
+                            .testTag("so_search_scan_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            FluentIcon(
+                                resId = FluentIcons.BarcodeScanner,
+                                contentDescription = "Scan barcode untuk cari barang",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 }
             }
             HorizontalDivider(color = colors.dividerColor)
 
-            // 3. Clean Search + Search-Only Scan + Status Pills inside LazyColumn
+            // 4. Compact Scrollable List with Status Filter Pills at top
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
@@ -791,44 +806,8 @@ fun StockOpnameScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surface)
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
                     ) {
-                        // Search bar + dedicated 1x Search Scan button (no +1/Qty toggle clutter!)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FluentSearchField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                placeholder = "Cari nama, kode, atau barcode...",
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("so_search_input")
-                            )
-                            Surface(
-                                onClick = { showSearchScanner = true },
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, colors.cardBorder),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(44.dp)
-                                    .testTag("so_search_scan_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    FluentIcon(
-                                        resId = FluentIcons.BarcodeScanner,
-                                        contentDescription = "Scan barcode untuk cari barang",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
-
                         // Status Filter Pills
                         Row(
                             modifier = Modifier
@@ -1235,38 +1214,6 @@ fun StockOpnameScreen(
 }
 
 @Composable
-private fun ActiveScopeChip(label: String, onClear: () -> Unit) {
-    val alias = FluentTheme.alias
-    Surface(
-        onClick = onClear,
-        shape = RoundedCornerShape(14.dp),
-        color = alias.brandBackground2.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, alias.brandForeground1.copy(alpha = 0.35f)),
-        modifier = Modifier.minimumInteractiveComponentSize()
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = alias.brandForeground1,
-                maxLines = 1
-            )
-            FluentIcon(
-                resId = FluentIcons.Dismiss,
-                contentDescription = "Hapus filter $label",
-                tint = alias.brandForeground1,
-                modifier = Modifier.size(11.dp)
-            )
-        }
-    }
-}
-
-@Composable
 private fun LastScanCompactBanner(
     action: LastScanAction?,
     errorMessage: String?,
@@ -1420,18 +1367,60 @@ private fun StockOpnameCleanRow(
         MaterialTheme.colorScheme.surface
     }
 
-    Column(
+    val (badgeLabel, badgeFg, badgeBg) = when {
+        isBlindMode && countedQty == null -> Triple(
+            "Belum",
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            colors.inputBackground
+        )
+        isBlindMode -> Triple(
+            "Terhitung",
+            colors.emeraldText,
+            colors.emeraldBg
+        )
+        diff == null -> Triple(
+            "Belum",
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            colors.inputBackground
+        )
+        diff == 0 -> Triple(
+            "Cocok",
+            colors.emeraldText,
+            colors.emeraldBg
+        )
+        diff > 0 -> Triple(
+            "+$diff",
+            colors.amberText,
+            colors.amberBg
+        )
+        else -> Triple(
+            "$diff",
+            colors.roseText,
+            colors.roseBg
+        )
+    }
+
+    val metaText = buildString {
+        append(item.sku.ifBlank { item.id })
+        if (item.rack.isNotBlank() && item.rack != "-") append(" • ${item.rack}")
+        if (!isBlindMode) append(" • Sis $systemStock ${item.unit}")
+        else append(" • ${item.unit}")
+    }
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(rowBg)
-            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
             .testTag("so_item_row_${item.id}"),
-        verticalArrangement = Arrangement.spacedBy(0.dp)
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
             Text(
                 text = item.name,
@@ -1439,68 +1428,141 @@ private fun StockOpnameCleanRow(
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                overflow = TextOverflow.Ellipsis
             )
-
-            val (badgeLabel, badgeFg, badgeBg) = when {
-                isBlindMode && countedQty == null -> Triple(
-                    "Belum",
-                    MaterialTheme.colorScheme.onSurfaceVariant,
-                    colors.inputBackground
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = metaText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-                isBlindMode -> Triple(
-                    "Terhitung",
-                    colors.emeraldText,
-                    colors.emeraldBg
-                )
-                diff == null -> Triple(
-                    "Belum",
-                    MaterialTheme.colorScheme.onSurfaceVariant,
-                    colors.inputBackground
-                )
-                diff == 0 -> Triple(
-                    "Cocok",
-                    colors.emeraldText,
-                    colors.emeraldBg
-                )
-                diff > 0 -> Triple(
-                    "+$diff",
-                    colors.amberText,
-                    colors.amberBg
-                )
-                else -> Triple(
-                    "$diff",
-                    colors.roseText,
-                    colors.roseBg
-                )
-            }
-
-            val pillModifier = if (!isBlindMode) {
-                Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(
-                        role = Role.Button,
-                        onClickLabel = "Samakan dengan stok sistem"
-                    ) { onMatchSystem() }
-                    .testTag("so_status_badge_${item.id}")
-            } else {
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .testTag("so_status_badge_${item.id}")
-            }
-
-            Box(modifier = pillModifier, contentAlignment = Alignment.Center) {
-                Surface(shape = RoundedCornerShape(8.dp), color = badgeBg) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = badgeBg,
+                    modifier = Modifier.testTag("so_status_badge_${item.id}")
+                ) {
                     Text(
                         text = badgeLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.SemiBold,
                         color = badgeFg,
                         maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                     )
+                }
+            }
+            if (note.isNotBlank()) {
+                Text(
+                    text = "Catatan: $note",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = alias.brandForeground1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Compact single-line stepper + note button (48.dp touch targets side-by-side keeps row ~54dp tall)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(0.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clickable(role = Role.Button) {
+                        val base = countedQty ?: 0
+                        onCountChange((base - 1).coerceAtLeast(0))
+                    }
+                    .testTag("so_dec_btn_${item.id}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        FluentIcon(
+                            resId = FluentIcons.SubtractSmall,
+                            contentDescription = "Kurangi ${item.name}",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(7.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    if (countedQty != null) FluentBlue.copy(alpha = 0.55f) else colors.cardBorder
+                ),
+                modifier = Modifier
+                    .width(38.dp)
+                    .height(28.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                ) {
+                    BasicTextField(
+                        value = textValue,
+                        onValueChange = { raw ->
+                            if (raw.length <= 6 && raw.all(Char::isDigit)) {
+                                textValue = raw
+                                raw.toIntOrNull()?.let { onCountChange(it) }
+                            }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        ),
+                        cursorBrush = SolidColor(FluentBlue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("so_qty_input_${item.id}")
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clickable(role = Role.Button) {
+                        val base = countedQty ?: 0
+                        onCountChange((base + 1).coerceAtMost(999_999))
+                    }
+                    .testTag("so_inc_btn_${item.id}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        FluentIcon(
+                            resId = FluentIcons.Add,
+                            contentDescription = "Tambah ${item.name}",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
             }
 
@@ -1515,138 +1577,9 @@ private fun StockOpnameCleanRow(
                     resId = FluentIcons.Edit,
                     contentDescription = "Catatan ${item.name}",
                     tint = if (note.isNotBlank()) alias.brandForeground1 else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
             }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            val metaText = buildString {
-                append(item.sku.ifBlank { item.id })
-                if (item.rack.isNotBlank() && item.rack != "-") append(" • Rak ${item.rack}")
-                if (!isBlindMode) append(" • Sistem $systemStock ${item.unit}")
-                else append(" • ${item.unit}")
-            }
-            Text(
-                text = metaText,
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(0.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clickable(role = Role.Button) {
-                            val base = countedQty ?: 0
-                            onCountChange((base - 1).coerceAtLeast(0))
-                        }
-                        .testTag("so_dec_btn_${item.id}"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, colors.cardBorder),
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            FluentIcon(
-                                resId = FluentIcons.SubtractSmall,
-                                contentDescription = "Kurangi ${item.name}",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (countedQty != null) FluentBlue.copy(alpha = 0.55f) else colors.cardBorder
-                    ),
-                    modifier = Modifier
-                        .width(44.dp)
-                        .height(30.dp)
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 3.dp)
-                    ) {
-                        BasicTextField(
-                            value = textValue,
-                            onValueChange = { raw ->
-                                if (raw.length <= 6 && raw.all(Char::isDigit)) {
-                                    textValue = raw
-                                    raw.toIntOrNull()?.let { onCountChange(it) }
-                                }
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            textStyle = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontFeatureSettings = "tnum",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center
-                            ),
-                            cursorBrush = SolidColor(FluentBlue),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("so_qty_input_${item.id}")
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clickable(role = Role.Button) {
-                            val base = countedQty ?: 0
-                            onCountChange((base + 1).coerceAtMost(999_999))
-                        }
-                        .testTag("so_inc_btn_${item.id}"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, colors.cardBorder),
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            FluentIcon(
-                                resId = FluentIcons.Add,
-                                contentDescription = "Tambah ${item.name}",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (note.isNotBlank()) {
-            Text(
-                text = "Catatan: $note",
-                style = MaterialTheme.typography.labelSmall,
-                color = alias.brandForeground1,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }

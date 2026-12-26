@@ -195,6 +195,7 @@ object ExcelFileHelper {
                 )
             )
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(
                 IllegalStateException(
                     "Gagal menyiapkan file Excel: ${e.localizedMessage ?: "kesalahan tidak dikenal"}"

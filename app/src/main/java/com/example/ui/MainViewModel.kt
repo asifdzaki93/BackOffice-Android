@@ -582,12 +582,12 @@ data class MainUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val database = AppDatabase.getInstance(application)
-    private val prefsStore = AppPreferencesStore(application)
+    internal val prefsStore = AppPreferencesStore(application)
     private val apiClient = KasirApiClient(
         onUnauthorized = { handleSessionExpired() }
     )
-    private val repository = BackOfficeRepository(database.backOfficeDao(), apiClient)
-    private val operationalRepo = OperationalRepository(apiClient)
+    internal val repository = BackOfficeRepository(database.backOfficeDao(), apiClient)
+    internal val operationalRepo = OperationalRepository(apiClient)
     val operational: OperationalController = OperationalController(
         scope = viewModelScope,
         repo = operationalRepo,
@@ -600,6 +600,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    internal val currentUiState: MainUiState
+        get() = _uiState.value
+
+    internal fun updateUiState(transform: (MainUiState) -> MainUiState) {
+        _uiState.update(transform)
+    }
 
     val preferences: StateFlow<AppPreferences> = prefsStore.preferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppPreferences())
@@ -658,16 +665,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var poLoadMoreJob: Job? = null
     private var salesSearchExhaustJob: Job? = null
     private var poSearchExhaustJob: Job? = null
-    private var analystJob: Job? = null
-    private val analystOrchestrator = DataAnalystOrchestrator()
-    private var cachedAnalystManifest: DataAnalystSkillManifest? = null
+    internal var analystJob: Job? = null
+    internal val analystOrchestrator = DataAnalystOrchestrator()
+    internal var cachedAnalystManifest: DataAnalystSkillManifest? = null
     private val _analystManifest = MutableStateFlow<DataAnalystSkillManifest?>(null)
     val analystManifest: StateFlow<DataAnalystSkillManifest?> = _analystManifest.asStateFlow()
+
+    internal fun updateAnalystManifestState(manifest: DataAnalystSkillManifest?) {
+        _analystManifest.value = manifest
+    }
 
     private var lastSalesSyncAtMs: Long = 0L
     private var lastPurchasingSyncAtMs: Long = 0L
     private var salesDirty: Boolean = false
-    private var purchasingDirty: Boolean = false
+    internal var purchasingDirty: Boolean = false
 
     private val homePeriodCache = linkedMapOf<String, HomeDashboardCacheEntry>()
     private var activeServerUrl: String = ""
@@ -1010,7 +1021,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun invalidateHomeCacheAndRefresh() {
+    internal fun invalidateHomeCacheAndRefresh() {
         homePeriodCache.clear()
         lastRemindersFetchedAtMs = 0L
         refreshHomeDashboard(showLoading = false, forceRemindersRefresh = true)
@@ -1572,6 +1583,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefsStore.saveLoyaltySettings(settings)
             val res = repository.pushLoyaltySettings(settings)
             notifyMutation(res, "Aturan loyalitas, poin & voucher disimpan.")
+        }
+    }
+
+    /**
+     * Penyimpanan satu sumber kebenaran dari tab Aturan di halaman Promo & Voucher:
+     * menyimpan preferensi loyalitas lokal + push loyalty endpoint + menyelaraskan
+     * bidang terkait di SETING server (bila akun berhak mengubah pengaturan toko).
+     */
+    fun savePromoAndLoyaltyRules(
+        settings: LoyaltySettings,
+        masaAktifMemberBulan: String,
+        syncServerSettings: Boolean
+    ) {
+        saveLoyaltySettings(settings)
+        if (syncServerSettings) {
+            val currentStore = operational.currentState.storeSettings
+            val mergedStore = currentStore.copy(
+                aktifPromo = settings.aktifPromo,
+                aktifLevel = settings.aktifLevel,
+                hrgLevelDgnPersen = settings.hrgLevelDgnPersen,
+                poinDariTotalJual = if (settings.poinDariTotalJual) settings.nominalPoin.toString() else "0",
+                nilaiSatuPoin = settings.nilaiPoin.toString(),
+                minBeliVoucher = settings.minBeliVoucher.toString(),
+                masaAktifMemberBulan = masaAktifMemberBulan.ifBlank { "12" }
+            )
+            operational.saveStoreSettings(mergedStore)
         }
     }
 
@@ -2367,7 +2404,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Filter laporan direset.")
     }
 
-    private fun notifyMutation(result: MutationResult, successMsg: String) {
+    internal fun notifyMutation(result: MutationResult, successMsg: String) {
         when {
             result.rejected -> showToast(result.message ?: "Permintaan ditolak oleh server.", isWarning = true)
             !result.syncedRemote && result.message != null -> showToast("$successMsg ${result.message}", isWarning = true)
@@ -2444,7 +2481,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveCustomer(entity: CustomerEntity) {
         viewModelScope.launch {
-            val res = repository.saveCustomer(entity)
+            val isExisting = customers.value.any { it.id.equals(entity.id.trim(), ignoreCase = true) }
+            val res = repository.saveCustomer(entity, includePoints = !isExisting)
             if (res.rejected) {
                 notifyMutation(res, "")
                 return@launch
@@ -3179,6 +3217,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSettingsOnLoyaltyTab() {
+        _uiState.update { it.copy(destination = AppDestination.PROMO_VOUCHER) }
+    }
+
+    fun openSettingsOnSystemTab() {
         _uiState.update { it.copy(settingsInitialTab = 2, destination = AppDestination.SETTINGS) }
     }
 
@@ -3545,6 +3587,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             closeSheet()
             notifyMutation(res, "Status Giro ${giro.giroNumber} diubah menjadi $newStatus.")
             if (res.syncedRemote) invalidateHomeCacheAndRefresh()
+        }
+    }
+
+    fun updateBilyetGiro(
+        noBg: String,
+        req: com.example.data.api.UpdateGiroRequest,
+        updatedEntity: BilyetGiroEntity,
+        onDone: () -> Unit
+    ) {
+        operational.updateGiro(noBg, req) {
+            viewModelScope.launch {
+                repository.upsertBilyetGiroLocal(updatedEntity)
+                invalidateHomeCacheAndRefresh()
+                onDone()
+            }
         }
     }
 
@@ -4475,547 +4532,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openPoGoodsReceipt(po: PurchaseOrderEntity) {
-        viewModelScope.launch {
-            val draft = repository.buildGoodsReceiptDraftFromPo(po, items.value, suppliers.value)
-            val origin = _uiState.value.destination.takeIf { it != AppDestination.GOODS_RECEIPT_EDITOR } ?: AppDestination.PURCHASING
-            prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(draft))
-            _uiState.update {
-                it.copy(
-                    isAiScanningReceipt = false,
-                    aiScanStatusBanner = null,
-                    aiScanNeedsConfig = false,
-                    goodsReceiptSubmitStep = null,
-                    goodsReceiptSubmitError = null,
-                    activeSheet = null,
-                    activeFilterDrawer = null,
-                    activeGoodsReceiptDraft = draft,
-                    goodsReceiptOriginDestination = origin,
-                    destination = AppDestination.GOODS_RECEIPT_EDITOR
-                )
-            }
-        }
-    }
-
-    fun openDirectReceiptAiDrawer() {
-        val draft = repository.buildEmptyDirectReceiptDraft(suppliers.value)
-        val origin = _uiState.value.destination.takeIf { it != AppDestination.GOODS_RECEIPT_EDITOR } ?: AppDestination.PURCHASING
-        _uiState.update {
-            it.copy(
-                isAiScanningReceipt = false,
-                aiScanStatusBanner = null,
-                aiScanNeedsConfig = false,
-                goodsReceiptSubmitStep = null,
-                goodsReceiptSubmitError = null,
-                activeSheet = null,
-                activeFilterDrawer = null,
-                activeGoodsReceiptDraft = draft,
-                goodsReceiptOriginDestination = origin,
-                destination = AppDestination.GOODS_RECEIPT_EDITOR
-            )
-        }
-    }
-
-    fun resumeGoodsReceiptDraft() {
-        val draft = LocalDraftCodec.decodeGoodsReceiptDraft(preferences.value.goodsReceiptDraftJson) ?: return
-        val origin = _uiState.value.destination.takeIf { it != AppDestination.GOODS_RECEIPT_EDITOR } ?: AppDestination.PURCHASING
-        _uiState.update {
-            it.copy(
-                isAiScanningReceipt = false,
-                aiScanStatusBanner = null,
-                aiScanNeedsConfig = false,
-                goodsReceiptSubmitStep = null,
-                goodsReceiptSubmitError = null,
-                activeSheet = null,
-                activeFilterDrawer = null,
-                activeGoodsReceiptDraft = draft,
-                goodsReceiptOriginDestination = origin,
-                destination = AppDestination.GOODS_RECEIPT_EDITOR
-            )
-        }
-    }
-
-    fun clearGoodsReceiptDraft() {
-        viewModelScope.launch {
-            prefsStore.saveGoodsReceiptDraftJson("")
-        }
-        _uiState.update { it.copy(activeGoodsReceiptDraft = null) }
-    }
-
-    fun closeGoodsReceiptEditor(saveDraft: Boolean) {
-        val currentDraft = _uiState.value.activeGoodsReceiptDraft
-        val origin = _uiState.value.goodsReceiptOriginDestination
-        viewModelScope.launch {
-            if (saveDraft && currentDraft != null) {
-                prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(currentDraft))
-                showToast("Draf terima barang disimpan lokal.")
-            } else if (!saveDraft) {
-                prefsStore.saveGoodsReceiptDraftJson("")
-            }
-        }
-        _uiState.update {
-            it.copy(
-                activeSheet = null,
-                goodsReceiptSubmitError = null,
-                goodsReceiptSubmitStep = null,
-                activeGoodsReceiptDraft = if (saveDraft) currentDraft else null,
-                destination = origin
-            )
-        }
-    }
-
-    fun updateActiveGoodsReceiptDraft(draft: GoodsReceiptDraft) {
-        val checkedDraft = if (draft.source == com.example.data.ai.GoodsReceiptSource.DIRECT_RECEIPT_AI) {
-            val dup = ReceiptMultiPageMerger.detectDuplicateInvoice(
-                invoiceNumber = draft.invoiceNumber,
-                invoiceDateIso = draft.invoiceDateIso,
-                supplierName = draft.supplier.effectiveName,
-                total = draft.reportedReceiptTotal ?: draft.grandTotalFor(ReceiptMode.ACTUAL),
-                existingOrders = purchaseOrders.value
-            )
-            draft.copy(duplicateInvoiceAlert = dup)
-        } else {
-            draft
-        }
-        _uiState.update { state ->
-            state.copy(
-                goodsReceiptSubmitError = null,
-                activeGoodsReceiptDraft = checkedDraft,
-                activeSheet = if (state.activeSheet is ActiveSheet.GoodsReceipt) {
-                    ActiveSheet.GoodsReceipt(checkedDraft)
-                } else {
-                    state.activeSheet
-                }
-            )
-        }
-        viewModelScope.launch {
-            prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(checkedDraft))
-        }
-    }
-
-    fun dismissAiScanBanner() {
-        _uiState.update {
-            it.copy(
-                aiScanStatusBanner = null,
-                aiScanNeedsConfig = false,
-                goodsReceiptSubmitError = null
-            )
-        }
-    }
-
-    fun scanReceiptPhotoForDraft(context: Context, uri: Uri, currentDraft: GoodsReceiptDraft) {
+    // ─── Goods Receipt Editor & AI Receipt Scanner (delegated to MainViewModelReceiptAiDelegate.kt) ───
+    fun openPoGoodsReceipt(po: PurchaseOrderEntity) = openPoGoodsReceiptImpl(po)
+    fun openDirectReceiptAiDrawer() = openDirectReceiptAiDrawerImpl()
+    fun resumeGoodsReceiptDraft() = resumeGoodsReceiptDraftImpl()
+    fun clearGoodsReceiptDraft() = clearGoodsReceiptDraftImpl()
+    fun closeGoodsReceiptEditor(saveDraft: Boolean) = closeGoodsReceiptEditorImpl(saveDraft)
+    fun updateActiveGoodsReceiptDraft(draft: GoodsReceiptDraft) = updateActiveGoodsReceiptDraftImpl(draft)
+    fun dismissAiScanBanner() = dismissAiScanBannerImpl()
+    fun scanReceiptPhotoForDraft(context: Context, uri: Uri, currentDraft: GoodsReceiptDraft) =
         scanReceiptPagesForDraft(context, listOf(uri), currentDraft)
-    }
+    fun scanReceiptPagesForDraft(context: Context, uris: List<Uri>, currentDraft: GoodsReceiptDraft) =
+        scanReceiptPagesForDraftImpl(context, uris, currentDraft)
+    fun appendReceiptPageToDraft(context: Context, uri: Uri, currentDraft: GoodsReceiptDraft) =
+        appendReceiptPageToDraftImpl(context, uri, currentDraft)
+    fun retryReceiptPageForDraft(context: Context, pageIndex: Int, currentDraft: GoodsReceiptDraft) =
+        retryReceiptPageForDraftImpl(context, pageIndex, currentDraft)
+    fun submitGoodsReceiptDraft(draft: GoodsReceiptDraft) = submitGoodsReceiptDraftImpl(draft)
 
-    fun scanReceiptPagesForDraft(
-        context: Context,
-        uris: List<Uri>,
-        currentDraft: GoodsReceiptDraft
-    ) {
-        val cleanUris = uris.take(ReceiptImageHelper.MAX_RECEIPT_PAGES)
-        if (cleanUris.isEmpty()) return
-        viewModelScope.launch {
-            val pageEntries = cleanUris.mapIndexed { idx, uri ->
-                ReceiptPageEntry(
-                    pageIndex = idx,
-                    uriString = uri.toString(),
-                    status = if (idx == 0) ReceiptPageStatus.SCANNING else ReceiptPageStatus.PENDING
-                )
-            }.toMutableList()
-
-            fun publishPages(draftBase: GoodsReceiptDraft = currentDraft) {
-                val updated = draftBase.copy(scannedPages = pageEntries.toList())
-                _uiState.update { state ->
-                    state.copy(
-                        activeGoodsReceiptDraft = updated,
-                        activeSheet = if (state.activeSheet is ActiveSheet.GoodsReceipt) {
-                            ActiveSheet.GoodsReceipt(updated)
-                        } else {
-                            state.activeSheet
-                        }
-                    )
-                }
-            }
-
-            _uiState.update {
-                it.copy(
-                    isAiScanningReceipt = true,
-                    aiScanStageLabel = if (cleanUris.size > 1) {
-                        "Menyiapkan halaman 1 dari ${cleanUris.size}…"
-                    } else {
-                        "Menyiapkan foto struk…"
-                    },
-                    aiScanStatusBanner = null,
-                    aiScanNeedsConfig = false
-                )
-            }
-            publishPages()
-
-            val prefs = preferences.value
-            val config = AiProviderConfig(
-                baseUrl = prefs.aiBaseUrl,
-                apiKey = prefs.effectiveAiApiKey,
-                model = prefs.aiModel
-            )
-
-            // Prefetch referensi toko bersamaan dengan kompresi halaman 1 agar lebih cepat
-            val (prefetchedContext, firstCompressed) = coroutineScope {
-                val refDeferred = async {
-                    repository.buildAiReferenceContext(
-                        suppliers = suppliers.value,
-                        catalogItems = items.value
-                    )
-                }
-                val imgDeferred = async {
-                    ReceiptImageHelper.compressUriToBase64Jpeg(context, cleanUris.first())
-                }
-                refDeferred.await() to imgDeferred.await()
-            }
-
-            val parsedPages = mutableListOf<ParsedReceiptResult>()
-            var missingKeyMsg: String? = null
-            var failedPageCount = 0
-
-            for (idx in cleanUris.indices) {
-                pageEntries[idx] = pageEntries[idx].copy(status = ReceiptPageStatus.SCANNING, errorMsg = "")
-                publishPages()
-                _uiState.update {
-                    it.copy(
-                        aiScanStageLabel = if (cleanUris.size > 1) {
-                            "Membaca halaman ${idx + 1} dari ${cleanUris.size}…"
-                        } else {
-                            "Membaca nama barang, qty & harga…"
-                        }
-                    )
-                }
-
-                val compressed = if (idx == 0) {
-                    firstCompressed
-                } else {
-                    ReceiptImageHelper.compressUriToBase64Jpeg(context, cleanUris[idx])
-                }
-                val base64 = compressed.getOrElse { err ->
-                    failedPageCount += 1
-                    pageEntries[idx] = pageEntries[idx].copy(
-                        status = ReceiptPageStatus.FAILED,
-                        errorMsg = err.message ?: "Gagal memproses foto."
-                    )
-                    publishPages()
-                    continue
-                }
-
-                val outcome = repository.analyzeReceiptWithAi(
-                    config = config,
-                    imageBase64Jpeg = base64,
-                    suppliers = suppliers.value,
-                    catalogItems = items.value,
-                    prefetchedReferenceContext = prefetchedContext,
-                    includeReferenceContext = (idx == 0),
-                    pageIndex = idx,
-                    totalPages = cleanUris.size,
-                    onProgress = { label ->
-                        _uiState.update { it.copy(aiScanStageLabel = label) }
-                    }
-                )
-                when (outcome) {
-                    is ReceiptParseOutcome.Success -> {
-                        parsedPages += outcome.result
-                        pageEntries[idx] = pageEntries[idx].copy(
-                            status = ReceiptPageStatus.DONE,
-                            errorMsg = "",
-                            itemCount = outcome.result.items.size
-                        )
-                        publishPages()
-                    }
-                    is ReceiptParseOutcome.MissingApiKey -> {
-                        missingKeyMsg = outcome.message
-                        pageEntries[idx] = pageEntries[idx].copy(
-                            status = ReceiptPageStatus.FAILED,
-                            errorMsg = outcome.message
-                        )
-                        publishPages()
-                        break
-                    }
-                    is ReceiptParseOutcome.InvalidJson -> {
-                        failedPageCount += 1
-                        pageEntries[idx] = pageEntries[idx].copy(
-                            status = ReceiptPageStatus.FAILED,
-                            errorMsg = outcome.message
-                        )
-                        publishPages()
-                    }
-                    is ReceiptParseOutcome.NetworkOrTimeoutError -> {
-                        failedPageCount += 1
-                        pageEntries[idx] = pageEntries[idx].copy(
-                            status = ReceiptPageStatus.FAILED,
-                            errorMsg = outcome.message
-                        )
-                        publishPages()
-                    }
-                }
-            }
-
-            if (missingKeyMsg != null) {
-                _uiState.update {
-                    it.copy(
-                        isAiScanningReceipt = false,
-                        aiScanStageLabel = null,
-                        aiScanStatusBanner = missingKeyMsg,
-                        aiScanNeedsConfig = true
-                    )
-                }
-                return@launch
-            }
-
-            if (parsedPages.isEmpty()) {
-                val firstErr = pageEntries.firstOrNull { it.status == ReceiptPageStatus.FAILED }?.errorMsg
-                    ?: "Gagal membaca foto struk. Coba ulangi atau isi manual."
-                _uiState.update {
-                    it.copy(
-                        isAiScanningReceipt = false,
-                        aiScanStageLabel = null,
-                        aiScanStatusBanner = firstErr,
-                        aiScanNeedsConfig = false
-                    )
-                }
-                return@launch
-            }
-
-            val mergedParsed = ReceiptMultiPageMerger.mergePages(parsedPages)
-            val scannedDraft = repository.buildGoodsReceiptDraftFromParsedReceipt(
-                parsed = mergedParsed,
-                catalogItems = items.value,
-                suppliers = suppliers.value,
-                warehouse = currentDraft.warehouse,
-                aiConfig = config,
-                existingOrders = purchaseOrders.value,
-                scannedPages = pageEntries.toList(),
-                onProgress = { label ->
-                    _uiState.update { it.copy(aiScanStageLabel = label) }
-                }
-            )
-            prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(scannedDraft))
-            val partialBanner = if (failedPageCount > 0) {
-                "$failedPageCount halaman gagal dibaca. Anda bisa menekan Ulangi pada halaman tersebut atau lanjut cek barang yang sudah masuk."
-            } else null
-            _uiState.update {
-                it.copy(
-                    isAiScanningReceipt = false,
-                    aiScanStageLabel = null,
-                    aiScanStatusBanner = partialBanner,
-                    aiScanNeedsConfig = false,
-                    activeGoodsReceiptDraft = scannedDraft,
-                    activeSheet = if (it.activeSheet is ActiveSheet.GoodsReceipt) {
-                        ActiveSheet.GoodsReceipt(scannedDraft)
-                    } else {
-                        it.activeSheet
-                    }
-                )
-            }
-            val msg = if (cleanUris.size > 1) {
-                "Struk ${parsedPages.size}/${cleanUris.size} halaman dibaca (${scannedDraft.lines.size} barang)."
-            } else {
-                "Struk berhasil dibaca (${scannedDraft.lines.size} barang). Periksa lalu lanjutkan."
-            }
-            showToast(msg, isWarning = failedPageCount > 0)
-        }
-    }
-
-    fun appendReceiptPageToDraft(
-        context: Context,
-        uri: Uri,
-        currentDraft: GoodsReceiptDraft
-    ) {
-        if (currentDraft.scannedPages.size >= ReceiptImageHelper.MAX_RECEIPT_PAGES) {
-            showToast("Maksimal ${ReceiptImageHelper.MAX_RECEIPT_PAGES} halaman per nota.", isWarning = true)
-            return
-        }
-        viewModelScope.launch {
-            val nextIndex = (currentDraft.scannedPages.maxOfOrNull { it.pageIndex } ?: -1) + 1
-            val pageEntry = ReceiptPageEntry(
-                pageIndex = nextIndex,
-                uriString = uri.toString(),
-                status = ReceiptPageStatus.SCANNING
-            )
-            _uiState.update {
-                it.copy(
-                    isAiScanningReceipt = true,
-                    aiScanStageLabel = "Membaca halaman tambahan ${nextIndex + 1}…",
-                    aiScanStatusBanner = null,
-                    aiScanNeedsConfig = false
-                )
-            }
-            val prefs = preferences.value
-            val config = AiProviderConfig(
-                baseUrl = prefs.aiBaseUrl,
-                apiKey = prefs.effectiveAiApiKey,
-                model = prefs.aiModel
-            )
-            val compressed = ReceiptImageHelper.compressUriToBase64Jpeg(context, uri)
-            val base64 = compressed.getOrElse { err ->
-                _uiState.update {
-                    it.copy(
-                        isAiScanningReceipt = false,
-                        aiScanStageLabel = null,
-                        aiScanStatusBanner = err.message ?: "Gagal membaca foto tambahan."
-                    )
-                }
-                return@launch
-            }
-            val outcome = repository.analyzeReceiptWithAi(
-                config = config,
-                imageBase64Jpeg = base64,
-                suppliers = suppliers.value,
-                catalogItems = items.value,
-                includeReferenceContext = (currentDraft.lines.isEmpty()),
-                pageIndex = nextIndex,
-                totalPages = nextIndex + 1,
-                onProgress = { label ->
-                    _uiState.update { it.copy(aiScanStageLabel = label) }
-                }
-            )
-            when (outcome) {
-                is ReceiptParseOutcome.Success -> {
-                    val beforeCount = currentDraft.lines.size
-                    val mergedDraft = repository.appendParsedPageToDraft(
-                        currentDraft = currentDraft,
-                        parsedPage = outcome.result,
-                        pageEntry = pageEntry.copy(status = ReceiptPageStatus.DONE),
-                        catalogItems = items.value,
-                        suppliers = suppliers.value,
-                        existingOrders = purchaseOrders.value,
-                        aiConfig = config,
-                        onProgress = { label ->
-                            _uiState.update { it.copy(aiScanStageLabel = label) }
-                        }
-                    )
-                    val added = (mergedDraft.lines.size - beforeCount).coerceAtLeast(0)
-                    prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(mergedDraft))
-                    _uiState.update {
-                        it.copy(
-                            isAiScanningReceipt = false,
-                            aiScanStageLabel = null,
-                            aiScanStatusBanner = null,
-                            aiScanNeedsConfig = false,
-                            activeGoodsReceiptDraft = mergedDraft,
-                            activeSheet = if (it.activeSheet is ActiveSheet.GoodsReceipt) {
-                                ActiveSheet.GoodsReceipt(mergedDraft)
-                            } else {
-                                it.activeSheet
-                            }
-                        )
-                    }
-                    showToast("+$added barang baru ditambahkan dari halaman ${nextIndex + 1}.")
-                }
-                is ReceiptParseOutcome.MissingApiKey -> {
-                    _uiState.update {
-                        it.copy(
-                            isAiScanningReceipt = false,
-                            aiScanStageLabel = null,
-                            aiScanStatusBanner = outcome.message,
-                            aiScanNeedsConfig = true
-                        )
-                    }
-                }
-                is ReceiptParseOutcome.InvalidJson -> {
-                    _uiState.update {
-                        it.copy(
-                            isAiScanningReceipt = false,
-                            aiScanStageLabel = null,
-                            aiScanStatusBanner = outcome.message
-                        )
-                    }
-                }
-                is ReceiptParseOutcome.NetworkOrTimeoutError -> {
-                    _uiState.update {
-                        it.copy(
-                            isAiScanningReceipt = false,
-                            aiScanStageLabel = null,
-                            aiScanStatusBanner = outcome.message
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    fun retryReceiptPageForDraft(
-        context: Context,
-        pageIndex: Int,
-        currentDraft: GoodsReceiptDraft
-    ) {
-        val target = currentDraft.scannedPages.firstOrNull { it.pageIndex == pageIndex } ?: return
-        val uri = runCatching { Uri.parse(target.uriString) }.getOrNull() ?: return
-        val strippedDraft = currentDraft.copy(
-            scannedPages = currentDraft.scannedPages.filterNot { it.pageIndex == pageIndex }
-        )
-        appendReceiptPageToDraft(context, uri, strippedDraft)
-    }
-
-    fun submitGoodsReceiptDraft(draft: GoodsReceiptDraft) {
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isBulkBusy = true,
-                    goodsReceiptSubmitStep = "1/3 Menyiapkan pemasok...",
-                    goodsReceiptSubmitError = null
-                )
-            }
-            val detailed = repository.commitGoodsReceiptDraftDetailed(
-                draft = draft,
-                catalogItems = items.value,
-                suppliersList = suppliers.value,
-                onProgress = { stepLabel ->
-                    _uiState.update { it.copy(goodsReceiptSubmitStep = stepLabel) }
-                }
-            )
-            val res = detailed.mutation
-            if (res.rejected) {
-                prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(detailed.updatedDraft))
-                _uiState.update { state ->
-                    state.copy(
-                        isBulkBusy = false,
-                        goodsReceiptSubmitStep = null,
-                        goodsReceiptSubmitError = res.message ?: "Gagal menyimpan transaksi. Periksa data lalu coba ulang.",
-                        activeGoodsReceiptDraft = detailed.updatedDraft,
-                        activeSheet = if (state.activeSheet is ActiveSheet.GoodsReceipt) {
-                            ActiveSheet.GoodsReceipt(detailed.updatedDraft)
-                        } else {
-                            state.activeSheet
-                        }
-                    )
-                }
-                return@launch
-            }
-            prefsStore.saveGoodsReceiptDraftJson("")
-            val origin = _uiState.value.goodsReceiptOriginDestination
-            _uiState.update {
-                it.copy(
-                    isBulkBusy = false,
-                    goodsReceiptSubmitStep = null,
-                    goodsReceiptSubmitError = null,
-                    activeGoodsReceiptDraft = null,
-                    activeSheet = null,
-                    destination = if (it.destination == AppDestination.GOODS_RECEIPT_EDITOR) origin else it.destination
-                )
-            }
-            val docLabel = detailed.committedPoNumber.ifBlank {
-                draft.poNumber.ifBlank { draft.invoiceNumber.ifBlank { "Beli Langsung" } }
-            }
-            val extras = buildList {
-                if (detailed.createdSupplierCount > 0) add("+${detailed.createdSupplierCount} pemasok")
-                if (detailed.createdItemCount > 0) add("+${detailed.createdItemCount} produk baru")
-            }
-            val suffix = if (extras.isNotEmpty()) " (${extras.joinToString(", ")})" else ""
-            notifyMutation(res, "$docLabel tersimpan$suffix & stok diperbarui.")
-            purchasingDirty = true
-            if (res.syncedRemote) {
-                refreshPurchasingData(showLoading = false, isBackgroundRefresh = true)
-                invalidateHomeCacheAndRefresh()
-                triggerSync(silent = true)
-            }
-        }
-    }
 
     fun settleServerPayables(
         supplierName: String,
@@ -5098,562 +4632,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ─── Standalone Document PDF Preview ──────────────────────────────────────
-    fun openPurchasePdfPreview(po: PurchaseOrderEntity) {
-        val isPo = po.status != "Diterima"
-        openDocumentPdfPreview(
-            DocumentPdfPreviewPayload(
-                kind = DocumentPdfKind.PURCHASE_ORDER,
-                title = if (isPo) "Rencana PO · ${po.poNumber}" else "Faktur Pembelian · ${po.poNumber}",
-                subtitle = "${po.supplier} • ${po.warehouse}",
-                docNumber = po.poNumber,
-                po = po
-            )
-        )
-    }
+    // ─── Standalone Document PDF Preview (delegated to MainViewModelDocumentPdfDelegate.kt) ───
+    fun openPurchasePdfPreview(po: PurchaseOrderEntity) = openPurchasePdfPreviewImpl(po)
+    fun openSalePdfPreview(sale: SaleEntity) = openSalePdfPreviewImpl(sale)
+    fun openReturnPdfPreview(ret: TransactionReturnEntity) = openReturnPdfPreviewImpl(ret)
+    fun openGiroPdfPreview(giro: BilyetGiroEntity) = openGiroPdfPreviewImpl(giro)
+    fun closeDocumentPdfPreview() = closeDocumentPdfPreviewImpl()
+    suspend fun loadDocumentPdfFile(context: Context, payload: DocumentPdfPreviewPayload): File? =
+        loadDocumentPdfFileImpl(context, payload)
+    private fun writeTempPdf(context: Context, baseName: String, bytes: ByteArray): File =
+        writeTempDocumentPdf(context, baseName, bytes)
 
-    fun openSalePdfPreview(sale: SaleEntity) {
-        openDocumentPdfPreview(
-            DocumentPdfPreviewPayload(
-                kind = DocumentPdfKind.SALE_RECEIPT,
-                title = "Struk Penjualan · ${sale.id}",
-                subtitle = "${sale.customer} • ${sale.method}",
-                docNumber = sale.id,
-                sale = sale
-            )
-        )
-    }
-
-    fun openReturnPdfPreview(ret: TransactionReturnEntity) {
-        openDocumentPdfPreview(
-            DocumentPdfPreviewPayload(
-                kind = DocumentPdfKind.RETURN_NOTE,
-                title = "Nota Retur · ${ret.id}",
-                subtitle = "${ret.partyName} • Ref ${ret.refNumber}",
-                docNumber = ret.id,
-                ret = ret
-            )
-        )
-    }
-
-    fun openGiroPdfPreview(giro: BilyetGiroEntity) {
-        openDocumentPdfPreview(
-            DocumentPdfPreviewPayload(
-                kind = DocumentPdfKind.GIRO_MEMO,
-                title = "Memo Bilyet Giro · ${giro.giroNumber}",
-                subtitle = "${giro.supplier} • ${giro.bankName}",
-                docNumber = giro.giroNumber,
-                giro = giro
-            )
-        )
-    }
-
-    private fun openDocumentPdfPreview(payload: DocumentPdfPreviewPayload) {
-        val currentDest = _uiState.value.destination
-        val backDest = when (currentDest) {
-            AppDestination.DOCUMENT_PDF_PREVIEW -> _uiState.value.previousDestinationBeforePdf
-            AppDestination.PURCHASE_EDITOR -> _uiState.value.purchaseEditorOriginDestination
-            AppDestination.GOODS_RECEIPT_EDITOR -> _uiState.value.goodsReceiptOriginDestination
-            AppDestination.MASTER_EDITOR -> _uiState.value.activeMasterEditor?.originDestination ?: AppDestination.MASTER
-            else -> currentDest
-        }
-        _uiState.update {
-            it.copy(
-                activeSheet = null,
-                previousDestinationBeforePdf = backDest,
-                documentPdfPayload = payload,
-                destination = AppDestination.DOCUMENT_PDF_PREVIEW
-            )
-        }
-    }
-
-    fun closeDocumentPdfPreview() {
-        val back = _uiState.value.previousDestinationBeforePdf
-        _uiState.update {
-            it.copy(
-                destination = back,
-                documentPdfPayload = null
-            )
-        }
-    }
-
-    suspend fun loadDocumentPdfFile(context: Context, payload: DocumentPdfPreviewPayload): File? {
-        val storeSettings = operational.state.value.storeSettings
-        val storeName = storeSettings.namaPerusahaan.ifBlank {
-            preferences.value.printerSettings.storeName.ifBlank { "BackOffice Toko" }
-        }
-        val storeMeta = listOf(storeSettings.alamat, storeSettings.telp)
-            .filter { it.isNotBlank() }
-            .joinToString(" • ")
-
-        // 1. Prioritaskan PDF resmi dari server untuk PO/GRN dan Struk Penjualan bila online
-        if (_uiState.value.isServerOnline) {
-            val serverFile = when (payload.kind) {
-                DocumentPdfKind.PURCHASE_ORDER -> payload.po?.let { fetchServerPurchasePdf(context, it.poNumber) }
-                DocumentPdfKind.SALE_RECEIPT -> payload.sale?.let { fetchServerSaleReceiptPdf(context, it.id) }
-                else -> null
-            }
-            if (serverFile != null) return serverFile
-        }
-
-        // 2. Fallback generator A4 lokal bergaya resmi
-        return when (payload.kind) {
-            DocumentPdfKind.PURCHASE_ORDER -> payload.po?.let {
-                TransactionExporter.generatePurchaseOrderPdfFile(context, it, storeName, storeMeta)
-            }
-            DocumentPdfKind.SALE_RECEIPT -> payload.sale?.let {
-                TransactionExporter.generateSalePdfFile(context, it, storeName, storeMeta)
-            }
-            DocumentPdfKind.RETURN_NOTE -> payload.ret?.let {
-                TransactionExporter.generateReturnPdfFile(context, it, storeName, storeMeta)
-            }
-            DocumentPdfKind.GIRO_MEMO -> payload.giro?.let {
-                TransactionExporter.generateGiroPdfFile(context, it, storeName, storeMeta)
-            }
-        }
-    }
-
-    private fun writeTempPdf(context: Context, baseName: String, bytes: ByteArray): File {
-        val dir = File(context.cacheDir, "doc_pdfs").apply { mkdirs() }
-        val safeName = baseName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val file = File(dir, "$safeName.pdf")
-        file.writeBytes(bytes)
-        return file
-    }
-
-    // ─── Asisten AI (Skill Tunggal Analis Data — Read-Only) ──────────────────
-
-    fun getAnalystManifest(): DataAnalystSkillManifest? {
-        cachedAnalystManifest?.let { return it }
-        val loaded = DataAnalystSkillLoader.loadFromAssets(getApplication())
-        return loaded.manifest?.also {
-            cachedAnalystManifest = it
-            _analystManifest.value = it
-        }
-    }
-
-    fun ensureAnalystManifestLoaded() {
-        if (_analystManifest.value != null) return
-        viewModelScope.launch(Dispatchers.IO) {
-            getAnalystManifest()
-        }
-    }
-
-    fun currentAnalystSyncMeta(): SyncFreshnessMeta {
-        val state = _uiState.value
-        val lastLabel = state.lastSyncLabel.ifBlank { "Belum sinkron" }
-        val opnameSession = ReadOnlyOperationalQueryExecutor
-            .parseOpnameDraft(preferences.value.stockOpnameDraftJson)
-            ?.sessionId
-        val isStale = !state.isServerOnline ||
-            lastLabel.contains("Belum", ignoreCase = true) ||
-            lastLabel.contains("Offline", ignoreCase = true) ||
-            lastLabel.contains("Gagal", ignoreCase = true)
-        val nowIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date())
-        return SyncFreshnessMeta(
-            isOnline = state.isServerOnline,
-            lastSyncLabel = lastLabel,
-            generatedAtIso = nowIso,
-            isStale = isStale,
-            activeOpnameSessionId = opnameSession
-        )
-    }
-
+    // ─── Asisten AI Analis Data (delegated to MainViewModelAnalystDelegate.kt) ───
+    fun getAnalystManifest(): DataAnalystSkillManifest? = getAnalystManifestImpl()
+    fun ensureAnalystManifestLoaded() = ensureAnalystManifestLoadedImpl()
+    fun currentAnalystSyncMeta(): SyncFreshnessMeta = currentAnalystSyncMetaImpl()
     fun openAiAssistant(
         initialPrompt: String? = null,
         startNewConversation: Boolean = false
-    ) {
-        val current = _uiState.value.destination
-        val origin = if (current == AppDestination.AI_ASSISTANT) {
-            _uiState.value.aiAssistantOriginDestination
-        } else {
-            current
-        }
-        if (startNewConversation) {
-            analystJob?.cancel()
-        }
-        _uiState.update {
-            it.copy(
-                activeSheet = null,
-                activeFilterDrawer = null,
-                aiAssistantOriginDestination = origin,
-                destination = AppDestination.AI_ASSISTANT,
-                analystMessages = if (startNewConversation) emptyList() else it.analystMessages,
-                isAnalystBusy = if (startNewConversation) false else it.isAnalystBusy,
-                analystProgressLabel = if (startNewConversation) null else it.analystProgressLabel
-            )
-        }
-        if (!initialPrompt.isNullOrBlank()) {
-            askAiAssistant(initialPrompt)
-        }
-    }
-
-    fun closeAiAssistant() {
-        val backDest = _uiState.value.aiAssistantOriginDestination
-        _uiState.update {
-            it.copy(
-                destination = if (backDest == AppDestination.AI_ASSISTANT) AppDestination.MORE else backDest,
-                activeFilterDrawer = null
-            )
-        }
-    }
-
-    fun updateAnalystFilter(filter: AnalystContextFilter) {
-        _uiState.update { it.copy(analystFilter = filter) }
-    }
-
-    fun clearAnalystChat() {
-        analystJob?.cancel()
-        _uiState.update {
-            it.copy(
-                analystMessages = emptyList(),
-                isAnalystBusy = false,
-                analystProgressLabel = null
-            )
-        }
-    }
-
-    private val liveStoreToolBridge: LiveStoreToolBridge = object : LiveStoreToolBridge {
-        override suspend fun fetchLiveStoreSummary(
-            periodKey: String,
-            customFromIso: String?,
-            customToIso: String?
-        ): JSONObject {
-            val period = HomePeriod.entries.firstOrNull { it.name.equals(periodKey, ignoreCase = true) }
-                ?: HomePeriod.TODAY
-            val res = repository.fetchHomeDashboard(
-                period = period,
-                customFromIso = customFromIso.orEmpty(),
-                customToIso = customToIso.orEmpty()
-            )
-            return when (res) {
-                is ApiResult.Success -> {
-                    val d = res.data
-                    JSONObject().apply {
-                        put("source", "live_server")
-                        put("period", d.window.period.label)
-                        put("range_label", d.window.rangeLabel)
-                        put("sales_revenue_rp", d.revenue)
-                        put("sales_delta_pct", d.revenueDeltaPct ?: 0.0)
-                        put("gross_profit_rp", d.profit)
-                        put("margin_pct", d.trendMarginPct)
-                        put("transactions_count", d.txCount)
-                        put("low_stock_count", d.lowStockCount ?: 0)
-                        put("open_po_count", d.activePoCount ?: 0)
-                        put("open_po_value_rp", d.activePoValue ?: 0L)
-                        put("stock_value_rp", d.stockValue ?: 0L)
-                    }
-                }
-                else -> JSONObject()
-            }
-        }
-
-        override suspend fun fetchLiveStoreReminders(): JSONObject {
-            return when (val res = operationalRepo.fetchHomeReminders()) {
-                is ApiResult.Success -> JSONObject().apply {
-                    put("source", "live_server")
-                    put("reminders_count", res.data.size)
-                    put("reminders", JSONArray().apply {
-                        res.data.take(25).forEach { r ->
-                            put(JSONObject().apply {
-                                put("category", r.category)
-                                put("title", r.title)
-                                put("subtitle", r.subtitle)
-                                put("badge", r.badgeText)
-                                put("target_code", r.targetCode)
-                                put("is_receivable", r.isReceivable)
-                                put("is_giro", r.isGiro)
-                            })
-                        }
-                    })
-                }
-                else -> JSONObject()
-            }
-        }
-
-        override suspend fun fetchLiveWarehouseStockAndCard(
-            warehouse: String?,
-            query: String?,
-            itemCode: String?
-        ): JSONObject {
-            val stockRes = operationalRepo.fetchGudangStock(warehouse, query ?: itemCode, page = 1, limit = 20)
-            val cardRes = if (!itemCode.isNullOrBlank()) {
-                operationalRepo.fetchKartuStok(itemCode, page = 1, limit = 15)
-            } else null
-
-            val out = JSONObject()
-            if (stockRes is ApiResult.Success) {
-                out.put("source", "live_server")
-                out.put("warehouse_rows", JSONArray().apply {
-                    stockRes.data.rows.forEach { row ->
-                        put(JSONObject().apply {
-                            put("item_code", row.kodeBarang)
-                            put("item_name", row.namaBarang)
-                            put("warehouse", row.kodeGudang)
-                            put("stock", row.stokAkhir)
-                            put("unit", row.satuan)
-                        })
-                    }
-                })
-            }
-            if (cardRes is ApiResult.Success) {
-                out.put("source", "live_server")
-                out.put("stock_card_movements", JSONArray().apply {
-                    cardRes.data.rows.forEach { m ->
-                        put(JSONObject().apply {
-                            put("date", m.tanggal)
-                            put("ref", m.noTrans)
-                            put("type", m.periodeAtauJenis)
-                            put("qty_in", m.masuk)
-                            put("qty_out", m.keluar)
-                            put("balance", m.saldoAkhir)
-                        })
-                    }
-                })
-            }
-            return out
-        }
-
-        override suspend fun fetchLiveFinanceAndPromos(supplierQuery: String?): JSONObject {
-            val promosRes = operationalRepo.fetchPromos()
-            val shiftsRes = operationalRepo.fetchShifts()
-            val payablesRes = if (!supplierQuery.isNullOrBlank()) {
-                operationalRepo.fetchPayablesBySupplier(supplierQuery)
-            } else null
-
-            val out = JSONObject()
-            var hasAny = false
-            if (promosRes is ApiResult.Success) {
-                hasAny = true
-                out.put("promos_count", promosRes.data.size)
-                out.put("promos", JSONArray().apply {
-                    promosRes.data.take(15).forEach { p ->
-                        put(JSONObject().apply {
-                            put("category", p.category.label)
-                            put("title", p.namaBarang)
-                            put("target", p.kodeBarang)
-                            put("benefit", p.nilaiLabel)
-                            put("period", p.periodeLabel)
-                            put("is_active", p.isActive)
-                        })
-                    }
-                })
-            }
-            if (shiftsRes is ApiResult.Success) {
-                hasAny = true
-                out.put("shifts", JSONArray().apply {
-                    shiftsRes.data.take(10).forEach { s ->
-                        put(JSONObject().apply {
-                            put("opened_at", s.tglBuka)
-                            put("cashier", s.usrId)
-                            put("opening_cash_rp", s.saldoAwal)
-                            put("actual_cash_rp", s.tunaiAktual)
-                            put("is_open", s.isOpen)
-                        })
-                    }
-                })
-            }
-            if (payablesRes is ApiResult.Success) {
-                hasAny = true
-                out.put("supplier_payables", JSONArray().apply {
-                    payablesRes.data.take(15).forEach { ap ->
-                        put(JSONObject().apply {
-                            put("invoice_no", ap.notrans)
-                            put("supplier", supplierQuery.orEmpty())
-                            put("due_date", ap.tglSetor)
-                            put("remaining_rp", ap.sisa)
-                        })
-                    }
-                })
-            }
-            if (hasAny) out.put("source", "live_server")
-            return out
-        }
-    }
-
-    fun askAiAssistant(rawQuestion: String) {
-        val question = rawQuestion.trim()
-        if (question.isBlank()) return
-        analystJob?.cancel()
-
-        val historyBeforeTurn = _uiState.value.analystMessages
-        val timeLabel = SimpleDateFormat("HH:mm", Locale.US).format(Date())
-        val userMsg = AnalystChatMessage(
-            id = "u_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}",
-            role = AnalystChatRole.USER,
-            text = question,
-            timestampLabel = timeLabel
-        )
-        _uiState.update {
-            it.copy(
-                analystMessages = it.analystMessages + userMsg,
-                isAnalystBusy = true,
-                analystProgressLabel = "Memahami pertanyaan..."
-            )
-        }
-
-        analystJob = viewModelScope.launch {
-            val manifest = withContext(Dispatchers.IO) { getAnalystManifest() }
-            if (manifest == null) {
-                val errCard = AnalystStructuredCard(
-                    title = "Asisten Belum Siap",
-                    modeLabel = "Offline",
-                    isOfflineFallback = true,
-                    verifiedFacts = "Maaf, pengaturan dasar Asisten AI belum berhasil dimuat. Coba tutup dan buka kembali halaman ini."
-                )
-                val assistantMsg = AnalystChatMessage(
-                    id = "a_${System.currentTimeMillis()}",
-                    role = AnalystChatRole.ASSISTANT,
-                    text = errCard.verifiedFacts,
-                    timestampLabel = SimpleDateFormat("HH:mm", Locale.US).format(Date()),
-                    card = errCard
-                )
-                _uiState.update {
-                    it.copy(
-                        analystMessages = it.analystMessages + assistantMsg,
-                        isAnalystBusy = false,
-                        analystProgressLabel = null
-                    )
-                }
-                return@launch
-            }
-
-            val prefs = preferences.value
-            val currentState = _uiState.value
-            val effectiveKey = resolveEffectiveSumopodApiKey(prefs.aiApiKey, BuildConfig.SUMOPOD_API_KEY)
-            val effectiveTavilyKey = resolveEffectiveTavilyApiKey(prefs.tavilyApiKey, BuildConfig.TAVILY_API_KEY)
-            val aiConfig = AiProviderConfig(
-                baseUrl = prefs.aiBaseUrl,
-                apiKey = effectiveKey,
-                model = prefs.aiModel,
-                tavilyApiKey = effectiveTavilyKey
-            )
-            val snapshot = OperationalDataSnapshot(
-                items = items.value,
-                suppliers = suppliers.value,
-                purchaseOrders = purchaseOrders.value,
-                sales = sales.value,
-                returns = transactionReturns.value,
-                priceHistory = purchasePriceHistory.value,
-                opnameDraftJson = prefs.stockOpnameDraftJson,
-                lookups = MasterLookupStore.current,
-                syncMeta = currentAnalystSyncMeta(),
-                customers = customers.value,
-                employees = employees.value,
-                bilyetGiros = bilyetGiros.value,
-                homeDashboard = currentState.homeDashboard,
-                homeReminders = currentState.homeReminders,
-                recentSales = currentState.homeRecentSales,
-                recentPurchases = currentState.homeRecentPurchases
-            )
-            val activeFilter = currentState.analystFilter
-
-            val card = runCatching {
-                analystOrchestrator.analyzeQuestion(
-                    question = question,
-                    manifest = manifest,
-                    snapshot = snapshot,
-                    filter = activeFilter,
-                    aiConfig = aiConfig,
-                    conversationHistory = historyBeforeTurn,
-                    liveBridge = liveStoreToolBridge,
-                    onProgress = { label ->
-                        _uiState.update { it.copy(analystProgressLabel = label) }
-                    }
-                )
-            }.getOrElse { err ->
-                AnalystStructuredCard(
-                    title = "Kendala Sementara",
-                    modeLabel = "Offline",
-                    isOfflineFallback = true,
-                    dataQualityAlerts = listOf("Ada gangguan sementara saat membaca data (${err.message ?: "kesalahan jaringan"})."),
-                    verifiedFacts = "Maaf, saya belum bisa menyelesaikan pengecekan tadi. Data toko Anda tetap aman tanpa ada yang berubah."
-                )
-            }
-
-            val assistantMsg = AnalystChatMessage(
-                id = "a_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}",
-                role = AnalystChatRole.ASSISTANT,
-                text = card.verifiedFacts.ifBlank { card.title },
-                timestampLabel = SimpleDateFormat("HH:mm", Locale.US).format(Date()),
-                card = card
-            )
-            _uiState.update {
-                it.copy(
-                    analystMessages = it.analystMessages + assistantMsg,
-                    isAnalystBusy = false,
-                    analystProgressLabel = null
-                )
-            }
-        }
-    }
-
-    /**
-     * Membuka draf PO di Editor Pembelian berdasarkan saran Asisten AI.
-     * STRICT READ-ONLY POLICY: hanya menyiapkan draf (`receiveImmediately = false`),
-     * tidak pernah menyimpan atau mengirim PO otomatis tanpa konfirmasi pengguna.
-     */
-    fun openPoCartFromAnalystCard(card: AnalystStructuredCard) {
-        val suggested = card.suggestedPoLines.filter { it.itemId.isNotBlank() && it.qty > 0 }
-        if (suggested.isEmpty()) {
-            showToast("Belum ada saran SKU untuk dimasukkan ke draf PO.", isWarning = true)
-            return
-        }
-        val itemsById = items.value.associateBy { it.id }
-        val draftLines = linkedMapOf<String, Int>()
-        val lineUnits = linkedMapOf<String, String>()
-        val linePrices = linkedMapOf<String, Long>()
-        suggested.forEach { line ->
-            val master = itemsById[line.itemId]
-            val targetId = master?.id ?: line.itemId
-            draftLines[targetId] = (draftLines[targetId] ?: 0) + line.qty.coerceAtLeast(1)
-            lineUnits[targetId] = line.unit.ifBlank { master?.unit ?: "pcs" }
-            val unitCost = line.estimatedUnitCost.takeIf { it > 0L } ?: master?.cost ?: 0L
-            if (unitCost > 0L) {
-                linePrices[targetId] = unitCost
-            }
-        }
-        val chosenSupplier = card.suggestedPoSupplier.ifBlank {
-            suggested.firstNotNullOfOrNull { itemsById[it.itemId]?.supplier?.takeIf { s -> s.isNotBlank() } }
-                ?: suppliers.value.firstOrNull()?.name.orEmpty()
-        }
-        val session = ActivePurchaseDraftSession(
-            receiveImmediately = false,
-            supplier = chosenSupplier,
-            warehouse = _uiState.value.analystFilter.warehouse.ifBlank {
-                MasterLookupStore.current.defaultWarehouseName()
-            },
-            notes = "Draf PO dari Asisten AI (Analis Data) — harap tinjau sebelum simpan.",
-            draftLines = draftLines,
-            lineUnits = lineUnits,
-            linePrices = linePrices
-        )
-        autoSavePurchaseDraft(session, emptyMap())
-        openPurchaseEditor(
-            prefillSupplier = chosenSupplier.ifBlank { null },
-            prefillItems = draftLines,
-            defaultReceiveImmediately = false,
-            initialDraftSession = session
-        )
-        showToast("Draf PO (${draftLines.size} SKU) siap ditinjau sebelum disimpan.")
-    }
-
-    fun exportAnalystCardCsv(context: Context, card: AnalystStructuredCard) {
-        if (card.tableHeaders.isEmpty() || card.tableRows.isEmpty()) {
-            showToast("Tidak ada tabel data untuk diekspor ke CSV.", isWarning = true)
-            return
-        }
-        runCatching {
-            val file = ReportExporter.exportAnalystTableCsv(
-                context = context,
-                title = card.title,
-                headers = card.tableHeaders,
-                rows = card.tableRows.map { it.cells }
-            )
-            ReportExporter.shareFile(context, file, "text/csv", "Bagikan CSV Analis Data")
-            showToast("CSV ${file.name} siap dibagikan.")
-        }.onFailure { err ->
-            showToast("Gagal mengekspor CSV: ${err.message ?: "Kesalahan berkas"}", isWarning = true)
-        }
-    }
+    ) = openAiAssistantImpl(initialPrompt, startNewConversation)
+    fun closeAiAssistant() = closeAiAssistantImpl()
+    fun updateAnalystFilter(filter: AnalystContextFilter) = updateAnalystFilterImpl(filter)
+    fun clearAnalystChat() = clearAnalystChatImpl()
+    internal val liveStoreToolBridge: LiveStoreToolBridge = createLiveStoreToolBridge()
+    fun askAiAssistant(rawQuestion: String) = askAiAssistantImpl(rawQuestion)
+    fun openPoCartFromAnalystCard(card: AnalystStructuredCard) = openPoCartFromAnalystCardImpl(card)
+    fun exportAnalystCardCsv(context: Context, card: AnalystStructuredCard) =
+        exportAnalystCardCsvImpl(context, card)
 }

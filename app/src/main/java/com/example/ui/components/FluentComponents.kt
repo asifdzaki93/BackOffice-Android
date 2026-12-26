@@ -37,7 +37,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
@@ -80,6 +82,7 @@ import com.example.R
 import com.example.ui.theme.BackdropSurface
 import com.example.ui.theme.FluentBlue
 import com.example.ui.theme.FluentBlueDark
+import com.example.ui.theme.FluentBlueGradientEnd
 import com.example.ui.theme.FluentEmerald
 import com.example.ui.theme.FluentTheme
 import com.example.ui.theme.tokens.GlobalTokens
@@ -173,7 +176,7 @@ fun FluentPersonaAvatar(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(FluentBlue, Color(0xFF0EA5E9))))
+                .background(Brush.linearGradient(listOf(FluentBlue, FluentBlueGradientEnd)))
                 .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
             contentAlignment = Alignment.Center
         ) {
@@ -282,10 +285,12 @@ fun FluentTextBox(
     modifier: Modifier = Modifier,
     placeholder: String = "",
     singleLine: Boolean = true,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     @DrawableRes leadingIcon: Int? = null,
     trailingContent: (@Composable () -> Unit)? = null,
     visualTransformation: VisualTransformation = VisualTransformation.None,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default
 ) {
     val tokens = FluentTheme.controls.textBox
     val alias = FluentTheme.alias
@@ -352,9 +357,11 @@ fun FluentTextBox(
                     value = value,
                     onValueChange = onValueChange,
                     singleLine = singleLine,
+                    maxLines = maxLines,
                     interactionSource = interactionSource,
                     visualTransformation = visualTransformation,
                     keyboardOptions = keyboardOptions,
+                    keyboardActions = keyboardActions,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = MaterialTheme.colorScheme.onSurface
                     ),
@@ -480,7 +487,7 @@ fun FluentDropdownChip(
                     drawContent()
                     if (!alias.isHighContrast && !isHighlighted) {
                         drawRect(
-                            color = if (colors.isDark) Color(0x38FFFFFF) else Color(0x28000000),
+                            color = colors.bevelStroke,
                             topLeft = Offset(0f, size.height - 1.dp.toPx()),
                             size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx())
                         )
@@ -657,11 +664,11 @@ fun FluentToastBanner(
         exit = fadeOut() + slideOutVertically { -it / 2 },
         modifier = modifier
     ) {
-        val isDark = FluentTheme.colors.isDark
+        val colors = FluentTheme.colors
         Surface(
             shape = RoundedCornerShape(10.dp),
-            color = if (isDark) Color(0xFFF3F2F1) else Color(0xFF1F1F1F),
-            border = BorderStroke(1.dp, if (isDark) Color(0x18000000) else Color(0x24FFFFFF)),
+            color = colors.toastBg,
+            border = BorderStroke(1.dp, colors.toastBorder),
             shadowElevation = 8.dp
         ) {
             Row(
@@ -671,12 +678,12 @@ fun FluentToastBanner(
             ) {
                 FluentIcon(
                     resId = FluentIcons.CheckmarkCircleFilled,
-                    tint = if (isDark) FluentEmerald else Color(0xFF34D399),
+                    tint = colors.toastSuccessIcon,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
                     text = message.orEmpty(),
-                    color = if (isDark) Color(0xFF171717) else Color.White,
+                    color = colors.toastFg,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2
@@ -781,6 +788,7 @@ fun FluentSecondaryButton(
 ) {
     val tokens = FluentTheme.controls.button
     val alias = FluentTheme.alias
+    val bevelStroke = FluentTheme.colors.bevelStroke
     val shape = RoundedCornerShape(tokens.cornerRadius)
     val contentColor = if (enabled) tokens.secondaryFg else tokens.secondaryFg.copy(alpha = 0.42f)
     Surface(
@@ -792,7 +800,7 @@ fun FluentSecondaryButton(
                 drawContent()
                 if (enabled && !alias.isHighContrast) {
                     drawRect(
-                        color = if (alias.isDark) Color(0x38FFFFFF) else Color(0x28000000),
+                        color = bevelStroke,
                         topLeft = Offset(0f, size.height - 1.5.dp.toPx()),
                         size = androidx.compose.ui.geometry.Size(size.width, 1.5.dp.toPx())
                     )
@@ -827,6 +835,113 @@ fun FluentSecondaryButton(
             )
         }
     }
+}
+
+/**
+ * Subtle / Hyperlink Button asli WinUI 3 / Fluent 2 tanpa border, target sentuh minimal 48.dp.
+ */
+@Composable
+fun FluentSubtleButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    @DrawableRes leadingIcon: Int? = null,
+    contentColor: Color = FluentTheme.alias.brandForeground1
+) {
+    val tokens = FluentTheme.controls.button
+    val shape = RoundedCornerShape(tokens.cornerRadius)
+    val effectiveColor = if (enabled) contentColor else contentColor.copy(alpha = 0.42f)
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (leadingIcon != null) {
+                FluentIcon(
+                    resId = leadingIcon,
+                    tint = effectiveColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text(
+                text = text,
+                color = effectiveColor,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * ContentDialog bergaya Fluent 2 / WinUI 3 dengan surface dan stroke token resmi.
+ */
+@Composable
+fun FluentContentDialog(
+    title: String,
+    message: String,
+    confirmText: String,
+    dismissText: String = "Batal",
+    @DrawableRes confirmIcon: Int? = null,
+    confirmContainerColor: Color? = null,
+    confirmModifier: Modifier = Modifier,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val alias = FluentTheme.alias
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = alias.neutralBackground1,
+        shape = RoundedCornerShape(12.dp),
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = alias.neutralForeground1
+            )
+        },
+        text = {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = alias.neutralForeground2
+            )
+        },
+        dismissButton = {
+            FluentSecondaryButton(text = dismissText, onClick = onDismiss)
+        },
+        confirmButton = {
+            if (confirmContainerColor != null) {
+                FluentPrimaryButton(
+                    text = confirmText,
+                    leadingIcon = confirmIcon,
+                    containerColor = confirmContainerColor,
+                    onClick = onConfirm,
+                    modifier = confirmModifier
+                )
+            } else {
+                FluentPrimaryButton(
+                    text = confirmText,
+                    leadingIcon = confirmIcon,
+                    onClick = onConfirm,
+                    modifier = confirmModifier
+                )
+            }
+        }
+    )
 }
 
 @Composable

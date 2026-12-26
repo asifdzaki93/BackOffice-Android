@@ -5,23 +5,31 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,6 +38,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -48,12 +58,15 @@ import com.example.data.api.InventoryStockStatusFilter
 import com.example.data.api.LowStockSuggestionRow
 import com.example.data.api.MasterLookupStore
 import com.example.data.api.RbacPermissions
+import com.example.data.api.UnitConversionRow
 import com.example.data.api.WarehouseMutationRequest
 import com.example.ui.OperationalUiState
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.DraftResumeBanner
 import com.example.ui.components.FluentCompactIconButton
+import com.example.ui.components.FluentContentDialog
 import com.example.ui.components.FluentDropdownChip
+import com.example.ui.components.FluentIcon
 import com.example.ui.components.FluentIcons
 import com.example.ui.components.FluentInfoBar
 import com.example.ui.components.FluentPillButton
@@ -84,10 +97,20 @@ fun InventoryScreen(
     onLoadKartuStok: (kodeBarang: String, page: Int, sortDesc: Boolean) -> Unit,
     onLoadLowStockSuggestions: () -> Unit = {},
     onLoadBranchMutations: () -> Unit,
+    onReceiveBranchMutation: (String) -> Unit = {},
+    onLoadAdjustmentHistory: () -> Unit = {},
+    onLoadAdjustmentDetail: (String) -> Unit = {},
+    onClearAdjustmentDetail: () -> Unit = {},
+    onLoadWarehouseMutationHistory: () -> Unit = {},
+    onLoadWarehouseMutationDetail: (String) -> Unit = {},
+    onClearWarehouseMutationDetail: () -> Unit = {},
     onRecalcKartuStok: (() -> Unit) -> Unit = {},
     onCreatePoDraftFromRestock: (List<LowStockSuggestionRow>) -> Unit = {},
     onSubmitWarehouseMutation: (WarehouseMutationRequest, () -> Unit) -> Unit,
     onSubmitBranchMutation: (BranchMutationRequest, () -> Unit) -> Unit,
+    onSubmitQuickAdjustment: (kodeGudang: String, kodeBarang: String, stokFisik: Int, alasan: String, catatan: String, onSuccess: () -> Unit) -> Unit = { _, _, _, _, _, _ -> },
+    onExportInventory: (format: String) -> Unit = {},
+    onLoadItemUnits: (suspend (String) -> List<UnitConversionRow>)? = null,
     onOpenStockOpname: (rackFilter: String?) -> Unit,
     stockOpnameDraftSummary: DraftBannerSummary? = null,
     onDiscardStockOpnameDraft: () -> Unit = {},
@@ -106,7 +129,16 @@ fun InventoryScreen(
     var showWarehouseMutationSheet by remember { mutableStateOf(false) }
     var prefillMutationItemCode by remember { mutableStateOf<String?>(null) }
     var showBranchMutationSheet by remember { mutableStateOf(false) }
+    var showQuickAdjustSheet by remember { mutableStateOf(false) }
+    var adjustInitialRow by remember { mutableStateOf<GudangStockRow?>(null) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var selectedStockRow by remember { mutableStateOf<GudangStockRow?>(null) }
+    var showAdjustmentHistory by remember { mutableStateOf(false) }
+    var showWarehouseMutationHistory by remember { mutableStateOf(false) }
+    var branchMutationToReceive by remember { mutableStateOf<String?>(null) }
+
+    val canQuickAdjust = rbac.canOpname || rbac.canWarehouseMutation
+    val canRecalcLedger = rbac.canStoreSettings || rbac.canBackup
 
     val warehouseChoices = remember {
         listOf("Semua") + MasterLookupStore.current.warehouseCodeNameOptions()
@@ -215,8 +247,8 @@ fun InventoryScreen(
                         activeTab = InventorySubTab.GUDANG_STOCK
                         statusFilter = InventoryStockStatusFilter.LOW_STOCK
                     },
-                    onTapRestock = {
-                        activeTab = InventorySubTab.RESTOCK
+                    onTapAccuracy = {
+                        if (rbac.canOpname) onOpenStockOpname(null)
                     }
                 )
 
@@ -229,39 +261,156 @@ fun InventoryScreen(
                     )
                 }
 
-                // Aksi cepat 1-baris
+                // Aksi cepat 3 tombol proporsional (tanpa terpotong) + menu lainnya (⋮)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (rbac.canOpname && stockOpnameDraftSummary == null) {
-                        FluentPrimaryButton(
+                    if (rbac.canOpname) {
+                        CompactQuickActionButton(
                             text = "Opname",
-                            leadingIcon = FluentIcons.BarcodeScanner,
+                            iconRes = FluentIcons.BarcodeScanner,
+                            isPrimary = true,
                             onClick = { onOpenStockOpname(null) },
-                            modifier = Modifier.testTag("inv_open_opname_button")
+                            modifier = Modifier
+                                .weight(1.05f)
+                                .testTag("inv_open_opname_button")
+                        )
+                    }
+                    if (canQuickAdjust) {
+                        CompactQuickActionButton(
+                            text = "Koreksi",
+                            iconRes = FluentIcons.Edit,
+                            isPrimary = false,
+                            onClick = {
+                                adjustInitialRow = null
+                                showQuickAdjustSheet = true
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("inv_quick_adjust_button")
                         )
                     }
                     if (rbac.canWarehouseMutation) {
-                        FluentSecondaryButton(
-                            text = "Mutasi Gudang",
-                            leadingIcon = FluentIcons.ArrowSwap,
+                        CompactQuickActionButton(
+                            text = "Mutasi",
+                            iconRes = FluentIcons.ArrowSwap,
+                            isPrimary = false,
                             onClick = {
                                 prefillMutationItemCode = null
                                 showWarehouseMutationSheet = true
                             },
-                            modifier = Modifier.testTag("inv_warehouse_mutation_button")
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("inv_warehouse_mutation_button")
                         )
                     }
-                    if (rbac.canBranchMutation) {
-                        FluentSecondaryButton(
-                            text = "Mutasi Cabang",
-                            leadingIcon = FluentIcons.Add,
-                            onClick = { showBranchMutationSheet = true },
-                            modifier = Modifier.testTag("inv_new_branch_mutation_quick_button")
-                        )
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = FluentTheme.controls.button.secondaryBg,
+                            border = BorderStroke(
+                                FluentTheme.controls.button.borderWidth,
+                                FluentTheme.controls.button.secondaryBorder
+                            ),
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("inv_more_actions_button")
+                            ) {
+                                FluentIcon(
+                                    resId = FluentIcons.MoreVertical,
+                                    contentDescription = "Aksi inventori lainnya",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            if (rbac.canBranchMutation) {
+                                DropdownMenuItem(
+                                    text = { Text("Mutasi Cabang") },
+                                    leadingIcon = {
+                                        FluentIcon(resId = FluentIcons.Add, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showBranchMutationSheet = true
+                                    },
+                                    modifier = Modifier.testTag("inv_menu_branch_mutation")
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Histori Penyesuaian") },
+                                leadingIcon = {
+                                    FluentIcon(resId = FluentIcons.DocumentTable, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showAdjustmentHistory = true
+                                },
+                                modifier = Modifier.testTag("inv_menu_adjustment_history")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Histori Mutasi Gudang") },
+                                leadingIcon = {
+                                    FluentIcon(resId = FluentIcons.ArrowSwap, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showWarehouseMutationHistory = true
+                                },
+                                modifier = Modifier.testTag("inv_menu_wh_mutation_history")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Ekspor Excel (.xlsx)") },
+                                leadingIcon = {
+                                    FluentIcon(resId = FluentIcons.Download, modifier = Modifier.size(18.dp))
+                                },
+                                enabled = !state.isExcelDownloading,
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onExportInventory("xlsx")
+                                },
+                                modifier = Modifier.testTag("inv_menu_export_xlsx")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Ekspor CSV (.csv)") },
+                                leadingIcon = {
+                                    FluentIcon(resId = FluentIcons.DocumentTable, modifier = Modifier.size(18.dp))
+                                },
+                                enabled = !state.isExcelDownloading,
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onExportInventory("csv")
+                                },
+                                modifier = Modifier.testTag("inv_menu_export_csv")
+                            )
+                            if (canRecalcLedger) {
+                                DropdownMenuItem(
+                                    text = { Text("Hitung Ulang Kartu Stok") },
+                                    leadingIcon = {
+                                        FluentIcon(resId = FluentIcons.ArrowReset, modifier = Modifier.size(18.dp))
+                                    },
+                                    enabled = !state.isSubmitting,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onRecalcKartuStok {
+                                            if (state.kartuStokCode.isNotBlank()) {
+                                                onLoadKartuStok(state.kartuStokCode, 1, state.kartuStokSortDesc)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("inv_menu_recalc_ledger")
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -286,80 +435,92 @@ fun InventoryScreen(
 
         when (activeTab) {
             InventorySubTab.GUDANG_STOCK -> {
+                // Bar pencarian, scan & filter sticky agar selalu mudah dijangkau saat scroll
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("inv_sticky_search_bar"),
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            FluentDropdownChip(
+                                selectedLabel = selectedGudang,
+                                options = warehouseChoices,
+                                onSelect = {
+                                    selectedGudang = it
+                                    onLoadGudangStock(
+                                        it.takeIf { v -> v != "Semua" }?.substringBefore(" - ")?.trim(),
+                                        stockQuery,
+                                        1,
+                                        selectedSort
+                                    )
+                                },
+                                modifier = Modifier.weight(1.1f)
+                            )
+                            FluentDropdownChip(
+                                selectedLabel = selectedSort.label,
+                                options = InventoryStockSort.entries.map { it.label },
+                                onSelect = { label ->
+                                    val picked = InventoryStockSort.entries.firstOrNull { it.label == label }
+                                        ?: InventoryStockSort.NAME_ASC
+                                    selectedSort = picked
+                                    onLoadGudangStock(currentWhCode(), stockQuery, 1, picked)
+                                },
+                                modifier = Modifier
+                                    .weight(0.9f)
+                                    .testTag("inv_stock_sort_dropdown")
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FluentSearchField(
+                                value = stockQuery,
+                                onValueChange = { stockQuery = it },
+                                placeholder = "Cari PLU, barcode, atau nama…",
+                                modifier = Modifier.weight(1f)
+                            )
+                            FluentCompactIconButton(
+                                iconRes = FluentIcons.BarcodeScanner,
+                                contentDesc = "Scan barcode stok gudang",
+                                onClick = { showStockScanner = true },
+                                modifier = Modifier.testTag("inv_stock_scan_button")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            InventoryStockStatusFilter.entries.forEach { f ->
+                                FluentPillButton(
+                                    text = f.label,
+                                    selected = statusFilter == f,
+                                    onClick = { statusFilter = f },
+                                    modifier = Modifier.testTag("inv_status_filter_${f.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = colors.dividerColor)
+
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 104.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                FluentDropdownChip(
-                                    selectedLabel = selectedGudang,
-                                    options = warehouseChoices,
-                                    onSelect = {
-                                        selectedGudang = it
-                                        onLoadGudangStock(
-                                            it.takeIf { v -> v != "Semua" }?.substringBefore(" - ")?.trim(),
-                                            stockQuery,
-                                            1,
-                                            selectedSort
-                                        )
-                                    },
-                                    modifier = Modifier.weight(1.1f)
-                                )
-                                FluentDropdownChip(
-                                    selectedLabel = selectedSort.label,
-                                    options = InventoryStockSort.entries.map { it.label },
-                                    onSelect = { label ->
-                                        val picked = InventoryStockSort.entries.firstOrNull { it.label == label }
-                                            ?: InventoryStockSort.NAME_ASC
-                                        selectedSort = picked
-                                        onLoadGudangStock(currentWhCode(), stockQuery, 1, picked)
-                                    },
-                                    modifier = Modifier
-                                        .weight(0.9f)
-                                        .testTag("inv_stock_sort_dropdown")
-                                )
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                FluentSearchField(
-                                    value = stockQuery,
-                                    onValueChange = { stockQuery = it },
-                                    placeholder = "Cari kode atau nama barang…",
-                                    modifier = Modifier.weight(1f)
-                                )
-                                FluentCompactIconButton(
-                                    iconRes = FluentIcons.BarcodeScanner,
-                                    contentDesc = "Scan barcode stok gudang",
-                                    onClick = { showStockScanner = true },
-                                    modifier = Modifier.testTag("inv_stock_scan_button")
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                InventoryStockStatusFilter.entries.forEach { f ->
-                                    FluentPillButton(
-                                        text = f.label,
-                                        selected = statusFilter == f,
-                                        onClick = { statusFilter = f },
-                                        modifier = Modifier.testTag("inv_status_filter_${f.name.lowercase()}")
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     if (!state.gudangStockError.isNullOrBlank()) {
                         item {
                             FluentInfoBar(
@@ -415,10 +576,11 @@ fun InventoryScreen(
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     visibleStockRows.forEachIndexed { idx, row ->
                                         if (idx > 0) HorizontalDivider(color = colors.dividerColor)
-                                        val minThreshold = catalogByCode[row.kodeBarang.uppercase()]?.minStock ?: 0
+                                        val matched = catalogByCode[row.kodeBarang.uppercase()]
                                         CompactGudangStockRow(
                                             row = row,
-                                            minThreshold = minThreshold,
+                                            minThreshold = matched?.minStock ?: 0,
+                                            rackLabel = matched?.rack,
                                             onClick = { selectedStockRow = row }
                                         )
                                     }
@@ -480,9 +642,9 @@ fun InventoryScreen(
                                 enabled = kartuQuery.isNotBlank() && !state.isKartuStokLoading,
                                 onClick = {
                                     val q = kartuQuery.trim()
-                                    val resolved = catalogItems.firstOrNull {
-                                        it.id.equals(q, true) || it.sku.equals(q, true) || it.name.equals(q, true)
-                                    }?.id ?: q
+                                    val resolved = catalogItems.findByBarcodeOrCode(q)?.id
+                                        ?: catalogItems.firstOrNull { it.name.equals(q, true) }?.id
+                                        ?: q
                                     kartuQuery = resolved
                                     onLoadKartuStok(resolved, 1, state.kartuStokSortDesc)
                                 },
@@ -720,34 +882,50 @@ fun InventoryScreen(
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     state.branchMutations.forEachIndexed { idx, row ->
                                         if (idx > 0) HorizontalDivider(color = colors.dividerColor)
-                                        Row(
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(horizontal = 12.dp, vertical = 9.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                                Text(
-                                                    "${row.noTrans} • ${row.cabangAsal} → ${row.cabangTujuan}",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    "${row.tanggal}${if (row.catatan.isNotBlank()) " • ${row.catatan}" else ""}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                    Text(
+                                                        "${row.noTrans} • ${row.cabangAsal} → ${row.cabangTujuan}",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        "${row.tanggal}${if (row.catatan.isNotBlank()) " • ${row.catatan}" else ""}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                val badgeText = row.status.ifBlank { row.jenis }
+                                                val isDone = row.isReceived || row.jenis.equals("TERIMA", true)
+                                                StatusBadge(
+                                                    text = badgeText,
+                                                    textColor = if (isDone) colors.emeraldText else colors.accentBlue,
+                                                    backgroundColor = if (isDone) colors.emeraldBg else colors.navPillActiveBg.copy(alpha = 0.7f)
                                                 )
                                             }
-                                            StatusBadge(
-                                                text = row.jenis,
-                                                textColor = if (row.jenis.equals("TERIMA", true)) colors.emeraldText else colors.accentBlue,
-                                                backgroundColor = if (row.jenis.equals("TERIMA", true)) colors.emeraldBg else colors.navPillActiveBg.copy(alpha = 0.7f)
-                                            )
+                                            if (rbac.canBranchMutation && !row.isReceived && row.noTrans.isNotBlank() && row.noTrans != "-") {
+                                                FluentSecondaryButton(
+                                                    text = "Terima Mutasi",
+                                                    leadingIcon = FluentIcons.CheckmarkCircleFilled,
+                                                    enabled = !state.isSubmitting,
+                                                    onClick = { branchMutationToReceive = row.noTrans },
+                                                    modifier = Modifier.fillMaxWidth().testTag("branch_receive_${row.noTrans}")
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -763,13 +941,19 @@ fun InventoryScreen(
         InventoryItemActionSheet(
             row = row,
             matchedItem = catalogByCode[row.kodeBarang.uppercase()],
+            canAdjust = canQuickAdjust,
             canOpname = rbac.canOpname,
             canWarehouseMutation = rbac.canWarehouseMutation,
+            onLoadItemUnits = onLoadItemUnits,
             onDismiss = { selectedStockRow = null },
             onOpenKartuStok = {
                 kartuQuery = row.kodeBarang
                 activeTab = InventorySubTab.KARTU_STOK
                 onLoadKartuStok(row.kodeBarang, 1, state.kartuStokSortDesc)
+            },
+            onOpenQuickAdjust = {
+                adjustInitialRow = row
+                showQuickAdjustSheet = true
             },
             onOpenOpnameForRack = { rack ->
                 onOpenStockOpname(rack)
@@ -777,6 +961,29 @@ fun InventoryScreen(
             onOpenMutationForItem = {
                 prefillMutationItemCode = row.kodeBarang
                 showWarehouseMutationSheet = true
+            }
+        )
+    }
+
+    if (showQuickAdjustSheet) {
+        val whList = warehouseChoices.filter { it != "Semua" }
+        StockAdjustmentSheet(
+            warehouses = whList,
+            catalogItems = catalogItems,
+            initialRow = adjustInitialRow,
+            isSubmitting = state.isSubmitting,
+            onLoadItemUnits = onLoadItemUnits,
+            onDismiss = {
+                showQuickAdjustSheet = false
+                adjustInitialRow = null
+            },
+            onSubmit = { wh, code, qty, reason, note ->
+                onSubmitQuickAdjustment(wh, code, qty, reason, note) {
+                    showQuickAdjustSheet = false
+                    adjustInitialRow = null
+                    onLoadGudangStock(currentWhCode(), stockQuery, state.gudangStockPage, selectedSort)
+                    onLoadOverview()
+                }
             }
         )
     }
@@ -845,6 +1052,101 @@ fun InventoryScreen(
                 onSubmitBranchMutation(req) { showBranchMutationSheet = false }
             }
         )
+    }
+
+    if (showAdjustmentHistory) {
+        AdjustmentHistorySheet(
+            rows = state.p2.adjustmentHistory,
+            isLoading = state.p2.isAdjustmentHistoryLoading,
+            error = state.p2.adjustmentHistoryError,
+            detail = state.p2.selectedAdjustmentDetail,
+            isDetailLoading = state.p2.isAdjustmentDetailLoading,
+            onLoadList = onLoadAdjustmentHistory,
+            onSelectRow = onLoadAdjustmentDetail,
+            onClearDetail = onClearAdjustmentDetail,
+            onDismiss = {
+                showAdjustmentHistory = false
+                onClearAdjustmentDetail()
+            }
+        )
+    }
+
+    if (showWarehouseMutationHistory) {
+        WarehouseMutationHistorySheet(
+            rows = state.p2.warehouseMutationHistory,
+            isLoading = state.p2.isWarehouseMutationHistoryLoading,
+            error = state.p2.warehouseMutationHistoryError,
+            detail = state.p2.selectedWarehouseMutationDetail,
+            isDetailLoading = state.p2.isWarehouseMutationDetailLoading,
+            onLoadList = onLoadWarehouseMutationHistory,
+            onSelectRow = onLoadWarehouseMutationDetail,
+            onClearDetail = onClearWarehouseMutationDetail,
+            onDismiss = {
+                showWarehouseMutationHistory = false
+                onClearWarehouseMutationDetail()
+            }
+        )
+    }
+
+    branchMutationToReceive?.let { kode ->
+        FluentContentDialog(
+            title = "Konfirmasi Penerimaan",
+            message = "Tandai mutasi cabang \"$kode\" sebagai Diterima di server?",
+            confirmText = "Terima",
+            confirmIcon = FluentIcons.CheckmarkCircleFilled,
+            confirmModifier = Modifier.testTag("branch_receive_confirm_btn"),
+            onDismiss = { branchMutationToReceive = null },
+            onConfirm = {
+                onReceiveBranchMutation(kode)
+                branchMutationToReceive = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun CompactQuickActionButton(
+    text: String,
+    iconRes: Int,
+    isPrimary: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = FluentTheme.controls.button
+    val shape = RoundedCornerShape(tokens.cornerRadius)
+    val bgColor = if (isPrimary) tokens.primaryBg else tokens.secondaryBg
+    val fgColor = if (isPrimary) tokens.primaryFg else tokens.secondaryFg
+    val borderColor = if (isPrimary) tokens.primaryBorder else tokens.secondaryBorder
+    Surface(
+        shape = shape,
+        color = bgColor,
+        border = BorderStroke(tokens.borderWidth, borderColor),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .height(48.dp)
+            .clip(shape)
+            .clickable(role = Role.Button, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            FluentIcon(
+                resId = iconRes,
+                tint = fgColor,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = text,
+                color = fgColor,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

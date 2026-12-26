@@ -192,7 +192,7 @@ data class UpsertCustomerRequest(
     val batasKredit: Double = 0.0,
     val jenisPelanggan: String? = null,
     val plevel: String? = null,
-    val poin: Int = 0,
+    val poin: Int? = null,
     val tglDaftar: String? = null,
     val expired: String? = null,
     val stPoin: Int = 0,

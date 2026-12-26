@@ -393,14 +393,7 @@ fun FilterDrawerHost(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (hasAnyResettable) {
-                        TextButton(onClick = { resetActive() }) {
-                            Text(
-                                text = "Reset",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = alias.brandForeground1
-                            )
-                        }
+                        FluentSubtleButton(text = "Reset", onClick = { resetActive() })
                     }
                     IconButton(
                         onClick = { viewModel.closeFilterDrawer() },

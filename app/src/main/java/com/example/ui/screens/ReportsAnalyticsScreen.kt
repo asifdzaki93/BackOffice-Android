@@ -22,8 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -90,7 +88,8 @@ fun ReportsAnalyticsScreen(
     onBack: () -> Unit,
     onFetchServerReport: (suspend (ReportFilterState) -> ReportSnapshot?)? = null,
     onFetchServerProductAudit: (suspend (MasterItemEntity, ReportFilterState) -> ProductAuditDetail?)? = null,
-    onOpenAiAssistant: (String?) -> Unit = {}
+    onOpenAiAssistant: (String?) -> Unit = {},
+    onOpenGranularReports: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -161,6 +160,15 @@ fun ReportsAnalyticsScreen(
                     modifier = Modifier.testTag("report_open_filter_button")
                 )
             }
+            if (onOpenGranularReports != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                FluentSecondaryButton(
+                    text = "Laporan Operasional (Komisi, Poin, Histori, Service)",
+                    leadingIcon = FluentIcons.DocumentTable,
+                    onClick = onOpenGranularReports,
+                    modifier = Modifier.fillMaxWidth().testTag("report_open_granular_button")
+                )
+            }
         }
 
         // Subjudul periode + pencarian produk (jika Penjualan per Produk)
@@ -200,8 +208,8 @@ fun ReportsAnalyticsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                        FluentIcon(
+                            resId = FluentIcons.Sparkle,
                             contentDescription = "Asisten AI",
                             tint = alias.brandForeground1,
                             modifier = Modifier.size(16.dp)

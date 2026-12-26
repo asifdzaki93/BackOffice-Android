@@ -771,11 +771,14 @@ object HomeDashboardParser {
                                 else -> 3
                             }
                         }
-                        Regex("(?i)w\\s*([1-4])").containsMatchIn(row.rawPeriod) -> {
-                            (Regex("(?i)w\\s*([1-4])").find(row.rawPeriod)!!.groupValues[1].toInt() - 1).coerceIn(0, 3)
+                        else -> {
+                            val weekMatch = Regex("(?i)w\\s*([1-4])").find(row.rawPeriod)
+                            when {
+                                weekMatch != null -> (weekMatch.groupValues[1].toIntOrNull()?.minus(1) ?: 0).coerceIn(0, 3)
+                                rawRows.size in 1..4 && row.isoDate.isBlank() -> idx.coerceIn(0, 3)
+                                else -> -1
+                            }
                         }
-                        rawRows.size in 1..4 && row.isoDate.isBlank() -> idx.coerceIn(0, 3)
-                        else -> -1
                     }
                     if (weekIdx in 0..3) {
                         revBuckets[weekIdx] += row.revenue

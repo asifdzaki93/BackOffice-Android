@@ -32,6 +32,9 @@ interface KasirApiService {
     @POST("api/auth/change-password")
     suspend fun changePassword(@Body request: SetApiPasswordRequest): Response<ResponseBody>
 
+    @POST("api/auth/verify-supervisor")
+    suspend fun verifySupervisor(@Body request: VerifySupervisorRequest): Response<ResponseBody>
+
     @GET("api/app/health")
     suspend fun health(): Response<ResponseBody>
 
@@ -289,9 +292,34 @@ interface KasirApiService {
     @GET("api/pos/sales/{notrans}")
     suspend fun getSaleDetail(@Path("notrans") notrans: String): Response<ResponseBody>
 
+    @GET("api/pos/sales/{notrans}/receipt-payload")
+    suspend fun getSaleReceiptPayload(@Path("notrans") notrans: String): Response<ResponseBody>
+
     @Streaming
     @GET("api/pos/sales/{notrans}/receipt-pdf")
     suspend fun getSaleReceiptPdf(@Path("notrans") notrans: String): Response<ResponseBody>
+
+    @GET("api/pos/customers/{kode}/status")
+    suspend fun getCustomerStatus(@Path("kode") kode: String): Response<ResponseBody>
+
+    @POST("api/pos/customers/{kode}/renew")
+    suspend fun renewCustomerMember(
+        @Path("kode") kode: String,
+        @Query("months") months: Int = 12
+    ): Response<ResponseBody>
+
+    @POST("api/pos/sales")
+    suspend fun createSale(
+        @Body request: CreateSaleRequest,
+        @Header("Idempotency-Key") idempotencyKey: String? = null
+    ): Response<ResponseBody>
+
+    @POST("api/pos/service-orders/{notrans}/installments/{ke}/pay")
+    suspend fun payServiceInstallment(
+        @Path("notrans") notrans: String,
+        @Path("ke") ke: Int,
+        @Body request: ServiceInstallmentPayRequest
+    ): Response<ResponseBody>
 
     @POST("api/pos/returns")
     suspend fun createSaleReturn(
@@ -302,6 +330,11 @@ interface KasirApiService {
     @GET("api/pos/returns/{notrans}")
     suspend fun getSaleReturnDetail(
         @Path("notrans") notrans: String
+    ): Response<ResponseBody>
+
+    @GET("api/pos/cart-promo")
+    suspend fun getCartPromo(
+        @Query("total") total: Double
     ): Response<ResponseBody>
 
     @GET("api/pos/receivables")
@@ -425,8 +458,24 @@ interface KasirApiService {
         @Header("Idempotency-Key") idempotencyKey: String? = null
     ): Response<ResponseBody>
 
+    @PUT("api/purchasing/giro/{noBg}")
+    suspend fun updateGiro(
+        @Path("noBg") noBg: String,
+        @Body request: UpdateGiroRequest
+    ): Response<ResponseBody>
+
     @DELETE("api/purchasing/giro/{noBg}")
     suspend fun deleteGiro(@Path("noBg") noBg: String): Response<ResponseBody>
+
+    @GET("api/purchasing/consignments")
+    suspend fun getConsignments(
+        @Query("supplier") supplier: String? = null
+    ): Response<ResponseBody>
+
+    @POST("api/purchasing/consignments/settle")
+    suspend fun settleConsignment(
+        @Body request: ConsignmentSettleRequest
+    ): Response<ResponseBody>
 
     // ─── Inventory, Stock Opname, Mutations, Promo & Voucher ─────────────────
     @GET("api/inventory/gudang-stock")
@@ -448,8 +497,20 @@ interface KasirApiService {
         @Query("sortDir") sortDir: String? = null
     ): Response<ResponseBody>
 
+    @GET("api/inventory/adjustments")
+    suspend fun getStockAdjustments(): Response<ResponseBody>
+
+    @GET("api/inventory/adjustments/{notrans}")
+    suspend fun getStockAdjustmentDetail(@Path("notrans") noTrans: String): Response<ResponseBody>
+
     @POST("api/inventory/adjustments")
     suspend fun postStockAdjustment(@Body request: StockAdjustmentRequest): Response<ResponseBody>
+
+    @GET("api/inventory/warehouse-mutations")
+    suspend fun getWarehouseMutations(): Response<ResponseBody>
+
+    @GET("api/inventory/warehouse-mutations/{kodeMutasi}")
+    suspend fun getWarehouseMutationDetail(@Path("kodeMutasi") kodeMutasi: String): Response<ResponseBody>
 
     @POST("api/inventory/warehouse-mutations")
     suspend fun postWarehouseMutation(@Body request: WarehouseMutationRequest): Response<ResponseBody>
@@ -460,17 +521,74 @@ interface KasirApiService {
     @POST("api/inventory/branch-mutations")
     suspend fun postBranchMutation(@Body request: BranchMutationRequest): Response<ResponseBody>
 
+    @PUT("api/inventory/branch-mutations/{kodeMutasi}/receive")
+    suspend fun receiveBranchMutation(@Path("kodeMutasi") kodeMutasi: String): Response<ResponseBody>
+
     @GET("api/inventory/promos")
     suspend fun getPromos(): Response<ResponseBody>
 
     @POST("api/inventory/promos/qty")
     suspend fun savePromoQty(@Body request: PromoQtyRequest): Response<ResponseBody>
 
+    @PUT("api/inventory/promos/qty/{kode}")
+    suspend fun updatePromoQty(
+        @Path("kode") kode: String,
+        @Body request: PromoQtyRequest
+    ): Response<ResponseBody>
+
+    @DELETE("api/inventory/promos/qty/{kode}")
+    suspend fun deletePromoQty(@Path("kode") kode: String): Response<ResponseBody>
+
+    @POST("api/inventory/promos/promo")
+    suspend fun createPromoGroup(@Body request: PromoGroupRequest): Response<ResponseBody>
+
+    @PUT("api/inventory/promos/promo/{kode}")
+    suspend fun updatePromoGroup(
+        @Path("kode") kode: String,
+        @Body request: PromoGroupRequest
+    ): Response<ResponseBody>
+
+    @DELETE("api/inventory/promos/promo/{kode}")
+    suspend fun deletePromoGroup(@Path("kode") kode: String): Response<ResponseBody>
+
+    @POST("api/inventory/promos/total")
+    suspend fun createPromoTotal(@Body request: PromoGroupRequest): Response<ResponseBody>
+
+    @PUT("api/inventory/promos/total/{kode}")
+    suspend fun updatePromoTotal(
+        @Path("kode") kode: String,
+        @Body request: PromoGroupRequest
+    ): Response<ResponseBody>
+
+    @DELETE("api/inventory/promos/total/{kode}")
+    suspend fun deletePromoTotal(@Path("kode") kode: String): Response<ResponseBody>
+
+    @POST("api/inventory/promos/bonus")
+    suspend fun createPromoBonus(@Body request: PromoBonusRequest): Response<ResponseBody>
+
+    @PUT("api/inventory/promos/bonus/{kode}")
+    suspend fun updatePromoBonus(
+        @Path("kode") kode: String,
+        @Body request: PromoBonusRequest
+    ): Response<ResponseBody>
+
+    @DELETE("api/inventory/promos/bonus/{kode}")
+    suspend fun deletePromoBonus(@Path("kode") kode: String): Response<ResponseBody>
+
     @GET("api/inventory/vouchers")
     suspend fun getVouchers(): Response<ResponseBody>
 
     @POST("api/inventory/vouchers")
     suspend fun saveVoucher(@Body request: VoucherRequest): Response<ResponseBody>
+
+    @PUT("api/inventory/vouchers/{kode}")
+    suspend fun updateVoucher(
+        @Path("kode") kode: String,
+        @Body request: VoucherRequest
+    ): Response<ResponseBody>
+
+    @DELETE("api/inventory/vouchers/{kode}")
+    suspend fun deleteVoucher(@Path("kode") kode: String): Response<ResponseBody>
 
     // ─── Finance / Cash ──────────────────────────────────────────────────────
     @GET("api/cash/petty-cash/{kelompok}")
@@ -487,20 +605,20 @@ interface KasirApiService {
         @Query("keterangan") keterangan: String
     ): Response<ResponseBody>
 
-    @GET("api/cash/shifts")
-    suspend fun getShifts(): Response<ResponseBody>
-
-    @POST("api/cash/shifts/open")
-    suspend fun openShift(@Body request: OpenShiftRequest): Response<ResponseBody>
-
-    @POST("api/cash/shifts/{tid}/close")
-    suspend fun closeShift(
-        @Path("tid") tid: String,
-        @Body request: CloseShiftRequest
-    ): Response<ResponseBody>
-
     @GET("api/cash/deposits")
     suspend fun getDeposits(): Response<ResponseBody>
+
+    @GET("api/cash/deposits/active")
+    suspend fun getActiveDeposit(): Response<ResponseBody>
+
+    @POST("api/cash/deposits/open")
+    suspend fun openDeposit(@Body request: OpenDepositRequest): Response<ResponseBody>
+
+    @GET("api/cash/deposits/{notrans}/summary")
+    suspend fun getDepositSummary(@Path("notrans") noTrans: String): Response<ResponseBody>
+
+    @GET("api/cash/deposits/{notrans}/receipt-payload")
+    suspend fun getDepositReceiptPayload(@Path("notrans") noTrans: String): Response<ResponseBody>
 
     @POST("api/cash/deposits")
     suspend fun saveDeposit(@Body request: SetoranKasirRequest): Response<ResponseBody>
@@ -617,6 +735,31 @@ interface KasirApiService {
     suspend fun getPurchaseReturnsReport(
         @Query("from") from: String? = null,
         @Query("to") to: String? = null
+    ): Response<ResponseBody>
+
+    @GET("api/reports/salesman-commission")
+    suspend fun getSalesmanCommissionReport(
+        @Query("from") from: String? = null,
+        @Query("to") to: String? = null
+    ): Response<ResponseBody>
+
+    @GET("api/reports/loyalty-redemptions")
+    suspend fun getLoyaltyRedemptionsReport(
+        @Query("from") from: String? = null,
+        @Query("to") to: String? = null
+    ): Response<ResponseBody>
+
+    @GET("api/reports/item-history/{kodeBarang}")
+    suspend fun getItemHistoryReport(
+        @Path("kodeBarang") kodeBarang: String,
+        @Query("limit") limit: Int = 100
+    ): Response<ResponseBody>
+
+    @GET("api/reports/service-orders")
+    suspend fun getServiceOrdersReport(
+        @Query("from") from: String? = null,
+        @Query("to") to: String? = null,
+        @Query("status") status: String? = null
     ): Response<ResponseBody>
 
     @GET("api/reports/{reportKey}")

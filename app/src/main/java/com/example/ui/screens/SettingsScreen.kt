@@ -70,6 +70,7 @@ import com.example.data.ai.DEFAULT_SUMOPOD_BASE_URL
 import com.example.data.ai.DEFAULT_SUMOPOD_MODEL
 import com.example.data.ai.SumopodBalanceInfo
 import com.example.data.ai.SumopodReceiptParserClient
+import com.example.data.api.ServerStoreSettings
 import com.example.data.formatMm
 import kotlinx.coroutines.launch
 import com.example.ui.components.DimensionGridEditor
@@ -117,7 +118,12 @@ fun SettingsScreen(
     onSaveTavilyApiKey: (String) -> Unit = {},
     onCheckSumopodBalance: (suspend (baseUrl: String, apiKey: String, model: String) -> Result<SumopodBalanceInfo>)? = null,
     onSavePrinterSettings: (PrinterLabelSettings) -> Unit,
-    onSaveLoyaltySettings: (LoyaltySettings) -> Unit,
+    serverStoreSettings: ServerStoreSettings = ServerStoreSettings(),
+    isStoreSettingsLoading: Boolean = false,
+    isStoreSettingsSaving: Boolean = false,
+    canEditStoreSettings: Boolean = false,
+    onLoadStoreSettings: () -> Unit = {},
+    onSaveStoreSettings: (ServerStoreSettings) -> Unit = {},
     onNotify: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -170,9 +176,13 @@ fun SettingsScreen(
                     onNotify = onNotify
                 )
 
-                SettingsTab.LOYALTY -> LoyaltySettingsTab(
-                    savedSettings = prefs.loyaltySettings,
-                    onSave = onSaveLoyaltySettings
+                SettingsTab.SYSTEM -> SystemSetingTab(
+                    settings = serverStoreSettings,
+                    isLoading = isStoreSettingsLoading,
+                    isSaving = isStoreSettingsSaving,
+                    canEdit = canEditStoreSettings,
+                    onLoad = onLoadStoreSettings,
+                    onSave = onSaveStoreSettings
                 )
             }
         }
@@ -963,281 +973,6 @@ private fun PrinterLabelSettingsTab(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun LoyaltySettingsTab(
-    savedSettings: LoyaltySettings,
-    onSave: (LoyaltySettings) -> Unit
-) {
-    var draft by remember { mutableStateOf(savedSettings) }
-    LaunchedEffect(savedSettings) { draft = savedSettings }
-
-    var expandPoints by rememberSaveable { mutableStateOf(true) }
-    var expandVoucher by rememberSaveable { mutableStateOf(true) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-
-    val idFormat = remember { NumberFormat.getNumberInstance(Locale("in", "ID")) }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (!statusMessage.isNullOrBlank()) {
-            item {
-                FluentInfoBar(
-                    message = statusMessage.orEmpty(),
-                    severity = InfoBarSeverity.SUCCESS,
-                    onDismiss = { statusMessage = null }
-                )
-            }
-        }
-
-        // Expander 1: Aturan Poin Belanja & Nilai Tukar
-        item {
-            SettingsAccordionCard(
-                iconRes = FluentIcons.Money,
-                title = "Aturan Poin Belanja & Nilai Tukar",
-                subtitle = "Tersinkron dengan tabel SETING kasir (sama dengan KASIR.exe)",
-                badgeText = if (draft.poinDariTotalJual) "Aktif" else "Nonaktif",
-                expanded = expandPoints,
-                onToggle = { expandPoints = !expandPoints },
-                modifier = Modifier.testTag("settings_loyalty_points_expander")
-            ) {
-                LoyaltySwitchRow(
-                    title = "Poin dari Total Belanja",
-                    subtitle = "Member mendapat poin otomatis berdasarkan total belanja nota",
-                    checked = draft.poinDariTotalJual,
-                    onCheckedChange = { draft = draft.copy(poinDariTotalJual = it) }
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FluentFieldLabel(text = "Syarat Minimum Belanja Dapat Poin")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FluentDropdownChip(
-                            selectedLabel = draft.operatorPoin,
-                            options = SettingsCatalog.pointOperators,
-                            onSelect = { draft = draft.copy(operatorPoin = it) },
-                            modifier = Modifier.width(86.dp)
-                        )
-                        FluentTextBox(
-                            value = draft.nominalPoin.toString(),
-                            onValueChange = { raw ->
-                                draft = draft.copy(nominalPoin = raw.filter { it.isDigit() }.toLongOrNull() ?: 0L)
-                            },
-                            placeholder = "20000",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FluentFieldLabel(text = "Jumlah Poin Didapat")
-                        FluentTextBox(
-                            value = draft.poinBonus.toString(),
-                            onValueChange = { raw ->
-                                draft = draft.copy(poinBonus = raw.filter { it.isDigit() }.toIntOrNull() ?: 0)
-                            },
-                            placeholder = "1",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FluentFieldLabel(text = "Nilai Tukar 1 Poin (Rp)")
-                        FluentTextBox(
-                            value = draft.nilaiPoin.toString(),
-                            onValueChange = { raw ->
-                                draft = draft.copy(nilaiPoin = raw.filter { it.isDigit() }.toLongOrNull() ?: 0L)
-                            },
-                            placeholder = "750",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-                        )
-                    }
-                }
-
-                // Simulasi ringkas perhitungan poin
-                val sampleSpend = 100_000L
-                val earnedPoints = if (draft.poinDariTotalJual && draft.nominalPoin > 0L) {
-                    (sampleSpend / draft.nominalPoin).toInt() * draft.poinBonus
-                } else 0
-                val redeemValue = earnedPoints * draft.nilaiPoin
-                FluentInfoBar(
-                    title = "Simulasi Nota Rp ${idFormat.format(sampleSpend)}",
-                    message = if (draft.poinDariTotalJual) {
-                        "Belanja ${draft.operatorPoin} Rp ${idFormat.format(draft.nominalPoin)} → dapat $earnedPoints poin (senilai Rp ${idFormat.format(redeemValue)})."
-                    } else {
-                        "Pemberian poin otomatis dari total belanja sedang nonaktif."
-                    },
-                    severity = InfoBarSeverity.INFO
-                )
-            }
-        }
-
-        // Expander 2: Voucher, Member & Diskon Kasir
-        item {
-            SettingsAccordionCard(
-                iconRes = FluentIcons.People,
-                title = "Voucher, Member & Diskon Kasir",
-                subtitle = "Promo voucher otomatis, hadiah ulang tahun, level harga & izin diskon",
-                badgeText = if (draft.promoVcrAktif) "Voucher On" else "Standar",
-                expanded = expandVoucher,
-                onToggle = { expandVoucher = !expandVoucher },
-                modifier = Modifier.testTag("settings_loyalty_voucher_expander")
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FluentFieldLabel(text = "Minimum Belanja Pakai Voucher (Rp)")
-                    FluentTextBox(
-                        value = draft.minBeliVoucher.toString(),
-                        onValueChange = { raw ->
-                            draft = draft.copy(minBeliVoucher = raw.filter { it.isDigit() }.toLongOrNull() ?: 0L)
-                        },
-                        placeholder = "100000",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-                    )
-                }
-
-                LoyaltySwitchRow(
-                    title = "Promo Voucher Otomatis",
-                    subtitle = "Terbitkan voucher otomatis saat pelanggan mencapai syarat belanja",
-                    checked = draft.promoVcrAktif,
-                    onCheckedChange = { draft = draft.copy(promoVcrAktif = it) }
-                )
-
-                AnimatedVisibility(visible = draft.promoVcrAktif) {
-                    FluentFormSection(title = "Rincian Promo Voucher Otomatis") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                FluentFieldLabel(text = "Min. Belanja (Rp)")
-                                FluentTextBox(
-                                    value = draft.promoVcrMinTrans.toString(),
-                                    onValueChange = { raw ->
-                                        draft = draft.copy(promoVcrMinTrans = raw.filter { it.isDigit() }.toLongOrNull() ?: 0L)
-                                    },
-                                    placeholder = "100000",
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                FluentFieldLabel(text = "Nominal Voucher (Rp)")
-                                FluentTextBox(
-                                    value = draft.promoVcrNominal.toString(),
-                                    onValueChange = { raw ->
-                                        draft = draft.copy(promoVcrNominal = raw.filter { it.isDigit() }.toLongOrNull() ?: 0L)
-                                    },
-                                    placeholder = "5000",
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-                                )
-                            }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            FluentFieldLabel(text = "Masa Berlaku Voucher (Hari)")
-                            FluentTextBox(
-                                value = draft.promoVcrMasa.toString(),
-                                onValueChange = { raw ->
-                                    draft = draft.copy(promoVcrMasa = (raw.filter { it.isDigit() }.toIntOrNull() ?: 1).coerceAtLeast(1))
-                                },
-                                placeholder = "30",
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = FluentTheme.colors.dividerColor)
-
-                LoyaltySwitchRow(
-                    title = "Hadiah Member Ulang Tahun",
-                    subtitle = "Aktifkan pemberian hadiah khusus saat member berulang tahun",
-                    checked = draft.hadiahMember,
-                    onCheckedChange = { draft = draft.copy(hadiahMember = it) }
-                )
-                HorizontalDivider(color = FluentTheme.colors.dividerColor)
-                LoyaltySwitchRow(
-                    title = "Aktifkan Level Harga Member",
-                    subtitle = "Gunakan skema harga bertingkat (Level 1–5) sesuai level pelanggan",
-                    checked = draft.aktifLevel,
-                    onCheckedChange = { draft = draft.copy(aktifLevel = it) }
-                )
-                HorizontalDivider(color = FluentTheme.colors.dividerColor)
-                LoyaltySwitchRow(
-                    title = "Harga Level Menggunakan Persen (%)",
-                    subtitle = "Hitung harga level sebagai persentase dari harga jual normal",
-                    checked = draft.hrgLevelDgnPersen,
-                    onCheckedChange = { draft = draft.copy(hrgLevelDgnPersen = it) }
-                )
-                HorizontalDivider(color = FluentTheme.colors.dividerColor)
-                LoyaltySwitchRow(
-                    title = "Aktifkan Promo Penjualan",
-                    subtitle = "Aktifkan promo diskon jumlah / periode di transaksi penjualan",
-                    checked = draft.aktifPromo,
-                    onCheckedChange = { draft = draft.copy(aktifPromo = it) }
-                )
-                HorizontalDivider(color = FluentTheme.colors.dividerColor)
-                LoyaltySwitchRow(
-                    title = "Izin Kasir Ubah Diskon",
-                    subtitle = "Izinkan kasir mengubah diskon manual secara langsung di layar transaksi",
-                    checked = draft.ijinUserUpdateDiskon,
-                    onCheckedChange = { draft = draft.copy(ijinUserUpdateDiskon = it) }
-                )
-            }
-        }
-
-        item {
-            FluentPrimaryButton(
-                text = "Simpan Aturan Loyalitas",
-                leadingIcon = FluentIcons.Save,
-                onClick = {
-                    onSave(draft)
-                    val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-                    statusMessage = "Pengaturan poin, voucher & member tersimpan ke SETING ($time)."
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("settings_save_loyalty_button")
-            )
-        }
-    }
-}
-
-@Composable
-private fun LoyaltySwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 10.dp)
-        ) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        FluentToggleSwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            contentDesc = title
-        )
     }
 }
 

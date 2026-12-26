@@ -17,10 +17,14 @@ import com.example.data.api.BulkItemPricingRequest
 import com.example.data.api.BundleComponentRequest
 import com.example.data.api.BundleComponentRow
 import com.example.data.api.BundleSummary
+import com.example.data.api.CartPromoBonusItem
+import com.example.data.api.CartPromoResult
 import com.example.data.api.CashDepositRow
-import com.example.data.api.CashShiftRow
-import com.example.data.api.CloseShiftRequest
+import com.example.data.api.CashDepositSummary
+import com.example.data.api.CashReportDenomLine
+import com.example.data.api.CashReportReceiptPayload
 import com.example.data.api.CustomerLoyaltyHistory
+import com.example.data.api.CustomerMemberStatus
 import com.example.data.api.EmployeePointAdjustRequest
 import com.example.data.api.ExtendExpiredRequest
 import com.example.data.api.FlexibleJson
@@ -40,7 +44,7 @@ import com.example.data.api.LowStockSuggestionRow
 import com.example.data.api.LoyaltyHistoryEntry
 import com.example.data.api.MasterLookupStore
 import com.example.data.api.MemberCardPdfRequest
-import com.example.data.api.OpenShiftRequest
+import com.example.data.api.OpenDepositRequest
 import com.example.data.api.PartnersExportPdfRequest
 import com.example.data.api.PettyCashRequest
 import com.example.data.api.PettyCashRow
@@ -57,11 +61,16 @@ import com.example.data.api.SetApiPasswordRequest
 import com.example.data.api.SetoranKasirRequest
 import com.example.data.api.StockAdjustmentItem
 import com.example.data.api.StockAdjustmentRequest
+import com.example.data.api.SupervisorVerificationResult
 import com.example.data.api.SupplierOpenPayableRow
+import com.example.data.api.ThermalReceiptLineItem
+import com.example.data.api.ThermalReceiptPayload
+import com.example.data.api.ThermalReceiptVoucherSlip
 import com.example.data.api.UnitConversionRequest
 import com.example.data.api.UnitConversionRow
 import com.example.data.api.UserCreateUpdateRequest
 import com.example.data.api.UserMenuPermissionItem
+import com.example.data.api.VerifySupervisorRequest
 import com.example.data.api.VoucherRequest
 import com.example.data.api.VoucherRow
 import com.example.data.api.WarehouseMutationRequest
@@ -104,7 +113,7 @@ data class PagedListResult<T>(
  * menyelaraskan Android dengan Desktop WinUI 3 (`asifdzaki93/BackOffice`) & Swagger v1.
  */
 class OperationalRepository(
-    private val apiClient: KasirApiClient
+    internal val apiClient: KasirApiClient
 ) {
     // ─── RBAC / Menu Permissions ─────────────────────────────────────────────
     suspend fun fetchMyMenuPermissions(userRole: String): ApiResult<RbacPermissions> = withContext(Dispatchers.Default) {
@@ -512,12 +521,27 @@ class OperationalRepository(
                     ApiResult.HttpError(404, "Barang dengan kode $clean tidak ditemukan.")
                 } else {
                     val lookup = MasterLookupStore.current
+                    val rawBonuses = node.array("bonusItems", "BARANG_BONUS", "barangBonus", "bonus")
+                    val bonuses = rawBonuses.mapNotNull { b ->
+                        val bKode = b.str("KODE_BARANG", "kodeBarang", "kode", default = "")
+                        val bNama = b.str("NAMA_BARANG", "namaBarang", "nama", default = bKode)
+                        if (bKode.isBlank() && bNama.isBlank()) null
+                        else CartPromoBonusItem(
+                            kodeBarang = bKode,
+                            namaBarang = bNama,
+                            qty = b.dbl("QTY", "qty", "JML", "jml", default = 1.0),
+                            satuan = lookup.resolveUnitName(b.str("SATUAN", "satuan", default = "PCS"))
+                        )
+                    }
+                    val satuanJual = lookup.resolveUnitName(node.str("SATUAN", "satuan", default = "PCS"))
+                    val satuanDasarRaw = node.str("SATUAN_DASAR", "satuanDasar", "BASE_UNIT", "baseUnit", default = "")
+                    val satuanDasar = if (satuanDasarRaw.isNotBlank()) lookup.resolveUnitName(satuanDasarRaw) else satuanJual
                     ApiResult.Success(
                         ScannedProductResult(
                             kodeBarang = kode.ifBlank { clean },
                             barcode = node.str("BARCODE", "barcode", "BARCODE1", "barcode1", "KODE_CARI", default = clean),
                             namaBarang = nama.ifBlank { kode },
-                            satuan = lookup.resolveUnitName(node.str("SATUAN", "satuan", default = "PCS")),
+                            satuan = satuanJual,
                             rak = lookup.resolveRackName(node.str("KODE_RAK", "kodeRak", "rak", default = "-")),
                             stokSistem = node.int("STOK", "STOK_AKHIR", "stok", "stock"),
                             hargaJual = node.lng("HRG_JUAL", "hrgJual", "hargaJual", "price"),
@@ -527,7 +551,51 @@ class OperationalRepository(
                                 "ean", "EAN",
                                 default = ""
                             ),
-                            alias = node.str("ALIAS", "alias", "namaPendek", default = "")
+                            alias = node.str("ALIAS", "alias", "namaPendek", default = ""),
+                            satuanDasar = satuanDasar,
+                            jmlKonversi = node.int("JML_KONVERSI", "jmlKonversi", "KONVERSI", "konversi", default = 1).coerceAtLeast(1),
+                            sumberHarga = node.str("SUMBER_HARGA", "sumberHarga", "PROMO_LABEL", "promoLabel", "jenisHarga", default = ""),
+                            bonusItems = bonuses
+                        )
+                    )
+                }
+            }
+            is ApiResult.Unauthorized -> res
+            is ApiResult.HttpError -> res
+            is ApiResult.NetworkError -> res
+        }
+    }
+
+    suspend fun fetchCartPromo(totalBelanja: Long): ApiResult<CartPromoResult> = withContext(Dispatchers.Default) {
+        val cleanTotal = totalBelanja.coerceAtLeast(0L)
+        val res = safeJsonCall { apiClient.api.getCartPromo(cleanTotal.toDouble()) }
+        when (res) {
+            is ApiResult.Success -> {
+                val root = FlexibleJson.extractObject(res.data, "data", "result", "promo")
+                if (root == null) {
+                    ApiResult.Success(CartPromoResult(totalBelanja = cleanTotal))
+                } else {
+                    val lookup = MasterLookupStore.current
+                    val rawBonuses = root.array("bonusItems", "BARANG_BONUS", "barangBonus", "bonus", "items")
+                    val bonuses = rawBonuses.mapNotNull { b ->
+                        val bKode = b.str("KODE_BARANG", "kodeBarang", "kode", default = "")
+                        val bNama = b.str("NAMA_BARANG", "namaBarang", "nama", default = bKode)
+                        if (bKode.isBlank() && bNama.isBlank()) null
+                        else CartPromoBonusItem(
+                            kodeBarang = bKode,
+                            namaBarang = bNama,
+                            qty = b.dbl("QTY", "qty", "JML", "jml", default = 1.0),
+                            satuan = lookup.resolveUnitName(b.str("SATUAN", "satuan", default = "PCS"))
+                        )
+                    }
+                    ApiResult.Success(
+                        CartPromoResult(
+                            totalBelanja = cleanTotal,
+                            diskonNominal = root.lng("DISKON_NOMINAL", "diskonNominal", "DISKON", "diskon", "discountAmount", "discount"),
+                            diskonPersen = root.dbl("DISKON_PERSEN", "diskonPersen", "PERSEN", "persen", "discountPercent"),
+                            keterangan = root.str("KETERANGAN", "keterangan", "NAMA_PROMO", "namaPromo", "label", "message", default = ""),
+                            voucherCode = root.str("KODE_VOUCHER", "kodeVoucher", "voucherCode", default = ""),
+                            bonusItems = bonuses
                         )
                     )
                 }
@@ -587,8 +655,8 @@ class OperationalRepository(
         when (res) {
             is ApiResult.Success -> {
                 val root = FlexibleJson.extractObject(res.data, "data", "result")
-                val entries = (root?.array("history", "entries", "logs", "transactions", "items")
-                    ?: FlexibleJson.extractArray(res.data, "history", "entries", "items")).map { n ->
+                val entries = (root?.array("items", "history", "entries", "logs", "transactions")
+                    ?: FlexibleJson.extractArray(res.data, "items", "history", "entries")).map { n ->
                     LoyaltyHistoryEntry(
                         date = n.isoDate("TGL", "tanggal", "date", "createdAt", default = "-"),
                         refNo = n.str("NOTRANS", "noRef", "ref", default = "-"),
@@ -603,6 +671,200 @@ class OperationalRepository(
                         currentPoints = root?.int("poin", "POIN", "currentPoints", default = fallbackPoints) ?: fallbackPoints,
                         expiredDate = root?.isoDate("expired", "EXPIRED", default = fallbackExp) ?: fallbackExp,
                         entries = entries
+                    )
+                )
+            }
+            is ApiResult.Unauthorized -> res
+            is ApiResult.HttpError -> res
+            is ApiResult.NetworkError -> res
+        }
+    }
+
+    suspend fun fetchCustomerStatus(kode: String): ApiResult<CustomerMemberStatus> = withContext(Dispatchers.Default) {
+        val clean = kode.trim()
+        if (clean.isEmpty()) return@withContext ApiResult.HttpError(400, "Kode pelanggan kosong.")
+        val res = safeJsonCall { apiClient.api.getCustomerStatus(clean) }
+        when (res) {
+            is ApiResult.Success -> {
+                val n = FlexibleJson.extractObject(res.data, "data", "status", "customer", "result")
+                    ?: return@withContext ApiResult.HttpError(404, "Status member tidak ditemukan.")
+                val batas = n.lng("BATAS_KREDIT", "batasKredit", "limitKredit")
+                val piutang = n.lng("PIUTANG_BERJALAN", "piutangBerjalan", "totalPiutang", "saldoPiutang")
+                val sisa = if (n.hasAny("SISA_BATAS_KREDIT", "sisaBatasKredit")) {
+                    n.lng("SISA_BATAS_KREDIT", "sisaBatasKredit")
+                } else {
+                    (batas - piutang).coerceAtLeast(0L)
+                }
+                val ageVal = if (n.hasAny("AGE", "age", "umur", "UMUR")) n.int("AGE", "age", "umur", "UMUR") else null
+                ApiResult.Success(
+                    CustomerMemberStatus(
+                        kodePelanggan = n.str("KODE_PELANGGAN", "kodePelanggan", "kode", default = clean),
+                        namaPelanggan = n.str("NAMA_PELANGGAN", "namaPelanggan", "nama"),
+                        level = n.str("LEVEL", "level", "PLEVEL", "pLevel", "plevel", default = "Reguler"),
+                        poin = n.int("POIN", "poin", "totalPoin"),
+                        expiredDate = n.isoDate("EXPIRED", "expired", "expiredDate", default = ""),
+                        isExpired = n.bool("IS_EXPIRED", "isExpired", "expiredFlag", default = false),
+                        isBirthdayToday = n.bool("IS_BIRTHDAY_TODAY", "isBirthdayToday", "ulangTahunHariIni", default = false),
+                        age = ageVal?.takeIf { it > 0 },
+                        batasKredit = batas,
+                        piutangBerjalan = piutang,
+                        sisaBatasKredit = sisa
+                    )
+                )
+            }
+            is ApiResult.Unauthorized -> res
+            is ApiResult.HttpError -> res
+            is ApiResult.NetworkError -> res
+        }
+    }
+
+    suspend fun renewCustomerMember(kode: String, months: Int = 12): ApiResult<String> = withContext(Dispatchers.Default) {
+        val clean = kode.trim()
+        if (clean.isEmpty()) return@withContext ApiResult.HttpError(400, "Kode pelanggan kosong.")
+        val safeMonths = months.coerceIn(1, 60)
+        safeJsonCall { apiClient.api.renewCustomerMember(clean, safeMonths) }
+    }
+
+    suspend fun verifySupervisor(
+        usrId: String,
+        password: String,
+        action: String
+    ): ApiResult<SupervisorVerificationResult> = withContext(Dispatchers.Default) {
+        val cleanId = usrId.trim()
+        if (cleanId.isEmpty() || password.isEmpty()) {
+            return@withContext ApiResult.HttpError(400, "Username atasan dan kata sandi wajib diisi.")
+        }
+        val res = safeJsonCall {
+            apiClient.api.verifySupervisor(VerifySupervisorRequest(usrId = cleanId, password = password, action = action))
+        }
+        when (res) {
+            is ApiResult.Success -> {
+                val n = FlexibleJson.extractObject(res.data, "data", "supervisor", "user", "result")
+                val verified = n?.bool("VERIFIED", "verified", "authorized", "success", default = true) ?: true
+                val level = n?.str("USR_LEVEL", "usrLevel", "level", default = "Supervisor") ?: "Supervisor"
+                val id = n?.str("USR_ID", "usrId", "id", default = cleanId) ?: cleanId
+                val nama = n?.str("NAMA_KARYAWAN", "namaKaryawan", "displayName", "nama", default = id) ?: id
+                val msg = n?.str("MESSAGE", "message", default = "") ?: ""
+                if (verified) {
+                    ApiResult.Success(
+                        SupervisorVerificationResult(
+                            verified = true,
+                            usrId = id,
+                            nama = nama,
+                            usrLevel = level,
+                            message = msg.ifBlank { "Disetujui oleh $nama ($level)." }
+                        )
+                    )
+                } else {
+                    ApiResult.HttpError(403, msg.ifBlank { "Akun ini tidak memiliki izin atasan atau admin." })
+                }
+            }
+            is ApiResult.Unauthorized -> res
+            is ApiResult.HttpError -> res
+            is ApiResult.NetworkError -> res
+        }
+    }
+
+    suspend fun fetchSaleReceiptPayload(noTrans: String): ApiResult<ThermalReceiptPayload> = withContext(Dispatchers.Default) {
+        val clean = noTrans.trim()
+        if (clean.isEmpty()) return@withContext ApiResult.HttpError(400, "Nomor transaksi kosong.")
+        val res = safeJsonCall { apiClient.api.getSaleReceiptPayload(clean) }
+        when (res) {
+            is ApiResult.Success -> {
+                val root = FlexibleJson.extractObject(res.data, "data", "receipt", "payload", "result")
+                    ?: return@withContext ApiResult.HttpError(404, "Payload struk tidak tersedia.")
+                val storeNode = root.obj("store", "toko", "settings", "perusahaan")
+                val headerNode = root.obj("header", "sale", "transaksi") ?: root
+                val summaryNode = root.obj("summary", "totals", "ringkasan") ?: headerNode
+                val items = root.array("items", "details", "lines", "detil").map { itNode ->
+                    val qty = itNode.dbl("QTY", "qty", "QTY_JUAL", "qtyJual", default = 1.0)
+                    val unitPrice = itNode.lng("HRG_JUAL", "hrgJual", "HRG_JUAL2", "hrgJual2", "harga", "price")
+                    val subtotal = if (itNode.hasAny("SUBTOTAL", "subtotal", "TOTAL", "total")) {
+                        itNode.lng("SUBTOTAL", "subtotal", "TOTAL", "total")
+                    } else {
+                        (qty * unitPrice).toLong()
+                    }
+                    ThermalReceiptLineItem(
+                        name = itNode.str("NAMA_STRUK", "namaStruk", "NAMA_BARANG", "namaBarang", "nama", "name", default = "-"),
+                        qty = qty,
+                        unit = itNode.str("SATUAN_JUAL", "satuanJual", "SATUAN", "satuan", default = ""),
+                        unitPrice = unitPrice,
+                        discount = itNode.lng("DISKON", "diskon", "diskonNominal"),
+                        subtotal = subtotal,
+                        alias = itNode.str("ALIAS", "alias", default = "")
+                    )
+                }
+                val voucherNode = root.obj("promoVoucher", "PROMO_VOUCHER", "voucherSlip", "VOUCHER_SLIP")
+                val voucherSlip = voucherNode?.let { vn ->
+                    val kodeV = vn.str("KODE_VOUCHER", "kodeVoucher", "kode", "code")
+                    if (kodeV.isBlank()) null else ThermalReceiptVoucherSlip(
+                        kodeVoucher = kodeV,
+                        nominal = vn.lng("NOMINAL", "nominal", "nilai", "value"),
+                        minBelanja = vn.lng("MIN_BELANJA", "minBelanja", "minBeli"),
+                        berlakuSd = vn.isoDate("BERLAKU_SD", "berlakuSd", "expired", "tglExpired", default = ""),
+                        keterangan = vn.str("KETERANGAN", "keterangan", "label")
+                    )
+                }
+                val headerLines = listOf(
+                    root.str("HEADER1", "header1", "headerStruk1"),
+                    root.str("HEADER2", "header2", "headerStruk2"),
+                    root.str("HEADER3", "header3", "headerStruk3")
+                ).filter { it.isNotBlank() }.ifEmpty {
+                    storeNode?.let { s ->
+                        listOf(
+                            s.str("HEADER1", "header1", "headerStruk1"),
+                            s.str("HEADER2", "header2", "headerStruk2"),
+                            s.str("HEADER3", "header3", "headerStruk3")
+                        ).filter { it.isNotBlank() }
+                    }.orEmpty()
+                }
+                val footerLines = listOf(
+                    root.str("FOOTER1", "footer1", "footerStruk1"),
+                    root.str("FOOTER2", "footer2", "footerStruk2"),
+                    root.str("FOOTER3", "footer3", "footerStruk3")
+                ).filter { it.isNotBlank() }.ifEmpty {
+                    storeNode?.let { s ->
+                        listOf(
+                            s.str("FOOTER1", "footer1", "footerStruk1"),
+                            s.str("FOOTER2", "footer2", "footerStruk2"),
+                            s.str("FOOTER3", "footer3", "footerStruk3")
+                        ).filter { it.isNotBlank() }
+                    }.orEmpty()
+                }
+                val grand = summaryNode.lng("GRAND_TOTAL", "grandTotal", "TOTAL_JUAL", "totalJual", "total")
+                val dibayar = summaryNode.lng("DIBAYAR", "dibayar", "jmlBayar", "bayar")
+                val kembali = if (summaryNode.hasAny("KEMBALI", "kembali", "kembalian")) {
+                    summaryNode.lng("KEMBALI", "kembali", "kembalian")
+                } else {
+                    (dibayar - grand).coerceAtLeast(0L)
+                }
+                ApiResult.Success(
+                    ThermalReceiptPayload(
+                        noTrans = headerNode.str("NOTRANS", "noTrans", "notrans", default = clean),
+                        storeName = storeNode?.str("NAMA_PERUSAHAAN", "namaPerusahaan", "storeName")
+                            ?: root.str("NAMA_PERUSAHAAN", "namaPerusahaan", "storeName"),
+                        storeAddress = storeNode?.str("ALAMAT", "alamat", "storeAddress")
+                            ?: root.str("ALAMAT", "alamat", "storeAddress"),
+                        storePhone = storeNode?.str("TELP", "telp", "phone")
+                            ?: root.str("TELP", "telp", "phone"),
+                        headerLines = headerLines,
+                        footerLines = footerLines,
+                        fieldNamaStruk = root.str("FIELDNAMASTRUK", "fieldNamaStruk", default = storeNode?.str("FIELDNAMASTRUK", "fieldNamaStruk").orEmpty()),
+                        tanggal = headerNode.isoDate("TGL", "tgl", "TGL_TRANS", "tglTrans", "tanggal", default = "-"),
+                        kasir = headerNode.str("KASIR", "kasir", "KODE_KARYAWAN", "usrId", default = "-"),
+                        pelanggan = headerNode.str("NAMA_PELANGGAN", "namaPelanggan", "pelanggan", "customer", default = "Tunai"),
+                        caraBayar = headerNode.str("CARA_BAYAR", "caraBayar", "metode", default = "Tunai"),
+                        items = items,
+                        subtotal = summaryNode.lng("SUBTOTAL", "subtotal", default = items.sumOf { it.subtotal }),
+                        diskon = summaryNode.lng("DISKON", "diskon", "POTONGAN", "potongan"),
+                        pajak = summaryNode.lng("PAJAK", "pajak", "PPN", "ppn"),
+                        pembulatan = summaryNode.lng("PEMBULATAN", "pembulatan"),
+                        grandTotal = grand,
+                        dibayar = dibayar,
+                        kembali = kembali,
+                        totalPoinPelanggan = root.int("TOTAL_POIN_PELANGGAN", "totalPoinPelanggan", "poinPelanggan", default = headerNode.int("TOTAL_POIN_PELANGGAN", "totalPoinPelanggan")),
+                        poinDidapat = root.int("POIN_DIDAPAT", "poinDidapat", "poinTrans", default = headerNode.int("POIN_DIDAPAT", "poinDidapat")),
+                        promoVoucher = voucherSlip
                     )
                 )
             }
@@ -627,7 +889,11 @@ class OperationalRepository(
         }
 
     // ─── Inventory: Gudang Stock, Kartu Stok, Opname, Mutations ──────────────
-    suspend fun fetchInventoryOverview(catalogItems: List<MasterItemEntity>): InventoryOverviewSummary = withContext(Dispatchers.Default) {
+    suspend fun fetchInventoryOverview(
+        catalogItems: List<MasterItemEntity>,
+        lastOpnameAccuracyPercent: Int? = null,
+        lastOpnameCountedCount: Int = 0
+    ): InventoryOverviewSummary = withContext(Dispatchers.Default) {
         val localOut = catalogItems.count { StockPolicy.isOutOfStock(it) }
         val localLow = catalogItems.count { StockPolicy.isLowStock(it) }
         val localReorder = catalogItems.count { StockPolicy.isNeedsReorder(it) }
@@ -641,7 +907,10 @@ class OperationalRepository(
                 outOfStockCount = localOut,
                 lowStockCount = localLow,
                 needsReorderCount = localReorder,
-                fromServer = false
+                fromServer = false,
+                lastOpnameAccuracyPercent = lastOpnameAccuracyPercent,
+                lastOpnameCountedCount = lastOpnameCountedCount,
+                assetValueUsesLocalFallback = localValue > 0L
             )
         }
 
@@ -654,12 +923,17 @@ class OperationalRepository(
             itemsSummaryJson = (summaryRes as? ApiResult.Success)?.data,
             stockValuationJson = (valRes as? ApiResult.Success)?.data
         )
+        val serverVal = parsed?.stockValue?.takeIf { it > 0L }
+        val resolvedValue = serverVal ?: localValue
         InventoryOverviewSummary(
-            totalStockValue = parsed?.stockValue ?: localValue,
+            totalStockValue = resolvedValue,
             outOfStockCount = localOut,
             lowStockCount = parsed?.lowStockCount ?: localLow,
             needsReorderCount = localReorder,
-            fromServer = parsed != null
+            fromServer = parsed != null,
+            lastOpnameAccuracyPercent = lastOpnameAccuracyPercent,
+            lastOpnameCountedCount = lastOpnameCountedCount,
+            assetValueUsesLocalFallback = serverVal == null && localValue > 0L
         )
     }
 
@@ -780,6 +1054,33 @@ class OperationalRepository(
         return safeJsonCall { apiClient.api.postStockAdjustment(payload) }
     }
 
+    suspend fun submitQuickStockAdjustment(
+        kodeGudang: String,
+        kodeBarang: String,
+        stokFisik: Int,
+        alasan: String,
+        catatan: String
+    ): ApiResult<String> {
+        val cleanReason = alasan.trim()
+        if (cleanReason.isEmpty()) {
+            return ApiResult.HttpError(400, "Alasan penyesuaian stok wajib dipilih.")
+        }
+        val cleanNote = catatan.trim()
+        val auditNote = if (cleanNote.isNotEmpty()) {
+            "Koreksi Cepat [$cleanReason] • $cleanNote"
+        } else {
+            "Koreksi Cepat [$cleanReason]"
+        }
+        val payload = StockAdjustmentRequest(
+            kodeGudang = MasterLookupStore.current.resolveWarehouseCodeOrFallback(kodeGudang)
+                ?: MasterLookupStore.current.defaultWarehouseCode()
+                ?: kodeGudang.substringBefore(" - ").trim(),
+            keterangan = auditNote,
+            items = listOf(StockAdjustmentItem(kodeBarang = kodeBarang.trim(), stokFisik = stokFisik.coerceAtLeast(0).toDouble()))
+        )
+        return safeJsonCall { apiClient.api.postStockAdjustment(payload) }
+    }
+
     suspend fun submitWarehouseMutation(req: WarehouseMutationRequest): ApiResult<String> =
         safeJsonCall { apiClient.api.postWarehouseMutation(req) }
 
@@ -789,12 +1090,13 @@ class OperationalRepository(
             is ApiResult.Success -> {
                 val rows = FlexibleJson.extractArray(res.data, "items", "data", "rows").map { n ->
                     BranchMutationRow(
-                        noTrans = n.str("NOTRANS", "noTrans", "id", default = "-"),
-                        tanggal = n.isoDate("TGL_TRANS", "tglTrans", "tanggal", default = "-"),
+                        noTrans = n.str("KODE_MUTASI", "kodeMutasi", "NOTRANS", "noTrans", "id", default = "-"),
+                        tanggal = n.isoDate("TGL_TRANS", "tglTrans", "TGL", "tanggal", default = "-"),
                         jenis = n.str("JENIS", "jenis", default = "KIRIM"),
                         cabangAsal = n.str("CABANG_ASAL", "cabangAsal", default = "-"),
                         cabangTujuan = n.str("CABANG_TUJUAN", "cabangTujuan", default = "-"),
-                        catatan = n.str("CATATAN", "catatan", "keterangan", default = "")
+                        catatan = n.str("CATATAN", "catatan", "keterangan", default = ""),
+                        status = n.str("STATUS", "status", default = "")
                     )
                 }
                 ApiResult.Success(rows)
@@ -819,47 +1121,59 @@ class OperationalRepository(
                 fun parseRows(arr: List<JsonNode>, cat: PromoCategory) {
                     arr.forEach { n ->
                         val potRp = n.lng("POTONGAN_RP", "potonganRp", "POTONGAN", "DISKON_RP", "NOMINAL")
+                        val potPctStr = n.str("POTONGAN_PERSEN", "potonganPersen", "DISKON_PERSEN", "DISKON")
                         val potPct = n.dbl("POTONGAN_PERSEN", "potonganPersen", "DISKON_PERSEN", "DISKON")
                         val hrgSat = n.lng("HARGA_SATUAN", "hargaSatuan", "HRG_PROMO", "HARGA_PROMO")
-                        val bonusKode = n.str("KODE_BONUS", "BARANG_BONUS", "NAMA_BONUS")
-                        val bonusQty = n.dbl("JML_BONUS", "QTY_BONUS")
+                        val bonusKode = n.str("KODE_BONUS", "kodeBonus", "BARANG_BONUS", "NAMA_BONUS")
+                        val bonusQty = n.dbl("JML_BONUS", "jmlBonus", "QTY_BONUS")
                         val nilaiLabel = when {
                             cat == PromoCategory.BONUS && bonusKode.isNotBlank() ->
                                 "Gratis ${if (bonusQty > 0) "${bonusQty.toInt()}x " else ""}$bonusKode"
                             potRp > 0 -> "-${FormatUtils.formatRupiah(potRp)}"
                             potPct > 0 -> "-${potPct.toInt()}%"
                             hrgSat > 0 -> "Harga ${FormatUtils.formatRupiah(hrgSat)}"
-                            else -> n.str("JENIS_DISKON", "jenisDiskon", "KETERANGAN", default = cat.label)
+                            else -> n.str("JENIS_DISKON", "jenisDiskon", "KETERANGAN", "keterangan", default = cat.label)
                         }
                         val dari = n.isoDate("DARI_TGL", "dariTgl", "TGL_MULAI", "tglMulai")
                         val sampai = n.isoDate("SAMPAI_TGL", "sampaiTgl", "TGL_AKHIR", "tglAkhir")
-                        val kode = n.str("KODE_BARANG", "kodeBarang", "KODE_PROMO", "KODE", default = if (cat == PromoCategory.TOTAL) "TOTAL BELANJA" else "-")
-                        val minTotal = n.lng("MIN_TOTAL", "MIN_BELANJA", "TOTAL_MIN")
+                        val kodePromo = n.str("KODE_PROMO", "kodePromo", "KODE", "kode", default = "")
+                        val kode = n.str("KODE_BARANG", "kodeBarang", "KODE_PROMO", "kodePromo", "KODE", "kode", default = if (cat == PromoCategory.TOTAL) "TOTAL BELANJA" else "-")
+                        val minTotal = n.lng("MIN_TOTAL", "minTotal", "MIN_BELANJA", "TOTAL_MIN")
                         val jumlah = when {
                             cat == PromoCategory.TOTAL && minTotal > 0L -> minTotal.toDouble()
                             else -> n.dbl("JUMLAH", "jumlah", "QTY_MIN", "MIN_QTY", default = 1.0)
                         }
                         combined += PromoQtyRow(
                             kodeBarang = kode,
-                            namaBarang = n.str("NAMA_BARANG", "namaBarang", "NAMA_PROMO", "KETERANGAN", default = ""),
+                            namaBarang = n.str("NAMA_BARANG", "namaBarang", "NAMA_PROMO", "namaPromo", "KETERANGAN", "keterangan", default = ""),
                             jenisDiskon = n.str("JENIS_DISKON", "jenisDiskon", default = cat.label),
                             operator = n.str("OPERATOR", "operator", default = ">="),
                             jumlah = jumlah,
                             nilaiLabel = nilaiLabel,
                             periodeLabel = if (dari.isNotBlank() && sampai.isNotBlank()) "$dari s/d $sampai" else n.str("JENIS_PERIODE", "jenisPeriode", default = "Berlaku Terus"),
-                            isActive = n.bool("STATUS", "status", "AKTIF", default = true),
-                            category = cat
+                            isActive = n.bool("STATUS", "status", "AKTIF", "aktif", default = true),
+                            category = cat,
+                            kodePromo = kodePromo,
+                            dariTgl = dari,
+                            sampaiTgl = sampai,
+                            potonganRp = potRp.toDouble(),
+                            potonganPersen = potPctStr,
+                            hargaSatuan = hrgSat.toDouble(),
+                            kodeBonus = bonusKode,
+                            jmlBonus = bonusQty,
+                            minTotal = minTotal.toDouble(),
+                            keterangan = n.str("KETERANGAN", "keterangan", default = "")
                         )
                     }
                 }
 
-                parseRows(root?.array("diskonJumlah", "DiskonJumlah", "qtyDiskon").orEmpty(), PromoCategory.QTY)
-                parseRows(root?.array("diskonPromo", "DiskonPromo", "promo").orEmpty(), PromoCategory.PROMO)
-                parseRows(root?.array("diskonTotal", "DiskonTotal", "total").orEmpty(), PromoCategory.TOTAL)
-                parseRows(root?.array("bonus", "Bonus", "barangBonus").orEmpty(), PromoCategory.BONUS)
+                parseRows(root?.array("qtyDiscounts", "diskonJumlah", "DiskonJumlah", "qtyDiskon").orEmpty(), PromoCategory.QTY)
+                parseRows(root?.array("promoDiscounts", "diskonPromo", "DiskonPromo", "promo").orEmpty(), PromoCategory.PROMO)
+                parseRows(root?.array("totalDiscounts", "diskonTotal", "DiskonTotal", "total").orEmpty(), PromoCategory.TOTAL)
+                parseRows(root?.array("bonusItems", "bonus", "Bonus", "barangBonus").orEmpty(), PromoCategory.BONUS)
 
                 if (combined.isEmpty()) {
-                    parseRows(FlexibleJson.extractArray(res.data, "diskonJumlah", "promos", "items", "data"), PromoCategory.QTY)
+                    parseRows(FlexibleJson.extractArray(res.data, "qtyDiscounts", "diskonJumlah", "promos", "items", "data"), PromoCategory.QTY)
                 }
                 ApiResult.Success(combined)
             }
@@ -891,7 +1205,8 @@ class OperationalRepository(
                         kuota = n.int("JML", "jml", "kuota", default = 1),
                         tglMulai = n.isoDate("TGL_MULAI", "tglMulai", default = "-"),
                         tglAkhir = n.isoDate("TGL_AKHIR", "tglAkhir", default = "-"),
-                        isActive = n.bool("STATUS", "status", "AKTIF", default = true)
+                        isActive = n.bool("STATUS", "status", "AKTIF", default = true),
+                        penukaran = n.int("PENUKARAN", "penukaran", "terpakai", default = 0)
                     )
                 }
                 ApiResult.Success(rows)
@@ -1016,265 +1331,78 @@ class OperationalRepository(
     suspend fun deleteMasterReference(type: ReferenceEntityType, kode: String): ApiResult<String> =
         safeJsonCall { apiClient.api.deleteMasterReference(type.endpointKey, kode.trim()) }
 
-    // ─── Finance / Cash ──────────────────────────────────────────────────────
-    suspend fun fetchPettyCash(kelompok: String): ApiResult<List<PettyCashRow>> = withContext(Dispatchers.Default) {
-        val res = safeJsonCall { apiClient.api.getPettyCash(kelompok.trim().ifBlank { "Kantor" }) }
-        when (res) {
-            is ApiResult.Success -> {
-                val rows = FlexibleJson.extractArray(res.data, "items", "data", "rows").map { n ->
-                    val jenis = n.str("JENIS", "jenis", default = "KELUAR")
-                    val masuk = n.lng("kasMasuk", "KAS_MASUK", "masuk")
-                    val keluar = n.lng("kasKeluar", "KAS_KELUAR", "keluar")
-                    val rawNominal = n.lng("NOMINAL", "nominal")
-                    val nominal = when {
-                        rawNominal != 0L -> rawNominal
-                        masuk > 0L -> masuk
-                        else -> keluar
-                    }
-                    val isIncome = jenis.contains("MASUK", true) || jenis.contains("IN", true) || (masuk > 0L && keluar == 0L)
-                    val saldo = n.lng("SALDO", "saldo", "saldoBerjalan", "SALDO_BERJALAN")
-                    PettyCashRow(
-                        tanggal = n.isoDate("TGL", "tgl", "tanggal", default = "-"),
-                        jenis = jenis,
-                        keterangan = n.str("KETERANGAN", "keterangan", "catatan", default = "-"),
-                        nominal = nominal,
-                        saldo = saldo,
-                        isIncome = isIncome
-                    )
-                }
-                ApiResult.Success(rows)
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    // ─── Finance / Cash (delegated to OperationalFinanceRepositoryDelegate) ──
+    suspend fun fetchPettyCash(kelompok: String): ApiResult<List<PettyCashRow>> =
+        fetchPettyCashImpl(kelompok)
 
     suspend fun savePettyCash(req: PettyCashRequest): ApiResult<String> =
-        safeJsonCall { apiClient.api.savePettyCash(req) }
+        savePettyCashImpl(req)
 
     suspend fun transferCash(from: String, to: String, nominal: Double, keterangan: String): ApiResult<String> =
-        safeJsonCall { apiClient.api.transferCash(from, to, nominal, keterangan) }
+        transferCashImpl(from, to, nominal, keterangan)
 
-    suspend fun fetchShifts(): ApiResult<List<CashShiftRow>> = withContext(Dispatchers.Default) {
-        val res = safeJsonCall { apiClient.api.getShifts() }
-        when (res) {
-            is ApiResult.Success -> {
-                val rows = FlexibleJson.extractArray(res.data, "shifts", "items", "data").map { n ->
-                    CashShiftRow(
-                        tid = n.str("TID", "tid", "id", default = ""),
-                        tglBuka = n.isoDate("TGL_BUKA", "tglBuka", "tanggal", default = "-"),
-                        usrId = n.str("USR_ID", "usrId", "kasir", default = "-"),
-                        saldoAwal = n.lng("SALDO_AWAL", "saldoAwal"),
-                        tunaiAktual = n.lng("TUNAI_AKTUAL", "tunaiAktual"),
-                        isOpen = n.int("STATUS", "status", default = 1) == 0
-                    )
-                }
-                ApiResult.Success(rows)
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    suspend fun fetchDeposits(): ApiResult<List<CashDepositRow>> =
+        fetchDepositsImpl()
 
-    suspend fun openShift(saldoAwal: Double, keterangan: String): ApiResult<String> =
-        safeJsonCall {
-            apiClient.api.openShift(
-                OpenShiftRequest(saldoAwal = saldoAwal, keterangan = keterangan.trim().ifBlank { null })
-            )
-        }
+    suspend fun openDeposit(saldoAwal: Double, keterangan: String): ApiResult<String> =
+        openDepositImpl(saldoAwal, keterangan)
 
-    suspend fun closeShift(tid: String, req: CloseShiftRequest): ApiResult<String> =
-        safeJsonCall { apiClient.api.closeShift(tid, req) }
+    suspend fun fetchDepositSummary(noTrans: String): ApiResult<CashDepositSummary> =
+        fetchDepositSummaryImpl(noTrans)
 
-    suspend fun fetchDeposits(): ApiResult<List<CashDepositRow>> = withContext(Dispatchers.Default) {
-        val res = safeJsonCall { apiClient.api.getDeposits() }
-        when (res) {
-            is ApiResult.Success -> {
-                val rows = FlexibleJson.extractArray(res.data, "deposits", "items", "data").map { n ->
-                    CashDepositRow(
-                        tanggal = n.isoDate("TGL_SETOR", "tglSetor", "tanggal", default = "-"),
-                        usrId = n.str("USR_ID", "usrId", "kasir", default = "-"),
-                        catatan = n.str("CATATAN", "catatan", "keterangan", default = "-"),
-                        jmlSetor = n.lng("JML_SETOR", "jmlSetor", "nominal"),
-                        status = n.str("STATUS", "status", default = "Setor")
-                    )
-                }
-                ApiResult.Success(rows)
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    suspend fun fetchActiveDeposit(): ApiResult<CashDepositRow?> =
+        fetchActiveDepositImpl()
+
+    suspend fun fetchDepositReceiptPayload(noTrans: String): ApiResult<CashReportReceiptPayload> =
+        fetchDepositReceiptPayloadImpl(noTrans)
 
     suspend fun saveDeposit(req: SetoranKasirRequest): ApiResult<String> =
-        safeJsonCall { apiClient.api.saveDeposit(req) }
+        saveDepositImpl(req)
 
-    // ─── Admin: Users, Menu Permissions, Store Settings, Logs, Backups ───────
-    suspend fun fetchAdminUsers(): ApiResult<List<AdminUserRow>> = withContext(Dispatchers.Default) {
-        val res = safeJsonCall { apiClient.api.getAdminUsers() }
-        when (res) {
-            is ApiResult.Success -> {
-                val rows = FlexibleJson.extractArray(res.data, "users", "items", "data").map { n ->
-                    AdminUserRow(
-                        usrId = n.str("USR_ID", "usrId", "id"),
-                        kodeKaryawan = n.str("KODE_KARYAWAN", "kodeKaryawan", default = ""),
-                        namaKaryawan = n.str("NAMA_KARYAWAN", "namaKaryawan", "nama", default = "-"),
-                        usrLevel = n.str("USR_LEVEL", "usrLevel", "level", default = "Kasir"),
-                        isActive = n.bool("AKTIF", "aktif", default = true)
-                    )
-                }
-                ApiResult.Success(rows)
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    // ─── Admin & Excel (delegated to OperationalAdminExcelRepositoryDelegate) ─
+    suspend fun fetchAdminUsers(): ApiResult<List<AdminUserRow>> =
+        fetchAdminUsersImpl()
 
     suspend fun saveAdminUser(req: UserCreateUpdateRequest): ApiResult<String> =
-        safeJsonCall { apiClient.api.saveAdminUser(req) }
+        saveAdminUserImpl(req)
 
     suspend fun deactivateAdminUser(usrId: String): ApiResult<String> =
-        safeJsonCall { apiClient.api.deactivateAdminUser(usrId) }
+        deactivateAdminUserImpl(usrId)
 
-    suspend fun fetchAdminUserMenus(usrId: String): ApiResult<List<AdminMenuEntry>> = withContext(Dispatchers.Default) {
-        val res = safeJsonCall { apiClient.api.getAdminUserMenus(usrId) }
-        when (res) {
-            is ApiResult.Success -> {
-                val rows = FlexibleJson.extractArray(res.data, "menus", "items", "data").map { n ->
-                    val id = n.str("ID_MENU", "idMenu", "kode", "id")
-                    AdminMenuEntry(
-                        idMenu = id,
-                        label = n.str("NAMA_MENU", "namaMenu", "caption", "label", default = id),
-                        group = n.str("GRUP", "grup", "kategori", "parent", default = "Modul"),
-                        enabled = n.bool("TAMPIL", "tampil", "aktif", default = false)
-                    )
-                }.filter { it.idMenu.isNotBlank() }
-                ApiResult.Success(rows)
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    suspend fun fetchAdminUserMenus(usrId: String): ApiResult<List<AdminMenuEntry>> =
+        fetchAdminUserMenusImpl(usrId)
 
     suspend fun saveAdminUserMenus(usrId: String, entries: List<AdminMenuEntry>): ApiResult<String> =
-        safeJsonCall {
-            apiClient.api.saveAdminUserMenus(
-                usrId,
-                entries.map { UserMenuPermissionItem(idMenu = it.idMenu, tampil = if (it.enabled) 1 else 0) }
-            )
-        }
+        saveAdminUserMenusImpl(usrId, entries)
 
-    suspend fun fetchStoreSettings(): ApiResult<ServerStoreSettings> = withContext(Dispatchers.Default) {
-        val res = safeJsonCall { apiClient.api.getAppSettings() }
-        when (res) {
-            is ApiResult.Success -> {
-                val n = FlexibleJson.extractObject(res.data, "data", "settings", "result")
-                ApiResult.Success(
-                    ServerStoreSettings(
-                        namaPerusahaan = n?.str("NAMA_PERUSAHAAN", "namaPerusahaan", "storeName") ?: "",
-                        alamat = n?.str("ALAMAT", "alamat") ?: "",
-                        telp = n?.str("TELP", "telp", "phone") ?: "",
-                        updateHrgJual = n?.bool("UPDATE_HRG_JUAL", "updateHrgJual", default = false) ?: false
-                    )
-                )
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    suspend fun fetchStoreSettings(): ApiResult<ServerStoreSettings> =
+        fetchStoreSettingsImpl()
 
     suspend fun saveStoreSettings(settings: ServerStoreSettings): ApiResult<String> =
-        safeJsonCall {
-            apiClient.api.updateAdminStoreSettings(
-                mapOf(
-                    "namaPerusahaan" to settings.namaPerusahaan.trim(),
-                    "alamat" to settings.alamat.trim(),
-                    "telp" to settings.telp.trim(),
-                    "updateHrgJual" to if (settings.updateHrgJual) "1" else "0"
-                )
-            )
-        }
+        saveStoreSettingsImpl(settings)
 
     suspend fun fetchAdminLogs(
         query: String? = null,
         page: Int = 1,
         limit: Int = 50,
         sortDesc: Boolean = true
-    ): ApiResult<PagedListResult<AuditLogRow>> = withContext(Dispatchers.Default) {
-        val res = safeJsonCall {
-            apiClient.api.getAdminLogs(
-                q = query?.trim()?.takeIf { it.isNotBlank() },
-                page = page,
-                limit = limit,
-                sortBy = "col1",
-                sortDir = if (sortDesc) "desc" else "asc"
-            )
-        }
-        when (res) {
-            is ApiResult.Success -> {
-                val rows = FlexibleJson.extractArray(res.data, "logs", "items", "data").map { n ->
-                    AuditLogRow(
-                        tanggal = n.isoDate("DATELOG", "TGL", "WAKTU", "date", default = "-"),
-                        usrId = n.str("IDUSER", "USR_ID", "usrId", "user", default = "-"),
-                        noRef = n.str("NOREF", "MODUL", "noRef", default = "-"),
-                        activity = n.str("ACTIVITY", "KETERANGAN", "activity", default = "-")
-                    )
-                }
-                ApiResult.Success(PagedListResult(rows = rows, hasMore = extractHasMore(res.data, rows.size, limit)))
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    ): ApiResult<PagedListResult<AuditLogRow>> =
+        fetchAdminLogsImpl(query, page, limit, sortDesc)
 
-    suspend fun fetchAdminBackups(): ApiResult<List<BackupFileRow>> = withContext(Dispatchers.Default) {
-        val res = safeJsonCall { apiClient.api.getAdminBackups() }
-        when (res) {
-            is ApiResult.Success -> {
-                val rows = FlexibleJson.extractArray(res.data, "backups", "items", "data").map { n ->
-                    BackupFileRow(
-                        fileName = n.str("fileName", "NAME", "name", default = "-"),
-                        sizeLabel = n.str("sizeFormatted", "SIZE", "LENGTH", "size", default = "-"),
-                        createdAt = n.str("createdAt", "CREATIONTIME", "date", default = "-")
-                    )
-                }
-                ApiResult.Success(rows)
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    suspend fun fetchAdminBackups(): ApiResult<List<BackupFileRow>> =
+        fetchAdminBackupsImpl()
 
-    suspend fun runAdminBackup(): ApiResult<String> = safeJsonCall { apiClient.api.runAdminBackup() }
+    suspend fun runAdminBackup(): ApiResult<String> =
+        runAdminBackupImpl()
 
     suspend fun closeAdminPeriod(kodePeriode: String): ApiResult<String> =
-        safeJsonCall { apiClient.api.closeAdminPeriod(kodePeriode.trim()) }
+        closeAdminPeriodImpl(kodePeriode)
 
     suspend fun recalcKartuStok(): ApiResult<String> =
-        safeJsonCall { apiClient.api.recalcKartuStok() }
+        recalcKartuStokImpl()
 
-    // ─── Admin Excel 8-Sheet Export / Template / Import ──────────────────────
-    suspend fun fetchAdminExcelMetadata(): ApiResult<ExcelMetadataResponse> = withContext(Dispatchers.Default) {
-        val res = safeJsonCall { apiClient.api.getAdminExcelMetadata() }
-        when (res) {
-            is ApiResult.Success -> {
-                val parsed = runCatching { ExcelTransferRules.parseMetadata(res.data) }
-                    .getOrElse { ExcelMetadataResponse(sheets = ExcelTransferRules.DEFAULT_SHEETS) }
-                ApiResult.Success(parsed)
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    suspend fun fetchAdminExcelMetadata(): ApiResult<ExcelMetadataResponse> =
+        fetchAdminExcelMetadataImpl()
 
     suspend fun downloadAdminExcel(
         kind: ExcelTransferKind,
@@ -1282,95 +1410,8 @@ class OperationalRepository(
         format: String,
         includeInactive: Boolean,
         targetDir: File
-    ): ApiResult<DownloadedExcelPayload> = withContext(Dispatchers.IO) {
-        val normFormat = ExcelTransferRules.normalizeFormat(format)
-        val fallbackName = ExcelTransferRules.defaultExportFileName(kind, normFormat)
-        var tempFile: File? = null
-        try {
-            val response = when (kind) {
-                ExcelTransferKind.EXPORT -> apiClient.excelApi.exportAdminExcel(
-                    sheets = sheets.ifBlank { "all" },
-                    format = normFormat,
-                    includeInactive = includeInactive
-                )
-                ExcelTransferKind.TEMPLATE -> apiClient.excelApi.downloadAdminExcelTemplate(
-                    sheets = sheets.ifBlank { "all" },
-                    format = normFormat
-                )
-            }
-
-            if (!response.isSuccessful) {
-                val errBody = runCatching { response.errorBody()?.string() }.getOrNull()
-                val msg = FlexibleJson.extractErrorMessage(
-                    errBody,
-                    "Gagal mengunduh file ${kind.label} Excel (HTTP ${response.code()})."
-                )
-                return@withContext if (response.code() == 401) {
-                    ApiResult.Unauthorized(msg.ifBlank { "Sesi habis, silakan masuk kembali." })
-                } else {
-                    ApiResult.HttpError(response.code(), msg)
-                }
-            }
-
-            val body = response.body()
-                ?: return@withContext ApiResult.NetworkError("Berkas Excel kosong dari server.")
-
-            val contentType = response.headers()["Content-Type"].orEmpty()
-            if (contentType.contains("application/json", ignoreCase = true) ||
-                contentType.contains("text/html", ignoreCase = true)
-            ) {
-                val text = runCatching { body.string() }.getOrNull()
-                val msg = FlexibleJson.extractErrorMessage(
-                    text,
-                    "Server mengembalikan respons non-Excel."
-                )
-                return@withContext ApiResult.HttpError(response.code(), msg)
-            }
-
-            val fileName = ExcelTransferRules.parseContentDispositionFileName(
-                header = response.headers()["Content-Disposition"],
-                fallbackName = fallbackName
-            )
-            val finalExt = ExcelTransferRules.fileExtension(fileName)
-            val mimeType = ExcelTransferRules.mimeTypeForFormat(
-                if (finalExt in ExcelTransferRules.SUPPORTED_EXTENSIONS) finalExt else normFormat
-            )
-
-            targetDir.mkdirs()
-            val outFile = File(targetDir, fileName)
-            tempFile = outFile
-            body.byteStream().use { input ->
-                FileOutputStream(outFile).use { output ->
-                    input.copyTo(output, bufferSize = 16 * 1024)
-                    output.flush()
-                }
-            }
-
-            val sizeBytes = outFile.length()
-            if (sizeBytes <= 0L) {
-                runCatching { outFile.delete() }
-                return@withContext ApiResult.NetworkError("File Excel hasil unduhan kosong.")
-            }
-
-            ApiResult.Success(
-                DownloadedExcelPayload(
-                    file = outFile,
-                    fileName = fileName,
-                    mimeType = mimeType,
-                    sizeBytes = sizeBytes
-                )
-            )
-        } catch (_: UnknownHostException) {
-            tempFile?.let { runCatching { it.delete() } }
-            ApiResult.NetworkError("Server tidak dapat dijangkau. Periksa koneksi internet atau alamat server.")
-        } catch (_: SocketTimeoutException) {
-            tempFile?.let { runCatching { it.delete() } }
-            ApiResult.NetworkError("Waktu unduh Excel habis (timeout). Coba pilih subset sheet.")
-        } catch (e: Exception) {
-            tempFile?.let { runCatching { it.delete() } }
-            ApiResult.NetworkError("Gagal mengunduh Excel: ${e.localizedMessage ?: "error tidak dikenal"}")
-        }
-    }
+    ): ApiResult<DownloadedExcelPayload> =
+        downloadAdminExcelImpl(kind, sheets, format, includeInactive, targetDir)
 
     suspend fun importAdminExcel(
         file: File,
@@ -1380,390 +1421,79 @@ class OperationalRepository(
         sheets: String,
         updateExisting: Boolean,
         updateStock: Boolean
-    ): ApiResult<ExcelImportResult> = withContext(Dispatchers.IO) {
-        val localError = ExcelTransferRules.validateImportFile(fileName, file.length())
-        if (localError != null) {
-            return@withContext ApiResult.HttpError(400, localError)
-        }
-        val mime = ExcelTransferRules.mimeTypeForFormat(format)
-        val requestBody = file.asRequestBody(mime.toMediaType())
-        val part = MultipartBody.Part.createFormData("file", fileName, requestBody)
-        val res = safeJsonCall {
-            apiClient.excelApi.importAdminExcel(
-                dryRun = dryRun,
-                sheets = sheets.ifBlank { "all" },
-                updateExisting = updateExisting,
-                updateStock = updateStock,
-                file = part
-            )
-        }
-        when (res) {
-            is ApiResult.Success -> {
-                runCatching { ExcelTransferRules.parseImportResult(res.data) }
-                    .fold(
-                        onSuccess = { ApiResult.Success(it) },
-                        onFailure = {
-                            ApiResult.HttpError(
-                                500,
-                                "Format respons impor server tidak dapat dibaca: ${it.localizedMessage ?: "error"}"
-                            )
-                        }
-                    )
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    ): ApiResult<ExcelImportResult> =
+        importAdminExcelImpl(file, fileName, format, dryRun, sheets, updateExisting, updateStock)
 
-    // ─── Auth Password & Server Next-Code / Next-PLU ─────────────────────────
+    // ─── Auth, Pricing, Media & Purchasing (delegated to OperationalCatalogRepositoryDelegate) ─
     suspend fun changeMyPassword(newPassword: String): ApiResult<String> =
-        safeJsonCall { apiClient.api.changePassword(SetApiPasswordRequest(newPassword = newPassword)) }
+        changeMyPasswordImpl(newPassword)
 
-    suspend fun fetchNextItemPlu(divisi: String?, kelompok: String?): ApiResult<String> = withContext(Dispatchers.Default) {
-        val lookup = MasterLookupStore.current
-        val divCode = divisi?.takeIf { it.isNotBlank() }?.let { lookup.resolveDivisionCode(it).ifBlank { it } }
-        val grpCode = kelompok?.takeIf { it.isNotBlank() }?.let { lookup.resolveGroupCode(it).ifBlank { it } }
-        val res = safeJsonCall { apiClient.api.getNextItemPlu(divisi = divCode, kelompok = grpCode) }
-        when (res) {
-            is ApiResult.Success -> {
-                val obj = FlexibleJson.extractObject(res.data, "data", "result")
-                val code = obj?.str("nextPlu", "kodeBarang", "kode", "plu", "value").orEmpty()
-                if (code.isNotBlank()) ApiResult.Success(code)
-                else ApiResult.HttpError(500, "Respons next-plu kosong.")
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    suspend fun fetchNextItemPlu(divisi: String?, kelompok: String?): ApiResult<String> =
+        fetchNextItemPluImpl(divisi, kelompok)
 
-    suspend fun fetchNextPartnerCode(entity: String): ApiResult<String> = withContext(Dispatchers.Default) {
-        val res = safeJsonCall {
-            when (entity) {
-                "customers" -> apiClient.api.getNextCustomerCode()
-                "suppliers" -> apiClient.api.getNextSupplierCode()
-                else -> apiClient.api.getNextEmployeeCode()
-            }
-        }
-        when (res) {
-            is ApiResult.Success -> {
-                val obj = FlexibleJson.extractObject(res.data, "data", "result")
-                val code = obj?.str(
-                    "nextCode", "kode", "kodePelanggan", "kodePemasok", "kodeKaryawan", "value"
-                ).orEmpty()
-                if (code.isNotBlank()) ApiResult.Success(code)
-                else ApiResult.HttpError(500, "Respons next-code kosong.")
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    suspend fun fetchNextPartnerCode(entity: String): ApiResult<String> =
+        fetchNextPartnerCodeImpl(entity)
 
-    // ─── Bulk Pricing Server (Preview & Apply) ───────────────────────────────
     suspend fun previewBulkItemPricing(
         codes: List<String>,
         mode: String,
         value: Double,
         roundingStep: Int
-    ): ApiResult<List<BulkPricingPreviewRow>> = withContext(Dispatchers.Default) {
-        val res = safeJsonCall {
-            apiClient.api.bulkItemPricing(
-                BulkItemPricingRequest(
-                    codes = codes,
-                    mode = mode,
-                    value = value,
-                    roundingStep = roundingStep,
-                    previewOnly = true
-                )
-            )
-        }
-        when (res) {
-            is ApiResult.Success -> {
-                val root = FlexibleJson.extractObject(res.data, "data", "result")
-                val arr = root?.array("preview", "items", "rows", "changes")
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: FlexibleJson.extractArray(res.data, "preview", "items", "rows", "data")
-                val rows = arr.map { n ->
-                    val code = n.str("kodeBarang", "KODE_BARANG", "code", "kode")
-                    BulkPricingPreviewRow(
-                        id = code,
-                        code = code,
-                        name = n.str("namaBarang", "NAMA_BARANG", "name", default = code),
-                        cost = n.lng("hrgBeli", "HRG_BELI", "cost"),
-                        oldPrice = n.lng("oldPrice", "hargaLama", "HRG_JUAL_LAMA", "hrgJualLama"),
-                        newPrice = n.lng("newPrice", "hargaBaru", "HRG_JUAL_BARU", "hrgJualBaru")
-                    )
-                }.filter { it.code.isNotBlank() }
-                ApiResult.Success(rows)
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    ): ApiResult<List<BulkPricingPreviewRow>> =
+        previewBulkItemPricingImpl(codes, mode, value, roundingStep)
 
     suspend fun applyBulkItemPricingServer(
         codes: List<String>,
         mode: String,
         value: Double,
         roundingStep: Int
-    ): ApiResult<String> = safeJsonCall {
-        apiClient.api.bulkItemPricing(
-            BulkItemPricingRequest(
-                codes = codes,
-                mode = mode,
-                value = value,
-                roundingStep = roundingStep,
-                previewOnly = false
-            )
-        )
-    }
+    ): ApiResult<String> =
+        applyBulkItemPricingServerImpl(codes, mode, value, roundingStep)
 
-    // ─── Item Advanced Detail: Level/Tier Pricing, Multi-Unit, Bundle ────────
-    suspend fun fetchItemAdvancedDetail(kodeBarang: String): ApiResult<ItemAdvancedDetail> = withContext(Dispatchers.Default) {
-        val clean = kodeBarang.trim()
-        val res = safeJsonCall { apiClient.api.getItemDetail(clean) }
-        when (res) {
-            is ApiResult.Success -> {
-                val root = FlexibleJson.extractObject(res.data, "data", "result")
-                val itemNode = root?.obj("item", "barang") ?: root
-                val pNode = root?.obj("pricing") ?: itemNode
-                val pricing = if (pNode != null) {
-                    ItemPricingRequest(
-                        margin1 = pNode.dbl("MARGIN1", "margin1"),
-                        margin2 = pNode.dbl("MARGIN2", "margin2"),
-                        margin3 = pNode.dbl("MARGIN3", "margin3"),
-                        margin4 = pNode.dbl("MARGIN4", "margin4"),
-                        margin5 = pNode.dbl("MARGIN5", "margin5"),
-                        levelHrg1 = pNode.dbl("LEVELHRG1", "levelHrg1"),
-                        levelHrg2 = pNode.dbl("LEVELHRG2", "levelHrg2"),
-                        levelHrg3 = pNode.dbl("LEVELHRG3", "levelHrg3"),
-                        levelHrg4 = pNode.dbl("LEVELHRG4", "levelHrg4"),
-                        levelHrg5 = pNode.dbl("LEVELHRG5", "levelHrg5"),
-                        hrgTingkat1Min = pNode.dbl("HRGTINGKAT1_MIN", "hrgTingkat1Min"),
-                        hrgTingkat1Max = pNode.dbl("HRGTINGKAT1_MAX", "hrgTingkat1Max"),
-                        hrgTingkat1 = pNode.dbl("HRGTINGKAT1", "hrgTingkat1"),
-                        hrgTingkat2Min = pNode.dbl("HRGTINGKAT2_MIN", "hrgTingkat2Min"),
-                        hrgTingkat2Max = pNode.dbl("HRGTINGKAT2_MAX", "hrgTingkat2Max"),
-                        hrgTingkat2 = pNode.dbl("HRGTINGKAT2", "hrgTingkat2"),
-                        hrgTingkat3Min = pNode.dbl("HRGTINGKAT3_MIN", "hrgTingkat3Min"),
-                        hrgTingkat3Max = pNode.dbl("HRGTINGKAT3_MAX", "hrgTingkat3Max"),
-                        hrgTingkat3 = pNode.dbl("HRGTINGKAT3", "hrgTingkat3"),
-                        hrgTingkat4Min = pNode.dbl("HRGTINGKAT4_MIN", "hrgTingkat4Min"),
-                        hrgTingkat4Max = pNode.dbl("HRGTINGKAT4_MAX", "hrgTingkat4Max"),
-                        hrgTingkat4 = pNode.dbl("HRGTINGKAT4", "hrgTingkat4"),
-                        hrgTingkat5Min = pNode.dbl("HRGTINGKAT5_MIN", "hrgTingkat5Min"),
-                        hrgTingkat5Max = pNode.dbl("HRGTINGKAT5_MAX", "hrgTingkat5Max"),
-                        hrgTingkat5 = pNode.dbl("HRGTINGKAT5", "hrgTingkat5")
-                    )
-                } else ItemPricingRequest()
-
-                val units = root?.array("units", "satuanKonversi", "conversions").orEmpty().map { u ->
-                    UnitConversionRow(
-                        kodeSatuan = u.str("KODE_SATUAN", "kodeSatuan", "SATUAN", "satuan"),
-                        jmlKonversi = u.int("JML_KONVERSI", "jmlKonversi", "KONVERSI", default = 1),
-                        hrgPersatuan = u.lng("HRG_PERSATUAN", "hrgPersatuan", "HARGA", "harga"),
-                        sBarcode = u.str("S_BARCODE", "sBarcode", "BARCODE", "barcode")
-                    )
-                }.filter { it.kodeSatuan.isNotBlank() }
-
-                val bundle = root?.array("bundleComponents", "bundle", "components", "gabungan").orEmpty().map { b ->
-                    BundleComponentRow(
-                        kodeBarang = b.str("KODE_BARANG", "kodeBarang", "KODE_KOMPONEN"),
-                        namaBarang = b.str("NAMA_BARANG", "namaBarang", default = ""),
-                        jml = b.dbl("JML", "jml", "QTY", "qty", default = 1.0),
-                        satuan = b.str("SATUAN", "satuan", default = ""),
-                        hrgBeli = b.lng("HRG_BELI", "hrgBeli", "HPP", "hpp", default = 0L),
-                        stok = b.dbl("STOK", "stok", "STOK_AKHIR", default = 0.0),
-                        subtotalHpp = b.lng("SUBTOTAL_HPP", "subtotalHpp", default = 0L),
-                        maxPackages = b.int("MAX_PACKAGES", "maxPackages", default = 0),
-                        isStockBottleneck = b.bool("IS_STOCK_BOTTLENECK", "isStockBottleneck", default = false),
-                        jenis = b.str("JENIS", "jenis", "ITEM_TYPE", "itemType", default = "")
-                    )
-                }.filter { it.kodeBarang.isNotBlank() }
-
-                val summaryNode = root?.obj("bundleSummary")
-                val bundleSummary = summaryNode?.let { s ->
-                    BundleSummary(
-                        componentCount = s.int("componentCount", default = bundle.size),
-                        totalEstimatedHpp = s.lng("totalEstimatedHpp", default = 0L),
-                        hargaJual = s.lng("hargaJual", default = 0L),
-                        estimatedProfit = s.lng("estimatedProfit", default = 0L),
-                        estimatedMarginPercent = s.dbl("estimatedMarginPercent", default = 0.0),
-                        effectiveBundleStock = s.int("effectiveBundleStock", default = 0),
-                        bottleneckKode = s.str("bottleneckKode", default = ""),
-                        bottleneckNama = s.str("bottleneckNama", default = "")
-                    )
-                }
-                val effStock = when {
-                    itemNode?.hasAny("effectiveBundleStock") == true -> itemNode.int("effectiveBundleStock", default = 0)
-                    bundleSummary != null -> bundleSummary.effectiveBundleStock
-                    else -> null
-                }
-
-                ApiResult.Success(
-                    ItemAdvancedDetail(
-                        kodeBarang = clean,
-                        pricing = pricing,
-                        units = units,
-                        bundleComponents = bundle,
-                        bundleSummary = bundleSummary,
-                        effectiveBundleStock = effStock
-                    )
-                )
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    suspend fun fetchItemAdvancedDetail(kodeBarang: String): ApiResult<ItemAdvancedDetail> =
+        fetchItemAdvancedDetailImpl(kodeBarang)
 
     suspend fun saveItemPricing(kodeBarang: String, pricing: ItemPricingRequest): ApiResult<String> =
-        safeJsonCall { apiClient.api.updateItemPricing(kodeBarang.trim(), pricing) }
+        saveItemPricingImpl(kodeBarang, pricing)
 
     suspend fun upsertItemUnit(kodeBarang: String, req: UnitConversionRequest): ApiResult<String> =
-        safeJsonCall { apiClient.api.upsertItemUnit(kodeBarang.trim(), req) }
+        upsertItemUnitImpl(kodeBarang, req)
 
     suspend fun deleteItemUnit(kodeBarang: String, kodeSatuan: String): ApiResult<String> =
-        safeJsonCall { apiClient.api.deleteItemUnit(kodeBarang.trim(), kodeSatuan.trim()) }
+        deleteItemUnitImpl(kodeBarang, kodeSatuan)
 
     suspend fun saveItemBundle(
         kodeBarang: String,
         components: List<BundleComponentRequest>,
         syncHpp: Boolean = false
     ): ApiResult<String> =
-        safeJsonCall { apiClient.api.setItemBundleComponents(kodeBarang.trim(), components, syncHpp = syncHpp) }
+        saveItemBundleImpl(kodeBarang, components, syncHpp)
 
-    // ─── Entity Multipart Images (items / customers / employees) ─────────────
-    suspend fun fetchEntityImageBytes(entity: String, kode: String): ByteArray? = withContext(Dispatchers.IO) {
-        if (!apiClient.hasToken() || kode.isBlank()) return@withContext null
-        try {
-            val resp = apiClient.api.getEntityImage(entity, kode.trim())
-            if (resp.isSuccessful) {
-                val bytes = resp.body()?.bytes()
-                if (bytes != null && bytes.isNotEmpty()) bytes else null
-            } else null
-        } catch (_: Exception) {
-            null
-        }
-    }
+    suspend fun fetchEntityImageBytes(entity: String, kode: String): ByteArray? =
+        fetchEntityImageBytesImpl(entity, kode)
 
     suspend fun uploadEntityImage(
         context: Context,
         entity: String,
         kode: String,
         uri: Uri
-    ): ApiResult<String> {
-        val jpegBytes = withContext(Dispatchers.IO) {
-            try {
-                val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: return@withContext null
-                val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@withContext raw
-                val maxSide = 1600
-                val scaled = if (bitmap.width > maxSide || bitmap.height > maxSide) {
-                    val ratio = minOf(maxSide.toFloat() / bitmap.width, maxSide.toFloat() / bitmap.height)
-                    Bitmap.createScaledBitmap(
-                        bitmap,
-                        (bitmap.width * ratio).toInt().coerceAtLeast(1),
-                        (bitmap.height * ratio).toInt().coerceAtLeast(1),
-                        true
-                    )
-                } else bitmap
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                if (scaled !== bitmap) scaled.recycle()
-                bitmap.recycle()
-                out.toByteArray()
-            } catch (_: Exception) {
-                null
-            }
-        } ?: return ApiResult.HttpError(400, "Gagal membaca berkas gambar yang dipilih.")
-
-        val body = jpegBytes.toRequestBody("image/jpeg".toMediaType())
-        val part = MultipartBody.Part.createFormData("file", "${entity}_${kode.trim()}.jpg", body)
-        return safeJsonCall { apiClient.api.uploadEntityImage(entity, kode.trim(), part) }
-    }
+    ): ApiResult<String> =
+        uploadEntityImageImpl(context, entity, kode, uri)
 
     suspend fun deleteEntityImage(entity: String, kode: String): ApiResult<String> =
-        safeJsonCall { apiClient.api.deleteEntityImage(entity, kode.trim()) }
+        deleteEntityImageImpl(entity, kode)
 
-    // ─── Purchasing: Low Stock Suggestions & Live Supplier Payables ──────────
     suspend fun fetchLowStockSuggestions(
         supplierCodeOrName: String? = null,
         divisi: String? = null,
         kelompok: String? = null
-    ): ApiResult<List<LowStockSuggestionRow>> = withContext(Dispatchers.Default) {
-        val supParam = supplierCodeOrName?.trim()?.takeIf { it.isNotBlank() && it != "-" }?.let {
-            MasterLookupStore.current.resolveSupplierCode(it).ifBlank { it }
-        }
-        val res = safeJsonCall {
-            apiClient.api.getLowStockSuggestions(supplier = supParam, divisi = divisi, kelompok = kelompok)
-        }
-        when (res) {
-            is ApiResult.Success -> {
-                val lookup = MasterLookupStore.current
-                val rows = FlexibleJson.extractArray(res.data, "items", "suggestions", "data").map { n ->
-                    val stok = n.int("STOK_AKHIR", "stokAkhir", "stok")
-                    val min = n.int("STOK_MIN", "stokMin", default = 0).coerceAtLeast(0)
-                    val max = n.int("STOK_MAKS", "stokMaks", default = 0).coerceAtLeast(0)
-                    val reorder = n.int("JML_REORDER", "jmlReorder", "suggestedQty", "ORDER_QTY", default = 0)
-                    val suggested = when {
-                        reorder > 0 -> reorder
-                        max > min && max > stok -> (max - stok).coerceAtLeast(1)
-                        min > 0 -> (maxOf(min * 2, 10) - stok.coerceAtLeast(0)).coerceAtLeast(1)
-                        else -> (10 - stok.coerceAtLeast(0)).coerceAtLeast(1)
-                    }
-                    LowStockSuggestionRow(
-                        kodeBarang = n.str("KODE_BARANG", "kodeBarang", "kode"),
-                        namaBarang = n.str("NAMA_BARANG", "namaBarang", "nama"),
-                        satuan = lookup.resolveUnitName(n.str("SATUAN", "satuan", default = "PCS")),
-                        stokAkhir = stok,
-                        stokMin = min,
-                        suggestedQty = suggested,
-                        hargaBeli = n.lng("HRG_BELI", "hrgBeli", "hargaBeli"),
-                        pemasok = lookup.resolveSupplierName(n.str("PEMASOK", "pemasok", default = "-"))
-                    )
-                }.filter { it.kodeBarang.isNotBlank() }
-                ApiResult.Success(rows)
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    ): ApiResult<List<LowStockSuggestionRow>> =
+        fetchLowStockSuggestionsImpl(supplierCodeOrName, divisi, kelompok)
 
-    suspend fun fetchPayablesBySupplier(supplierCodeOrName: String): ApiResult<List<SupplierOpenPayableRow>> = withContext(Dispatchers.Default) {
-        val supCode = MasterLookupStore.current.resolveSupplierCode(supplierCodeOrName.trim())
-            .ifBlank { supplierCodeOrName.trim() }
-        val res = safeJsonCall { apiClient.api.getPayablesBySupplier(supCode) }
-        when (res) {
-            is ApiResult.Success -> {
-                val rows = FlexibleJson.extractArray(res.data, "items", "payables", "data").map { n ->
-                    val jmlBayar = n.lng("JMLBAYAR", "jmlBayar", "total")
-                    val terbayar = n.lng("JMLTERBAYAR", "jmlTerbayar", "paid")
-                    val rawSisa = n.lng("SISA", "sisa", "remaining")
-                    val sisa = if (rawSisa > 0L) rawSisa else (jmlBayar - terbayar).coerceAtLeast(0L)
-                    SupplierOpenPayableRow(
-                        notrans = n.str("NOTRANS", "notrans", "id"),
-                        tglTrans = n.isoDate("TGL_TRANS", "tglTrans", default = "-"),
-                        setoranKe = n.int("SETORANKE", "setoranKe", default = 1),
-                        tglSetor = n.isoDate("TGLSETOR", "tglSetor", default = "-"),
-                        jmlBayar = jmlBayar,
-                        jmlTerbayar = terbayar,
-                        sisa = sisa
-                    )
-                }.filter { it.notrans.isNotBlank() && it.sisa > 0L }
-                ApiResult.Success(rows)
-            }
-            is ApiResult.Unauthorized -> res
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
-        }
-    }
+    suspend fun fetchPayablesBySupplier(supplierCodeOrName: String): ApiResult<List<SupplierOpenPayableRow>> =
+        fetchPayablesBySupplierImpl(supplierCodeOrName)
 
-    private fun extractHasMore(rawJson: String, fetchedCount: Int, limit: Int): Boolean {
+    internal fun extractHasMore(rawJson: String, fetchedCount: Int, limit: Int): Boolean {
         val root = FlexibleJson.parseRoot(rawJson) as? JSONObject ?: return fetchedCount >= limit
         val node = JsonNode(root)
         val meta = node.obj("meta", "pagination")

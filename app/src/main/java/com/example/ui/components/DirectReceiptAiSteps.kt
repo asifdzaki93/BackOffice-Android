@@ -24,8 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -147,8 +145,8 @@ fun DirectReceiptCaptureStep(
                                 color = alias.brandForeground1
                             )
                         } else {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
+                            FluentIcon(
+                                resId = FluentIcons.SparkleFilled,
                                 contentDescription = null,
                                 tint = alias.brandForeground1,
                                 modifier = Modifier.size(28.dp)
@@ -218,19 +216,12 @@ fun DirectReceiptCaptureStep(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(
+                        FluentSubtleButton(
+                            text = "Atur AI",
                             onClick = onOpenAiConfig,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("goods_receipt_ai_config_btn")
-                        ) {
-                            Text(
-                                text = "Atur AI",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = alias.brandForeground1
-                            )
-                        }
+                            contentColor = alias.brandForeground1,
+                            modifier = Modifier.testTag("goods_receipt_ai_config_btn")
+                        )
                     }
                 }
             }
@@ -265,19 +256,12 @@ fun DirectReceiptCaptureStep(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (draft.scannedPages.size < ReceiptImageHelper.MAX_RECEIPT_PAGES && !isAiScanning && !isBusy && onAppendPageCamera != null) {
-                                TextButton(
+                                FluentSubtleButton(
+                                    text = "+ Tambah Hal.",
                                     onClick = onAppendPageCamera,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("direct_receipt_add_page_step1_btn")
-                                ) {
-                                    Text(
-                                        text = "+ Tambah Hal.",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = alias.brandForeground1
-                                    )
-                                }
+                                    contentColor = alias.brandForeground1,
+                                    modifier = Modifier.testTag("direct_receipt_add_page_step1_btn")
+                                )
                             }
                         }
                         Row(
@@ -404,18 +388,13 @@ fun DirectReceiptCaptureStep(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center
             ) {
-                TextButton(
+                FluentSubtleButton(
+                    text = "Lewati foto struk & isi manual →",
                     onClick = onSkipToManual,
                     enabled = !isAiScanning && !isBusy,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("direct_receipt_skip_manual_btn")
-                ) {
-                    Text(
-                        text = "Lewati foto struk & isi manual →",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                )
             }
         }
     }
@@ -1195,9 +1174,11 @@ fun DirectReceiptReviewStep(
                                 )
                             }
                         }
-                        TextButton(onClick = onJumpToSupplier) {
-                            Text("Ubah", color = alias.brandForeground1)
-                        }
+                        FluentSubtleButton(
+                            text = "Ubah",
+                            onClick = onJumpToSupplier,
+                            contentColor = alias.brandForeground1
+                        )
                     }
                     HorizontalDivider(color = colors.dividerColor)
                     Row(
@@ -1227,9 +1208,11 @@ fun DirectReceiptReviewStep(
                                 )
                             }
                         }
-                        TextButton(onClick = onJumpToItems) {
-                            Text("Cek Item", color = alias.brandForeground1)
-                        }
+                        FluentSubtleButton(
+                            text = "Cek Item",
+                            onClick = onJumpToItems,
+                            contentColor = alias.brandForeground1
+                        )
                     }
                 }
             }
@@ -1320,17 +1303,12 @@ fun DirectReceiptReviewStep(
                                 color = colors.amberText,
                                 modifier = Modifier.weight(1f)
                             )
-                            TextButton(
+                            FluentSubtleButton(
+                                text = "Sesuaikan",
                                 onClick = { onDraftChange(draft.copy(paidAmountText = grandTotal.toString())) },
+                                contentColor = alias.brandForeground1,
                                 modifier = Modifier.testTag("goods_receipt_sync_paid_btn")
-                            ) {
-                                Text(
-                                    text = "Sesuaikan",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = alias.brandForeground1
-                                )
-                            }
+                            )
                         }
                     }
 

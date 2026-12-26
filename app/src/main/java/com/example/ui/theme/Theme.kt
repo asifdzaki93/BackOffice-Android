@@ -46,7 +46,16 @@ data class FluentExtendedColors(
     val indigoBg: Color,
     val commandBarBg: Color,
     val commandBarContent: Color,
-    val commandBarChipBg: Color
+    val commandBarChipBg: Color,
+    val commandBarSuccessFg: Color,
+    val commandBarDangerFg: Color,
+    val bevelStroke: Color,
+    val toastBg: Color,
+    val toastFg: Color,
+    val toastBorder: Color,
+    val toastSuccessIcon: Color,
+    val emeraldOnHero: Color,
+    val cameraOverlayBg: Color
 ) {
     companion object {
         fun from(alias: FluentAliasTokens, surfaceMode: BackdropSurface): FluentExtendedColors {
@@ -79,7 +88,24 @@ data class FluentExtendedColors(
                     if (alias.isDark) Color(0x33000000) else Color(0x33FFFFFF)
                 } else {
                     if (alias.isDark) Color(0x1A000000) else Color(0x26FFFFFF)
-                }
+                },
+                commandBarSuccessFg = when {
+                    alias.isHighContrast -> alias.neutralForegroundInverted
+                    alias.isDark -> FluentEmerald
+                    else -> FluentEmeraldOnCommandBar
+                },
+                commandBarDangerFg = when {
+                    alias.isHighContrast -> alias.neutralForegroundInverted
+                    alias.isDark -> FluentRoseDark
+                    else -> FluentRoseOnCommandBar
+                },
+                bevelStroke = if (alias.isDark) FluentBevelStrokeDark else FluentBevelStrokeLight,
+                toastBg = if (alias.isDark) FluentTextPrimaryDark else FluentToastSurfaceLight,
+                toastFg = if (alias.isDark) FluentTextPrimaryLight else Color.White,
+                toastBorder = if (alias.isDark) FluentToastBorderDark else FluentToastBorderLight,
+                toastSuccessIcon = if (alias.isDark) FluentEmerald else FluentEmeraldToastLight,
+                emeraldOnHero = if (alias.isHighContrast) Color.White else FluentEmeraldOnHero,
+                cameraOverlayBg = FluentCameraOverlayBg
             )
         }
     }

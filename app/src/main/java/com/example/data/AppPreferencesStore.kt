@@ -54,7 +54,9 @@ data class AppPreferences(
     val aiModel: String = DEFAULT_SUMOPOD_MODEL,
     val tavilyApiKey: String = "",
     val homeDashboardCacheJson: String = "",
-    val stockOpnameMode: StockOpnameMode = StockOpnameMode.OPEN
+    val stockOpnameMode: StockOpnameMode = StockOpnameMode.OPEN,
+    val lastOpnameAccuracyPercent: Int? = null,
+    val lastOpnameCountedCount: Int = 0
 ) {
     val isDarkMode: Boolean
         get() = themePreference == ThemePreference.DARK
@@ -105,6 +107,8 @@ class AppPreferencesStore(private val context: Context) {
         val TAVILY_API_KEY = stringPreferencesKey("tavily_api_key")
         val HOME_DASHBOARD_CACHE_JSON = stringPreferencesKey("home_dashboard_cache_json")
         val STOCK_OPNAME_MODE = stringPreferencesKey("stock_opname_mode")
+        val LAST_OPNAME_ACCURACY_PCT = stringPreferencesKey("last_opname_accuracy_pct")
+        val LAST_OPNAME_COUNTED_COUNT = stringPreferencesKey("last_opname_counted_count")
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -159,7 +163,9 @@ class AppPreferencesStore(private val context: Context) {
             homeDashboardCacheJson = prefs[Keys.HOME_DASHBOARD_CACHE_JSON] ?: "",
             stockOpnameMode = StockOpnameMode.entries.firstOrNull {
                 it.name == prefs[Keys.STOCK_OPNAME_MODE]
-            } ?: StockOpnameMode.OPEN
+            } ?: StockOpnameMode.OPEN,
+            lastOpnameAccuracyPercent = prefs[Keys.LAST_OPNAME_ACCURACY_PCT]?.toIntOrNull()?.coerceIn(0, 100),
+            lastOpnameCountedCount = prefs[Keys.LAST_OPNAME_COUNTED_COUNT]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
         )
     }.flowOn(Dispatchers.Default)
 
@@ -236,6 +242,13 @@ class AppPreferencesStore(private val context: Context) {
 
     suspend fun setStockOpnameMode(mode: StockOpnameMode) {
         context.dataStore.edit { it[Keys.STOCK_OPNAME_MODE] = mode.name }
+    }
+
+    suspend fun saveLastOpnameAccuracy(accuracyPercent: Int, countedCount: Int) {
+        context.dataStore.edit {
+            it[Keys.LAST_OPNAME_ACCURACY_PCT] = accuracyPercent.coerceIn(0, 100).toString()
+            it[Keys.LAST_OPNAME_COUNTED_COUNT] = countedCount.coerceAtLeast(0).toString()
+        }
     }
 
     suspend fun saveMasterDraftJson(rawJson: String) {

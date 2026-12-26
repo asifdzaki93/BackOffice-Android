@@ -11,14 +11,17 @@ import com.example.data.api.AuditLogRow
 import com.example.data.api.BackupFileRow
 import com.example.data.api.BranchMutationRequest
 import com.example.data.api.BranchMutationRow
+import com.example.data.api.CartPromoResult
 import com.example.data.api.CashDepositRow
-import com.example.data.api.CashShiftRow
-import com.example.data.api.CloseShiftRequest
+import com.example.data.api.CashDepositSummary
+import com.example.data.api.CashReportReceiptPayload
+import com.example.data.api.CustomerMemberStatus
 import com.example.data.api.GudangStockRow
 import com.example.data.api.InventoryOverviewSummary
 import com.example.data.api.InventoryStockSort
 import com.example.data.api.KartuStokRow
 import com.example.data.api.LowStockSuggestionRow
+import com.example.data.api.ThermalReceiptPayload
 import com.example.data.api.PettyCashRequest
 import com.example.data.api.PettyCashRow
 import com.example.data.api.PromoQtyRequest
@@ -41,10 +44,12 @@ import com.example.data.api.ExcelSavedFile
 import com.example.data.api.ExcelSelectedImportFile
 import com.example.data.api.ExcelTransferKind
 import com.example.data.api.ExcelTransferRules
+import com.example.data.api.UnitConversionRow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
@@ -96,10 +101,41 @@ data class OperationalUiState(
     val pettyCashGroup: String = "Kantor",
     val pettyCashRows: List<PettyCashRow> = emptyList(),
     val isPettyCashLoading: Boolean = false,
-    val shifts: List<CashShiftRow> = emptyList(),
-    val isShiftsLoading: Boolean = false,
     val deposits: List<CashDepositRow> = emptyList(),
     val isDepositsLoading: Boolean = false,
+    val activeDeposit: CashDepositRow? = null,
+    val isActiveDepositLoading: Boolean = false,
+    val activeDepositSummary: CashDepositSummary? = null,
+    val isDepositSummaryLoading: Boolean = false,
+    val depositSummaryError: String? = null,
+    val depositReceiptPayload: CashReportReceiptPayload? = null,
+    val isDepositReceiptLoading: Boolean = false,
+    val depositReceiptError: String? = null,
+
+    // Sale Thermal Receipt Preview
+    val saleReceiptPayload: ThermalReceiptPayload? = null,
+    val isSaleReceiptLoading: Boolean = false,
+    val saleReceiptError: String? = null,
+
+    // Customer Member Status & Renew
+    val customerMemberStatus: CustomerMemberStatus? = null,
+    val isCustomerStatusLoading: Boolean = false,
+    val customerStatusError: String? = null,
+    val isRenewingMember: Boolean = false,
+
+    // Supervisor Override Gate (khusus non-Administrator)
+    val supervisorPrompt: SupervisorOverridePrompt? = null,
+    val isVerifyingSupervisor: Boolean = false,
+    val supervisorError: String? = null,
+    val lastSupervisorName: String? = null,
+
+    // Multi-Unit & Promo Simulator
+    val simScannedProduct: ScannedProductResult? = null,
+    val isSimScanLoading: Boolean = false,
+    val simScanError: String? = null,
+    val simCartPromo: CartPromoResult? = null,
+    val isSimCartPromoLoading: Boolean = false,
+    val simCartPromoError: String? = null,
 
     // Admin
     val adminUsers: List<AdminUserRow> = emptyList(),
@@ -139,8 +175,17 @@ data class OperationalUiState(
     val excelLastCommittedResult: ExcelImportResult? = null,
     val excelImportError: String? = null,
 
+    // P2 BackOffice extensions (Consignments, History, Reports)
+    val p2: OperationalP2State = OperationalP2State(),
+
     // Global busy flag for operational mutations
     val isSubmitting: Boolean = false
+)
+
+data class SupervisorOverridePrompt(
+    val actionLabel: String,
+    val description: String = "",
+    val onAuthorized: (supervisorName: String) -> Unit
 )
 
 /**
@@ -148,16 +193,23 @@ data class OperationalUiState(
  * (Stok Opname Berjalan, Inventori, Promo & Voucher, Referensi Master, Keuangan, Admin).
  */
 class OperationalController(
-    private val scope: CoroutineScope,
-    private val repo: OperationalRepository,
+    internal val scope: CoroutineScope,
+    internal val repo: OperationalRepository,
     private val prefsStore: AppPreferencesStore,
-    private val onToast: (String, Boolean) -> Unit,
-    private val onUnauthorized: () -> Unit,
-    private val onAfterStockChanged: () -> Unit,
-    private val onRefreshLookups: () -> Unit
+    internal val onToast: (String, Boolean) -> Unit,
+    internal val onUnauthorized: () -> Unit,
+    internal val onAfterStockChanged: () -> Unit,
+    internal val onRefreshLookups: () -> Unit
 ) {
     private val _state = MutableStateFlow(OperationalUiState())
     val state: StateFlow<OperationalUiState> = _state.asStateFlow()
+
+    internal val currentState: OperationalUiState
+        get() = _state.value
+
+    internal fun updateState(transform: (OperationalUiState) -> OperationalUiState) {
+        _state.update(transform)
+    }
 
     fun resetOnLogout() {
         _state.value = OperationalUiState()
@@ -178,6 +230,7 @@ class OperationalController(
         kodeGudang: String,
         keterangan: String,
         counts: Map<String, Int>,
+        referenceStockMap: Map<String, Int> = emptyMap(),
         onSuccess: () -> Unit
     ) {
         if (counts.isEmpty()) {
@@ -189,8 +242,39 @@ class OperationalController(
             when (val res = repo.submitStockOpnameBatch(kodeGudang, keterangan, counts)) {
                 is ApiResult.Success -> {
                     prefsStore.saveStockOpnameDraftJson("")
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast("Stok opname ${counts.size} barang berhasil disimpan ke server.", false)
+                    val fallbackWhMap = _state.value.opnameWarehouseStockMap
+                    val comparable = counts.entries.filter { (code, _) ->
+                        val key = code.uppercase()
+                        key in referenceStockMap || code in referenceStockMap || key in fallbackWhMap
+                    }
+                    val accuracyPct = if (comparable.isNotEmpty()) {
+                        val matched = comparable.count { (code, qty) ->
+                            val key = code.uppercase()
+                            val expected = referenceStockMap[key] ?: referenceStockMap[code] ?: fallbackWhMap[key]
+                            expected != null && qty == expected
+                        }
+                        ((matched * 100) / comparable.size).coerceIn(0, 100)
+                    } else {
+                        null
+                    }
+                    if (accuracyPct != null) {
+                        prefsStore.saveLastOpnameAccuracy(accuracyPct, counts.size)
+                    }
+                    _state.update { cur ->
+                        cur.copy(
+                            isSubmitting = false,
+                            inventorySummary = if (accuracyPct != null) {
+                                cur.inventorySummary?.copy(
+                                    lastOpnameAccuracyPercent = accuracyPct,
+                                    lastOpnameCountedCount = counts.size
+                                )
+                            } else {
+                                cur.inventorySummary
+                            }
+                        )
+                    }
+                    val accSuffix = accuracyPct?.let { " • Akurasi $it%" }.orEmpty()
+                    onToast("Stok opname ${counts.size} barang berhasil disimpan ke server$accSuffix.", false)
                     onAfterStockChanged()
                     onSuccess()
                 }
@@ -214,8 +298,130 @@ class OperationalController(
     fun loadInventoryOverview(catalogItems: List<MasterItemEntity>) {
         scope.launch {
             _state.update { it.copy(isInventorySummaryLoading = true) }
-            val summary = repo.fetchInventoryOverview(catalogItems)
+            val prefs = runCatching { prefsStore.preferences.first() }.getOrNull()
+            val summary = repo.fetchInventoryOverview(
+                catalogItems = catalogItems,
+                lastOpnameAccuracyPercent = prefs?.lastOpnameAccuracyPercent,
+                lastOpnameCountedCount = prefs?.lastOpnameCountedCount ?: 0
+            )
             _state.update { it.copy(inventorySummary = summary, isInventorySummaryLoading = false) }
+        }
+    }
+
+    fun submitQuickStockAdjustment(
+        kodeGudang: String,
+        kodeBarang: String,
+        stokFisik: Int,
+        alasan: String,
+        catatan: String,
+        onSuccess: () -> Unit
+    ) {
+        if (alasan.isBlank()) {
+            onToast("Pilih alasan koreksi stok terlebih dahulu.", true)
+            return
+        }
+        scope.launch {
+            _state.update { it.copy(isSubmitting = true) }
+            when (val res = repo.submitQuickStockAdjustment(kodeGudang, kodeBarang, stokFisik, alasan, catatan)) {
+                is ApiResult.Success -> {
+                    _state.update { it.copy(isSubmitting = false) }
+                    onToast("Koreksi stok $kodeBarang ($alasan) berhasil disimpan.", false)
+                    onAfterStockChanged()
+                    onSuccess()
+                }
+                is ApiResult.Unauthorized -> {
+                    _state.update { it.copy(isSubmitting = false) }
+                    onUnauthorized()
+                }
+                is ApiResult.HttpError -> {
+                    _state.update { it.copy(isSubmitting = false) }
+                    onToast(res.message, true)
+                }
+                is ApiResult.NetworkError -> {
+                    _state.update { it.copy(isSubmitting = false) }
+                    onToast(res.message, true)
+                }
+            }
+        }
+    }
+
+    suspend fun loadItemUnitConversions(kodeBarang: String): List<UnitConversionRow> {
+        val clean = kodeBarang.trim()
+        if (clean.isEmpty()) return emptyList()
+        return when (val res = repo.fetchItemAdvancedDetail(clean)) {
+            is ApiResult.Success -> res.data.units
+            is ApiResult.Unauthorized -> {
+                onUnauthorized()
+                emptyList()
+            }
+            else -> emptyList()
+        }
+    }
+
+    fun exportInventorySpreadsheet(context: Context, format: String) {
+        if (_state.value.isExcelDownloading) return
+        val normalized = ExcelTransferRules.normalizeFormat(format)
+        scope.launch {
+            _state.update {
+                it.copy(
+                    isExcelDownloading = true,
+                    excelDownloadingKind = ExcelTransferKind.EXPORT,
+                    excelDownloadError = null
+                )
+            }
+            val appCtx = context.applicationContext
+            when (
+                val res = repo.downloadAdminExcel(
+                    kind = ExcelTransferKind.EXPORT,
+                    sheets = "barang",
+                    format = normalized,
+                    includeInactive = false,
+                    targetDir = ExcelFileHelper.reportsCacheDir(appCtx)
+                )
+            ) {
+                is ApiResult.Success -> {
+                    val saved = ExcelFileHelper.saveToDownloadsAndBuildMeta(
+                        context = appCtx,
+                        kind = ExcelTransferKind.EXPORT,
+                        cacheFile = res.data.file,
+                        fileName = res.data.fileName,
+                        mimeType = res.data.mimeType
+                    )
+                    _state.update {
+                        it.copy(
+                            isExcelDownloading = false,
+                            excelDownloadingKind = null,
+                            excelLastSavedFile = saved,
+                            excelDownloadError = null
+                        )
+                    }
+                    onToast("Data inventori tersimpan di Downloads: ${saved.fileName}", false)
+                }
+                is ApiResult.Unauthorized -> {
+                    _state.update { it.copy(isExcelDownloading = false, excelDownloadingKind = null) }
+                    onUnauthorized()
+                }
+                is ApiResult.HttpError -> {
+                    _state.update {
+                        it.copy(
+                            isExcelDownloading = false,
+                            excelDownloadingKind = null,
+                            excelDownloadError = res.message
+                        )
+                    }
+                    onToast(res.message, true)
+                }
+                is ApiResult.NetworkError -> {
+                    _state.update {
+                        it.copy(
+                            isExcelDownloading = false,
+                            excelDownloadingKind = null,
+                            excelDownloadError = res.message
+                        )
+                    }
+                    onToast(res.message, true)
+                }
+            }
         }
     }
 
@@ -648,864 +854,68 @@ class OperationalController(
         }
     }
 
-    // ─── Finance / Cash ──────────────────────────────────────────────────────
-    fun loadPettyCash(kelompok: String = _state.value.pettyCashGroup) {
-        val clean = kelompok.trim().ifBlank { "Kantor" }
-        scope.launch {
-            _state.update { it.copy(pettyCashGroup = clean, isPettyCashLoading = true) }
-            when (val res = repo.fetchPettyCash(clean)) {
-                is ApiResult.Success -> _state.update { it.copy(pettyCashRows = res.data, isPettyCashLoading = false) }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isPettyCashLoading = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError, is ApiResult.NetworkError -> _state.update { it.copy(isPettyCashLoading = false) }
-            }
-        }
-    }
+    // ─── Finance / Cash (delegated to OperationalFinanceControllerDelegate.kt) ───
+    fun loadPettyCash(kelompok: String = _state.value.pettyCashGroup) = loadPettyCashImpl(kelompok)
+    fun savePettyCash(req: PettyCashRequest, onSuccess: () -> Unit) = savePettyCashImpl(req, onSuccess)
+    fun transferCash(from: String, to: String, nominal: Double, keterangan: String, onSuccess: () -> Unit) =
+        transferCashImpl(from, to, nominal, keterangan, onSuccess)
+    fun loadDeposits() = loadDepositsImpl()
+    fun loadActiveDeposit() = loadActiveDepositImpl()
+    fun loadDepositReceipt(noTrans: String) = loadDepositReceiptImpl(noTrans)
+    fun clearDepositReceipt() = clearDepositReceiptImpl()
+    fun loadSaleReceipt(noTrans: String) = loadSaleReceiptImpl(noTrans)
+    fun clearSaleReceipt() = clearSaleReceiptImpl()
+    fun loadCustomerStatus(kode: String) = loadCustomerStatusImpl(kode)
+    fun clearCustomerStatus() = clearCustomerStatusImpl()
+    fun renewCustomerMember(kode: String, months: Int = 12, onSuccess: () -> Unit = {}) =
+        renewCustomerMemberImpl(kode, months, onSuccess)
+    fun requireSupervisorOrRun(
+        isAdmin: Boolean,
+        actionLabel: String,
+        description: String = "",
+        onAuthorized: () -> Unit
+    ) = requireSupervisorOrRunImpl(isAdmin, actionLabel, description, onAuthorized)
+    fun submitSupervisorVerification(usrId: String, password: String) =
+        submitSupervisorVerificationImpl(usrId, password)
+    fun dismissSupervisorPrompt() = dismissSupervisorPromptImpl()
+    fun openDeposit(saldoAwal: Double, keterangan: String, onSuccess: () -> Unit) =
+        openDepositImpl(saldoAwal, keterangan, onSuccess)
+    fun loadDepositSummary(noTrans: String) = loadDepositSummaryImpl(noTrans)
+    fun clearDepositSummary() = clearDepositSummaryImpl()
+    fun simulateScanProduct(code: String) = simulateScanProductImpl(code)
+    fun simulateCartPromo(totalBelanja: Long) = simulateCartPromoImpl(totalBelanja)
+    fun saveDeposit(req: SetoranKasirRequest, onSuccess: () -> Unit) = saveDepositImpl(req, onSuccess)
 
-    fun savePettyCash(req: PettyCashRequest, onSuccess: () -> Unit) {
-        scope.launch {
-            _state.update { it.copy(isSubmitting = true) }
-            when (val res = repo.savePettyCash(req)) {
-                is ApiResult.Success -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast("Transaksi kas ${req.jenis.lowercase()} berhasil dicatat.", false)
-                    loadPettyCash(req.kelompok)
-                    onSuccess()
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
-    fun transferCash(from: String, to: String, nominal: Double, keterangan: String, onSuccess: () -> Unit) {
-        scope.launch {
-            _state.update { it.copy(isSubmitting = true) }
-            when (val res = repo.transferCash(from, to, nominal, keterangan)) {
-                is ApiResult.Success -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast("Transfer kas dari $from ke $to berhasil dicatat.", false)
-                    loadPettyCash(_state.value.pettyCashGroup)
-                    onSuccess()
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
-    fun loadShifts() {
-        scope.launch {
-            _state.update { it.copy(isShiftsLoading = true) }
-            when (val res = repo.fetchShifts()) {
-                is ApiResult.Success -> _state.update { it.copy(shifts = res.data, isShiftsLoading = false) }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isShiftsLoading = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError, is ApiResult.NetworkError -> _state.update { it.copy(isShiftsLoading = false) }
-            }
-        }
-    }
-
-    fun openShift(saldoAwal: Double, catatan: String, onSuccess: () -> Unit) {
-        scope.launch {
-            _state.update { it.copy(isSubmitting = true) }
-            when (val res = repo.openShift(saldoAwal, catatan)) {
-                is ApiResult.Success -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast("Shift kasir berhasil dibuka.", false)
-                    loadShifts()
-                    onSuccess()
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
-    fun closeShift(tid: String, req: CloseShiftRequest, onSuccess: () -> Unit) {
-        scope.launch {
-            _state.update { it.copy(isSubmitting = true) }
-            when (val res = repo.closeShift(tid, req)) {
-                is ApiResult.Success -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast("Shift kasir #$tid berhasil ditutup.", false)
-                    loadShifts()
-                    onSuccess()
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
-    fun loadDeposits() {
-        scope.launch {
-            _state.update { it.copy(isDepositsLoading = true) }
-            when (val res = repo.fetchDeposits()) {
-                is ApiResult.Success -> _state.update { it.copy(deposits = res.data, isDepositsLoading = false) }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isDepositsLoading = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError, is ApiResult.NetworkError -> _state.update { it.copy(isDepositsLoading = false) }
-            }
-        }
-    }
-
-    fun saveDeposit(req: SetoranKasirRequest, onSuccess: () -> Unit) {
-        scope.launch {
-            _state.update { it.copy(isSubmitting = true) }
-            when (val res = repo.saveDeposit(req)) {
-                is ApiResult.Success -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast("Setoran kasir berhasil disimpan.", false)
-                    loadDeposits()
-                    onSuccess()
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
-    // ─── Admin: Users, Menus, Store Settings, Logs, Backups, Period ──────────
-    fun loadAdminUsers() {
-        scope.launch {
-            _state.update { it.copy(isAdminUsersLoading = true) }
-            when (val res = repo.fetchAdminUsers()) {
-                is ApiResult.Success -> _state.update { it.copy(adminUsers = res.data, isAdminUsersLoading = false) }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isAdminUsersLoading = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError, is ApiResult.NetworkError -> _state.update { it.copy(isAdminUsersLoading = false) }
-            }
-        }
-    }
-
-    fun saveAdminUser(req: UserCreateUpdateRequest, onSuccess: () -> Unit) {
-        scope.launch {
-            _state.update { it.copy(isSubmitting = true) }
-            when (val res = repo.saveAdminUser(req)) {
-                is ApiResult.Success -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast("Pengguna ${req.usrId} berhasil disimpan.", false)
-                    loadAdminUsers()
-                    onSuccess()
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
-    fun deactivateAdminUser(usrId: String, onSuccess: () -> Unit) {
-        scope.launch {
-            _state.update { it.copy(isSubmitting = true) }
-            when (val res = repo.deactivateAdminUser(usrId)) {
-                is ApiResult.Success -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast("Pengguna $usrId dinonaktifkan.", false)
-                    loadAdminUsers()
-                    onSuccess()
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
-    suspend fun fetchUserMenus(usrId: String): List<AdminMenuEntry>? {
-        return when (val res = repo.fetchAdminUserMenus(usrId)) {
-            is ApiResult.Success -> res.data
-            is ApiResult.Unauthorized -> {
-                onUnauthorized()
-                null
-            }
-            else -> null
-        }
-    }
-
-    fun saveUserMenus(usrId: String, entries: List<AdminMenuEntry>, onSuccess: () -> Unit) {
-        scope.launch {
-            _state.update { it.copy(isSubmitting = true) }
-            when (val res = repo.saveAdminUserMenus(usrId, entries)) {
-                is ApiResult.Success -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast("Hak akses menu $usrId disimpan.", false)
-                    onSuccess()
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
-    fun loadStoreSettings() {
-        scope.launch {
-            _state.update { it.copy(isStoreSettingsLoading = true) }
-            when (val res = repo.fetchStoreSettings()) {
-                is ApiResult.Success -> _state.update { it.copy(storeSettings = res.data, isStoreSettingsLoading = false) }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isStoreSettingsLoading = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError, is ApiResult.NetworkError -> _state.update { it.copy(isStoreSettingsLoading = false) }
-            }
-        }
-    }
-
-    fun saveStoreSettings(settings: ServerStoreSettings) {
-        scope.launch {
-            _state.update { it.copy(isSubmitting = true) }
-            when (val res = repo.saveStoreSettings(settings)) {
-                is ApiResult.Success -> {
-                    _state.update { it.copy(storeSettings = settings, isSubmitting = false) }
-                    onToast("Profil toko & pengaturan server disimpan.", false)
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
+    // ─── Admin & Excel 8-Sheet (delegated to OperationalAdminExcelControllerDelegate.kt) ───
+    fun loadAdminUsers() = loadAdminUsersImpl()
+    fun saveAdminUser(req: UserCreateUpdateRequest, onSuccess: () -> Unit) = saveAdminUserImpl(req, onSuccess)
+    fun deactivateAdminUser(usrId: String, onSuccess: () -> Unit) = deactivateAdminUserImpl(usrId, onSuccess)
+    suspend fun fetchUserMenus(usrId: String): List<AdminMenuEntry>? = fetchUserMenusImpl(usrId)
+    fun saveUserMenus(usrId: String, entries: List<AdminMenuEntry>, onSuccess: () -> Unit) =
+        saveUserMenusImpl(usrId, entries, onSuccess)
+    fun loadStoreSettings() = loadStoreSettingsImpl()
+    fun saveStoreSettings(settings: ServerStoreSettings) = saveStoreSettingsImpl(settings)
     fun loadAuditLogs(
         query: String = _state.value.auditLogsQuery,
         page: Int = 1,
         sortDesc: Boolean = _state.value.auditLogsSortDesc
-    ) {
-        scope.launch {
-            _state.update {
-                it.copy(
-                    isAuditLogsLoading = true,
-                    auditLogsQuery = query,
-                    auditLogsSortDesc = sortDesc
-                )
-            }
-            when (val res = repo.fetchAdminLogs(query = query, page = page, sortDesc = sortDesc)) {
-                is ApiResult.Success -> _state.update {
-                    it.copy(
-                        auditLogs = res.data.rows,
-                        auditLogsPage = page,
-                        auditLogsHasMore = res.data.hasMore,
-                        isAuditLogsLoading = false
-                    )
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isAuditLogsLoading = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError, is ApiResult.NetworkError -> _state.update { it.copy(isAuditLogsLoading = false) }
-            }
-        }
-    }
-
-    fun loadBackups() {
-        scope.launch {
-            _state.update { it.copy(isBackupsLoading = true) }
-            when (val res = repo.fetchAdminBackups()) {
-                is ApiResult.Success -> _state.update { it.copy(backups = res.data, isBackupsLoading = false) }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isBackupsLoading = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError, is ApiResult.NetworkError -> _state.update { it.copy(isBackupsLoading = false) }
-            }
-        }
-    }
-
-    fun runBackup() {
-        scope.launch {
-            _state.update { it.copy(isSubmitting = true) }
-            when (val res = repo.runAdminBackup()) {
-                is ApiResult.Success -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast("Backup database server berhasil dibuat.", false)
-                    loadBackups()
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
-    fun closePeriod(kodePeriode: String, onSuccess: () -> Unit) {
-        scope.launch {
-            _state.update { it.copy(isSubmitting = true) }
-            when (val res = repo.closeAdminPeriod(kodePeriode)) {
-                is ApiResult.Success -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast("Tutup periode $kodePeriode berhasil dijalankan.", false)
-                    onSuccess()
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
-    fun recalcKartuStok(onSuccess: () -> Unit) {
-        scope.launch {
-            _state.update { it.copy(isSubmitting = true) }
-            when (val res = repo.recalcKartuStok()) {
-                is ApiResult.Success -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast("Rekalkulasi kartu stok selesai dijalankan.", false)
-                    onAfterStockChanged()
-                    onSuccess()
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update { it.copy(isSubmitting = false) }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
-    // ─── Admin Excel 8-Sheet Export / Template / Import ──────────────────────
-    fun loadExcelMetadata(force: Boolean = false) {
-        if (!force && _state.value.excelMetadataLoaded) return
-        scope.launch {
-            _state.update { it.copy(isExcelMetadataLoading = true, excelMetadataError = null) }
-            when (val res = repo.fetchAdminExcelMetadata()) {
-                is ApiResult.Success -> {
-                    val allNames = res.data.sheets.map { it.name }.toSet()
-                    _state.update { cur ->
-                        cur.copy(
-                            excelMetadata = res.data,
-                            excelMetadataLoaded = true,
-                            isExcelMetadataLoading = false,
-                            excelMetadataError = null,
-                            excelFormat = if (cur.excelFormat in res.data.supportedFormats) {
-                                cur.excelFormat
-                            } else {
-                                res.data.supportedFormats.firstOrNull() ?: "xlsx"
-                            },
-                            excelExportSelectedSheets = cur.excelExportSelectedSheets.intersect(allNames),
-                            excelImportSelectedSheets = cur.excelImportSelectedSheets.intersect(allNames)
-                        )
-                    }
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isExcelMetadataLoading = false) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update {
-                        it.copy(
-                            isExcelMetadataLoading = false,
-                            excelMetadataError = res.message
-                        )
-                    }
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update {
-                        it.copy(
-                            isExcelMetadataLoading = false,
-                            excelMetadataError = res.message
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    fun setExcelFormat(format: String) {
-        _state.update { it.copy(excelFormat = ExcelTransferRules.normalizeFormat(format)) }
-    }
-
-    fun setExcelExportAllSheets(all: Boolean) {
-        _state.update { cur ->
-            cur.copy(
-                excelExportAllSheets = all,
-                excelExportSelectedSheets = if (all) emptySet() else cur.excelExportSelectedSheets
-            )
-        }
-    }
-
-    fun toggleExcelExportSheet(sheetName: String) {
-        _state.update { cur ->
-            val next = cur.excelExportSelectedSheets.toMutableSet()
-            if (!next.add(sheetName)) next.remove(sheetName)
-            cur.copy(
-                excelExportAllSheets = false,
-                excelExportSelectedSheets = next
-            )
-        }
-    }
-
-    fun setExcelIncludeInactive(include: Boolean) {
-        _state.update { it.copy(excelIncludeInactive = include) }
-    }
-
-    fun downloadExcel(context: Context, kind: ExcelTransferKind) {
-        val cur = _state.value
-        if (cur.isExcelDownloading) return
-        val allNames = cur.excelMetadata.sheets.map { it.name }
-        val sheetsParam = if (cur.excelExportAllSheets) {
-            "all"
-        } else {
-            ExcelTransferRules.buildSheetsQueryParam(cur.excelExportSelectedSheets, allNames)
-        }
-        if (sheetsParam.isBlank()) {
-            onToast("Pilih minimal satu sheet sebelum mengunduh.", true)
-            return
-        }
-        scope.launch {
-            _state.update {
-                it.copy(
-                    isExcelDownloading = true,
-                    excelDownloadingKind = kind,
-                    excelDownloadError = null
-                )
-            }
-            val appCtx = context.applicationContext
-            when (
-                val res = repo.downloadAdminExcel(
-                    kind = kind,
-                    sheets = sheetsParam,
-                    format = cur.excelFormat,
-                    includeInactive = if (kind == ExcelTransferKind.EXPORT) cur.excelIncludeInactive else false,
-                    targetDir = ExcelFileHelper.reportsCacheDir(appCtx)
-                )
-            ) {
-                is ApiResult.Success -> {
-                    val saved = ExcelFileHelper.saveToDownloadsAndBuildMeta(
-                        context = appCtx,
-                        kind = kind,
-                        cacheFile = res.data.file,
-                        fileName = res.data.fileName,
-                        mimeType = res.data.mimeType
-                    )
-                    _state.update {
-                        it.copy(
-                            isExcelDownloading = false,
-                            excelDownloadingKind = null,
-                            excelLastSavedFile = saved,
-                            excelDownloadError = null
-                        )
-                    }
-                    onToast("${kind.label} tersimpan di Downloads: ${saved.fileName}", false)
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isExcelDownloading = false, excelDownloadingKind = null) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update {
-                        it.copy(
-                            isExcelDownloading = false,
-                            excelDownloadingKind = null,
-                            excelDownloadError = res.message
-                        )
-                    }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update {
-                        it.copy(
-                            isExcelDownloading = false,
-                            excelDownloadingKind = null,
-                            excelDownloadError = res.message
-                        )
-                    }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
-    fun selectExcelImportFile(context: Context, uri: Uri) {
-        scope.launch {
-            _state.update {
-                it.copy(
-                    excelImportError = null,
-                    excelImportPreview = null,
-                    excelLastCommittedResult = null
-                )
-            }
-            val result = ExcelFileHelper.copySelectedImportFile(context.applicationContext, uri)
-            result.onSuccess { selected ->
-                _state.update {
-                    it.copy(
-                        excelSelectedImportFile = selected,
-                        excelImportError = null,
-                        excelImportPreview = null,
-                        excelLastCommittedResult = null
-                    )
-                }
-                onToast("File siap divalidasi: ${selected.fileName}", false)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "File Excel tidak valid."
-                _state.update {
-                    it.copy(
-                        excelSelectedImportFile = null,
-                        excelImportError = msg,
-                        excelImportPreview = null
-                    )
-                }
-                onToast(msg, true)
-            }
-        }
-    }
-
-    fun clearExcelImportFile(context: Context) {
-        ExcelFileHelper.clearImportCache(context.applicationContext)
-        _state.update {
-            it.copy(
-                excelSelectedImportFile = null,
-                excelImportPreview = null,
-                excelLastCommittedResult = null,
-                excelImportError = null
-            )
-        }
-    }
-
-    fun setExcelImportAllSheets(all: Boolean) {
-        _state.update { cur ->
-            cur.copy(
-                excelImportAllSheets = all,
-                excelImportSelectedSheets = if (all) emptySet() else cur.excelImportSelectedSheets,
-                excelImportPreview = null,
-                excelLastCommittedResult = null
-            )
-        }
-    }
-
-    fun toggleExcelImportSheet(sheetName: String) {
-        _state.update { cur ->
-            val next = cur.excelImportSelectedSheets.toMutableSet()
-            if (!next.add(sheetName)) next.remove(sheetName)
-            cur.copy(
-                excelImportAllSheets = false,
-                excelImportSelectedSheets = next,
-                excelImportPreview = null,
-                excelLastCommittedResult = null
-            )
-        }
-    }
-
-    fun setExcelUpdateExisting(enabled: Boolean) {
-        _state.update {
-            it.copy(
-                excelUpdateExisting = enabled,
-                excelImportPreview = null,
-                excelLastCommittedResult = null
-            )
-        }
-    }
-
-    fun setExcelUpdateStock(enabled: Boolean) {
-        _state.update {
-            it.copy(
-                excelUpdateStock = enabled,
-                excelImportPreview = null,
-                excelLastCommittedResult = null
-            )
-        }
-    }
-
-    private fun resolveImportSheetsParam(cur: OperationalUiState): String {
-        val allNames = cur.excelMetadata.sheets.map { it.name }
-        return if (cur.excelImportAllSheets) {
-            "all"
-        } else {
-            ExcelTransferRules.buildSheetsQueryParam(cur.excelImportSelectedSheets, allNames)
-        }
-    }
-
-    fun runExcelDryRunImport() {
-        val cur = _state.value
-        val selected = cur.excelSelectedImportFile
-        if (selected == null) {
-            onToast("Pilih file Excel (.xlsx / .xls) terlebih dahulu.", true)
-            return
-        }
-        val sheetsParam = resolveImportSheetsParam(cur)
-        if (sheetsParam.isBlank()) {
-            onToast("Pilih minimal satu sheet untuk divalidasi.", true)
-            return
-        }
-        val cacheFile = File(selected.cacheFilePath)
-        if (!cacheFile.exists()) {
-            _state.update {
-                it.copy(
-                    excelSelectedImportFile = null,
-                    excelImportPreview = null,
-                    excelImportError = "File sementara sudah tidak tersedia. Pilih ulang file Excel."
-                )
-            }
-            return
-        }
-        scope.launch {
-            _state.update {
-                it.copy(
-                    isExcelImporting = true,
-                    excelImportPhaseLabel = "Memvalidasi isi workbook (dry-run)...",
-                    excelImportError = null,
-                    excelLastCommittedResult = null
-                )
-            }
-            when (
-                val res = repo.importAdminExcel(
-                    file = cacheFile,
-                    fileName = selected.fileName,
-                    format = selected.extension,
-                    dryRun = true,
-                    sheets = sheetsParam,
-                    updateExisting = cur.excelUpdateExisting,
-                    updateStock = cur.excelUpdateStock
-                )
-            ) {
-                is ApiResult.Success -> {
-                    _state.update {
-                        it.copy(
-                            isExcelImporting = false,
-                            excelImportPhaseLabel = null,
-                            excelImportPreview = res.data,
-                            excelImportError = null
-                        )
-                    }
-                    if (res.data.totalErrors > 0) {
-                        onToast("Ditemukan ${res.data.totalErrors} error. Impor diblokir sampai error nol.", true)
-                    } else if (res.data.totalRows == 0) {
-                        onToast("Workbook tidak berisi baris data yang dapat diimpor.", true)
-                    } else {
-                        onToast("Validasi lolos tanpa error. Siap diterapkan ke server.", false)
-                    }
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isExcelImporting = false, excelImportPhaseLabel = null) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update {
-                        it.copy(
-                            isExcelImporting = false,
-                            excelImportPhaseLabel = null,
-                            excelImportPreview = null,
-                            excelImportError = res.message
-                        )
-                    }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update {
-                        it.copy(
-                            isExcelImporting = false,
-                            excelImportPhaseLabel = null,
-                            excelImportPreview = null,
-                            excelImportError = res.message
-                        )
-                    }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
-
-    fun commitExcelImport(context: Context) {
-        val cur = _state.value
-        if (!ExcelTransferRules.canCommitImport(cur.excelImportPreview, cur.isExcelImporting)) {
-            onToast("Jalankan pratinjau tanpa error terlebih dahulu sebelum menerapkan impor.", true)
-            return
-        }
-        val selected = cur.excelSelectedImportFile ?: return
-        val sheetsParam = resolveImportSheetsParam(cur)
-        if (sheetsParam.isBlank()) return
-        val cacheFile = File(selected.cacheFilePath)
-        if (!cacheFile.exists()) {
-            _state.update {
-                it.copy(
-                    excelSelectedImportFile = null,
-                    excelImportPreview = null,
-                    excelImportError = "File sementara sudah tidak tersedia. Pilih ulang file Excel."
-                )
-            }
-            return
-        }
-        scope.launch {
-            _state.update {
-                it.copy(
-                    isExcelImporting = true,
-                    excelImportPhaseLabel = "Menyimpan data master ke database server...",
-                    excelImportError = null
-                )
-            }
-            when (
-                val res = repo.importAdminExcel(
-                    file = cacheFile,
-                    fileName = selected.fileName,
-                    format = selected.extension,
-                    dryRun = false,
-                    sheets = sheetsParam,
-                    updateExisting = cur.excelUpdateExisting,
-                    updateStock = cur.excelUpdateStock
-                )
-            ) {
-                is ApiResult.Success -> {
-                    ExcelFileHelper.clearImportCache(context.applicationContext)
-                    _state.update {
-                        it.copy(
-                            isExcelImporting = false,
-                            excelImportPhaseLabel = null,
-                            excelImportPreview = null,
-                            excelSelectedImportFile = null,
-                            excelLastCommittedResult = res.data,
-                            excelImportError = null
-                        )
-                    }
-                    val totalChanged = res.data.totalInserted + res.data.totalUpdated
-                    onToast("Impor selesai: $totalChanged data diproses. Menyinkronkan katalog...", false)
-                    onRefreshLookups()
-                }
-                is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isExcelImporting = false, excelImportPhaseLabel = null) }
-                    onUnauthorized()
-                }
-                is ApiResult.HttpError -> {
-                    _state.update {
-                        it.copy(
-                            isExcelImporting = false,
-                            excelImportPhaseLabel = null,
-                            excelImportError = res.message
-                        )
-                    }
-                    onToast(res.message, true)
-                }
-                is ApiResult.NetworkError -> {
-                    _state.update {
-                        it.copy(
-                            isExcelImporting = false,
-                            excelImportPhaseLabel = null,
-                            excelImportError = res.message
-                        )
-                    }
-                    onToast(res.message, true)
-                }
-            }
-        }
-    }
+    ) = loadAuditLogsImpl(query, page, sortDesc)
+    fun loadBackups() = loadBackupsImpl()
+    fun runBackup() = runBackupImpl()
+    fun closePeriod(kodePeriode: String, onSuccess: () -> Unit) = closePeriodImpl(kodePeriode, onSuccess)
+    fun recalcKartuStok(onSuccess: () -> Unit) = recalcKartuStokImpl(onSuccess)
+    fun loadExcelMetadata(force: Boolean = false) = loadExcelMetadataImpl(force)
+    fun setExcelFormat(format: String) = setExcelFormatImpl(format)
+    fun setExcelExportAllSheets(all: Boolean) = setExcelExportAllSheetsImpl(all)
+    fun toggleExcelExportSheet(sheetName: String) = toggleExcelExportSheetImpl(sheetName)
+    fun setExcelIncludeInactive(include: Boolean) = setExcelIncludeInactiveImpl(include)
+    fun downloadExcel(context: Context, kind: ExcelTransferKind) = downloadExcelImpl(context, kind)
+    fun selectExcelImportFile(context: Context, uri: Uri) = selectExcelImportFileImpl(context, uri)
+    fun clearExcelImportFile(context: Context) = clearExcelImportFileImpl(context)
+    fun setExcelImportAllSheets(all: Boolean) = setExcelImportAllSheetsImpl(all)
+    fun toggleExcelImportSheet(sheetName: String) = toggleExcelImportSheetImpl(sheetName)
+    fun setExcelUpdateExisting(enabled: Boolean) = setExcelUpdateExistingImpl(enabled)
+    fun setExcelUpdateStock(enabled: Boolean) = setExcelUpdateStockImpl(enabled)
+    fun runExcelDryRunImport() = runExcelDryRunImportImpl()
+    fun commitExcelImport(context: Context) = commitExcelImportImpl(context)
 }

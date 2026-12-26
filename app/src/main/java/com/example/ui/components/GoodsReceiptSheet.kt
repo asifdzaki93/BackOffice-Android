@@ -30,7 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -224,31 +223,21 @@ fun GoodsReceiptSheet(
                     onBack = onCancel,
                     actions = {
                         if (draft.source == GoodsReceiptSource.DIRECT_RECEIPT_AI) {
-                            TextButton(
+                            FluentSubtleButton(
+                                text = if (aiApiKey.isBlank()) "Atur AI" else "Config AI",
                                 onClick = { showAiConfigDialog = true },
+                                contentColor = colors.accentBlue,
                                 modifier = Modifier.testTag("goods_receipt_ai_config_btn")
-                            ) {
-                                Text(
-                                    text = if (aiApiKey.isBlank()) "Atur AI" else "Config AI",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.accentBlue
-                                )
-                            }
+                            )
                         }
                         if (onSaveDraftAndExit != null) {
-                            TextButton(
+                            FluentSubtleButton(
+                                text = "Simpan Draf",
                                 onClick = onSaveDraftAndExit,
                                 enabled = !isBusy,
+                                contentColor = colors.accentBlue,
                                 modifier = Modifier.testTag("goods_receipt_save_draft_btn")
-                            ) {
-                                Text(
-                                    text = "Simpan Draf",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.accentBlue
-                                )
-                            }
+                            )
                         }
                     }
                 )
@@ -276,24 +265,18 @@ fun GoodsReceiptSheet(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (draft.source == GoodsReceiptSource.DIRECT_RECEIPT_AI) {
-                            TextButton(
+                            FluentSubtleButton(
+                                text = if (aiApiKey.isBlank()) "Atur AI" else "Config AI",
                                 onClick = { showAiConfigDialog = true },
+                                contentColor = colors.accentBlue,
                                 modifier = Modifier.testTag("goods_receipt_ai_config_btn")
-                            ) {
-                                Text(
-                                    text = if (aiApiKey.isBlank()) "Atur AI" else "Config AI",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.accentBlue
-                                )
-                            }
+                            )
                         }
-                        TextButton(
+                        FluentSubtleButton(
+                            text = "Tutup",
                             onClick = onCancel,
                             enabled = !isBusy
-                        ) {
-                            Text("Tutup", style = MaterialTheme.typography.labelSmall)
-                        }
+                        )
                     }
                 }
             }
@@ -518,17 +501,12 @@ fun GoodsReceiptSheet(
                         color = colors.amberText,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(
+                    FluentSubtleButton(
+                        text = "Sesuaikan",
                         onClick = { onDraftChange(draft.copy(paidAmountText = currentActualTotal.toString())) },
+                        contentColor = colors.accentBlue,
                         modifier = Modifier.testTag("goods_receipt_sync_paid_btn")
-                    ) {
-                        Text(
-                            text = "Sesuaikan",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.accentBlue
-                        )
-                    }
+                    )
                 }
             }
             FluentCollapsibleSection(
@@ -616,16 +594,12 @@ fun GoodsReceiptSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     FluentFieldLabel("Tambah Barang Manual")
-                    TextButton(
+                    FluentSubtleButton(
+                        text = if (manualNewItemMode) "Pilih Katalog" else "+ Barang Baru (Draf)",
                         onClick = { manualNewItemMode = !manualNewItemMode },
+                        contentColor = colors.accentBlue,
                         modifier = Modifier.testTag("goods_receipt_toggle_new_item")
-                    ) {
-                        Text(
-                            text = if (manualNewItemMode) "Pilih Katalog" else "+ Barang Baru (Draf)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.accentBlue
-                        )
-                    }
+                    )
                 }
                 if (manualNewItemMode) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1316,9 +1290,7 @@ internal fun SumopodConfigDialog(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = onDismiss) {
-                        Text("Tutup")
-                    }
+                    FluentSubtleButton(text = "Tutup", onClick = onDismiss)
                 }
             },
             body = {

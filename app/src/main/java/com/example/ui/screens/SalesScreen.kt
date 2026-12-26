@@ -182,16 +182,20 @@ fun SalesScreen(
 
         val tunai = valid.filter { KasirDtoMappers.classifyPaymentMethod(it.method) == KasirDtoMappers.PaymentBucket.CASH }
         val nonTunai = valid.filter { KasirDtoMappers.classifyPaymentMethod(it.method) == KasirDtoMappers.PaymentBucket.NON_CASH }
+        val metaCashTotal = salesMeta.cashTotal
+        val metaCashCount = salesMeta.cashCount
+        val metaNonCashTotal = salesMeta.nonCashTotal
+        val metaNonCashCount = salesMeta.nonCashCount
         val useServerBreakdown = useServerTotals &&
             salesMeta.hasPaymentBreakdown &&
-            salesMeta.cashTotal != null &&
-            salesMeta.cashCount != null &&
-            salesMeta.nonCashTotal != null &&
-            salesMeta.nonCashCount != null
-        val cashValue = if (useServerBreakdown) salesMeta.cashTotal!! else tunai.sumOf { it.total }
-        val cashCount = if (useServerBreakdown) salesMeta.cashCount!! else tunai.size
-        val nonCashValue = if (useServerBreakdown) salesMeta.nonCashTotal!! else nonTunai.sumOf { it.total }
-        val nonCashCount = if (useServerBreakdown) salesMeta.nonCashCount!! else nonTunai.size
+            metaCashTotal != null &&
+            metaCashCount != null &&
+            metaNonCashTotal != null &&
+            metaNonCashCount != null
+        val cashValue = if (useServerBreakdown && metaCashTotal != null) metaCashTotal else tunai.sumOf { it.total }
+        val cashCount = if (useServerBreakdown && metaCashCount != null) metaCashCount else tunai.size
+        val nonCashValue = if (useServerBreakdown && metaNonCashTotal != null) metaNonCashTotal else nonTunai.sumOf { it.total }
+        val nonCashCount = if (useServerBreakdown && metaNonCashCount != null) metaNonCashCount else nonTunai.size
         val isPartialBreakdown = uiState.salesHasMore && !useServerBreakdown
 
         val piutangList = sales.filter { it.remainingBalance > 0L }

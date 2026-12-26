@@ -26,7 +26,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +70,8 @@ fun BackOfficeSheetHost(
     val purchaseOrders by viewModel.purchaseOrders.collectAsStateWithLifecycle()
     val installments by viewModel.installments.collectAsStateWithLifecycle()
     val purchasePriceHistory by viewModel.purchasePriceHistory.collectAsStateWithLifecycle()
+    val opState by viewModel.operational.state.collectAsStateWithLifecycle()
+    var thermalSaleReceiptTarget by remember { mutableStateOf<com.example.data.SaleEntity?>(null) }
 
     val supplierNames = suppliers.map { it.name }.filter { it.isNotBlank() }.distinct()
     val selectedItems = items.filter { it.id in uiState.selectedItemIds }
@@ -225,7 +230,12 @@ fun BackOfficeSheetHost(
 
                 is ActiveSheet.CustomerDetail -> CustomerDetailSheetContent(
                     customer = sheet.customer,
+                    memberStatus = opState.customerMemberStatus,
+                    isMemberStatusLoading = opState.isCustomerStatusLoading,
+                    isRenewingMember = opState.isRenewingMember,
                     onLoadPhotoBytes = { entity, kode -> viewModel.fetchEntityImageBytes(entity, kode) },
+                    onLoadMemberStatus = { kode -> viewModel.operational.loadCustomerStatus(kode) },
+                    onRenewMember = { kode, months -> viewModel.operational.renewCustomerMember(kode, months) },
                     onEdit = { viewModel.openMasterEditorForCustomer(sheet.customer) },
                     onViewLoyaltyHistory = { viewModel.openSheet(ActiveSheet.CustomerLoyaltyHistorySheet(sheet.customer)) },
                     onExtendExpired = {
@@ -484,7 +494,19 @@ fun BackOfficeSheetHost(
                         creditSummary = creditSummary,
                         scheduleRows = scheduleRows,
                         onPrintPdf = { viewModel.openSalePdfPreview(sheet.sale) },
-                        onOpenReturn = { viewModel.openSheet(ActiveSheet.SaleReturnForm(sheet.sale)) },
+                        onOpenThermalReceipt = {
+                            thermalSaleReceiptTarget = sheet.sale
+                            viewModel.operational.loadSaleReceipt(sheet.sale.id)
+                        },
+                        onOpenReturn = {
+                            viewModel.operational.requireSupervisorOrRun(
+                                isAdmin = uiState.rbac.isUnrestricted,
+                                actionLabel = "Retur Penjualan",
+                                description = "Perlu persetujuan atasan untuk memproses retur nota ${sheet.sale.id}."
+                            ) {
+                                viewModel.openSheet(ActiveSheet.SaleReturnForm(sheet.sale))
+                            }
+                        },
                         onOpenInstallment = {
                             viewModel.openSheet(
                                 ActiveSheet.ReceivablePaymentForm(
@@ -679,6 +701,38 @@ fun BackOfficeSheetHost(
                 )
             }
         }
+    }
+
+    thermalSaleReceiptTarget?.let { sale ->
+        val payload = opState.saleReceiptPayload
+        ThermalReceiptBottomSheet(
+            title = "Struk Penjualan #${sale.id}",
+            isLoading = opState.isSaleReceiptLoading,
+            errorMessage = opState.saleReceiptError,
+            receiptText = payload?.let(::formatSaleThermalText),
+            voucherSlip = payload?.promoVoucher?.let { v ->
+                {
+                    PromoVoucherSlipCard(
+                        kodeVoucher = v.kodeVoucher,
+                        nominal = v.nominal,
+                        minBelanja = v.minBelanja,
+                        berlakuSd = v.berlakuSd,
+                        keterangan = v.keterangan
+                    )
+                }
+            },
+            onRetry = { viewModel.operational.loadSaleReceipt(sale.id) },
+            onOpenPdf = {
+                thermalSaleReceiptTarget = null
+                viewModel.operational.clearSaleReceipt()
+                viewModel.openSalePdfPreview(sale)
+            },
+            onNotify = { viewModel.showToast(it) },
+            onDismiss = {
+                thermalSaleReceiptTarget = null
+                viewModel.operational.clearSaleReceipt()
+            }
+        )
     }
 }
 

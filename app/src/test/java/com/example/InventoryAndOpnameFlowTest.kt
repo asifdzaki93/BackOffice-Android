@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -20,6 +22,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import com.example.data.AppPreferences
+import com.example.data.DraftBannerSummary
 import com.example.data.LocalDraftCodec
 import com.example.data.MasterItemEntity
 import com.example.data.MasterItemSearchMatcher
@@ -38,6 +41,7 @@ import com.example.data.api.RbacPermissions
 import com.example.data.api.ScannedProductResult
 import com.example.ui.OperationalUiState
 import com.example.ui.screens.InventoryScreen
+import com.example.ui.screens.MoreScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StockOpnameScreen
 import com.example.ui.screens.buildOpnameFilterOptions
@@ -446,7 +450,6 @@ class InventoryAndOpnameFlowTest {
                     },
                     onSaveServerUrl = {},
                     onSavePrinterSettings = {},
-                    onSaveLoyaltySettings = {},
                     onNotify = {},
                     onBack = {}
                 )
@@ -669,5 +672,175 @@ class InventoryAndOpnameFlowTest {
         assertTrue(savedDraft.isBlank())
         composeRule.onNodeWithTag("so_lazy_list").performScrollToNode(hasTestTag("so_item_row_BRG002"))
         composeRule.onNodeWithTag("so_item_row_BRG002").assertIsDisplayed()
+    }
+
+    @Test
+    fun inventoryScreen_showsFourKpisIncludingAccuracy_overflowExports_andNoDanglingBullet() {
+        var exportedFormat: String? = null
+        var openedOpname = false
+        val uiState = OperationalUiState(
+            inventorySummary = InventoryOverviewSummary(
+                totalStockValue = 2_500_000L,
+                outOfStockCount = 3,
+                lowStockCount = 4,
+                needsReorderCount = 7,
+                fromServer = true,
+                lastOpnameAccuracyPercent = 92,
+                lastOpnameCountedCount = 25
+            ),
+            gudangStock = listOf(
+                GudangStockRow(
+                    kodeBarang = "0100100174",
+                    namaBarang = "1 PCS LE MINERALE 600ML",
+                    kodeGudang = "",
+                    stokAkhir = 2.0,
+                    satuan = "PCS"
+                )
+            )
+        )
+
+        composeRule.setContent {
+            BackOfficeTheme {
+                InventoryScreen(
+                    state = uiState,
+                    rbac = RbacPermissions(isUnrestricted = true),
+                    catalogItems = sampleItems,
+                    initialKartuStokCode = null,
+                    onClearInitialKartuStok = {},
+                    onLoadGudangStock = { _, _, _, _ -> },
+                    onLoadKartuStok = { _, _, _ -> },
+                    onLoadBranchMutations = {},
+                    onSubmitWarehouseMutation = { _, _ -> },
+                    onSubmitBranchMutation = { _, _ -> },
+                    onExportInventory = { exportedFormat = it },
+                    onOpenStockOpname = { openedOpname = true },
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("inv_kpi_asset").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_kpi_out").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_kpi_low").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_kpi_accuracy").assertIsDisplayed()
+        composeRule.onNodeWithText("92%").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("inv_open_opname_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_quick_adjust_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_warehouse_mutation_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_sticky_search_bar").assertIsDisplayed()
+
+        // Pastikan tidak ada bullet menggantung saat kodeGudang kosong
+        composeRule.onAllNodesWithText("0100100174 •", substring = true).assertCountEquals(0)
+        composeRule.onNodeWithText("0100100174").assertIsDisplayed()
+
+        // Overflow menu berisi Mutasi Cabang & ekspor XLSX/CSV
+        composeRule.onNodeWithTag("inv_more_actions_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("inv_menu_branch_mutation").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_menu_export_csv").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_menu_export_xlsx").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals("xlsx", exportedFormat)
+
+        composeRule.onNodeWithTag("inv_kpi_accuracy").performClick()
+        assertTrue(openedOpname)
+    }
+
+    @Test
+    fun inventoryScreen_quickAdjustment_requiresMandatoryReasonBeforeSubmit() {
+        var submittedCode = ""
+        var submittedQty = -1
+        var submittedReason = ""
+        var submittedNote = ""
+
+        composeRule.setContent {
+            BackOfficeTheme {
+                InventoryScreen(
+                    state = OperationalUiState(
+                        gudangStock = listOf(
+                            GudangStockRow(
+                                kodeBarang = "BRG001",
+                                namaBarang = "Kopi Susu Gula Aren",
+                                kodeGudang = "GD01",
+                                stokAkhir = 12.0,
+                                satuan = "pcs"
+                            )
+                        )
+                    ),
+                    rbac = RbacPermissions(isUnrestricted = true),
+                    catalogItems = sampleItems,
+                    initialKartuStokCode = null,
+                    onClearInitialKartuStok = {},
+                    onLoadGudangStock = { _, _, _, _ -> },
+                    onLoadKartuStok = { _, _, _ -> },
+                    onLoadBranchMutations = {},
+                    onSubmitWarehouseMutation = { _, _ -> },
+                    onSubmitBranchMutation = { _, _ -> },
+                    onSubmitQuickAdjustment = { _, code, qty, reason, note, done ->
+                        submittedCode = code
+                        submittedQty = qty
+                        submittedReason = reason
+                        submittedNote = note
+                        done()
+                    },
+                    onOpenStockOpname = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("inv_quick_adjust_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("stock_adjustment_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("stock_adj_pick_BRG001").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        // Tanpa alasan wajib, tombol Simpan Koreksi nonaktif
+        composeRule.onNodeWithTag("stock_adj_submit_btn").performScrollTo().assertIsNotEnabled()
+
+        // Isi qty baru & pilih alasan
+        val qtyInput = composeRule.onNodeWithTag("stock_adj_qty_input")
+        qtyInput.performScrollTo()
+        qtyInput.performTextClearance()
+        qtyInput.performTextInput("10")
+        composeRule.onNodeWithTag("stock_adj_reason_rusak_expired").performScrollTo().performClick()
+        val noteInput = composeRule.onNode(
+            hasSetTextAction() and hasAnyAncestor(hasTestTag("stock_adj_note_input"))
+        )
+        noteInput.performScrollTo()
+        noteInput.performTextInput("Kemasan bocor")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("stock_adj_submit_btn").performScrollTo().assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("BRG001", submittedCode)
+        assertEquals(10, submittedQty)
+        assertEquals("Rusak / Expired", submittedReason)
+        assertEquals("Kemasan bocor", submittedNote)
+    }
+
+    @Test
+    fun moreScreen_consolidatesStokOpnameInsideInventory_andShowsDraftBadge() {
+        composeRule.setContent {
+            BackOfficeTheme {
+                MoreScreen(
+                    rbac = RbacPermissions(isUnrestricted = true),
+                    stockOpnameDraftSummary = DraftBannerSummary(
+                        title = "Draf Stok Opname",
+                        subtitle = "3 barang belum diposting",
+                        itemCount = 3
+                    ),
+                    onOpenModule = {}
+                )
+            }
+        }
+
+        composeRule.onAllNodesWithTag("more_tile_stock_opname").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("more_opname_draft_banner").assertCountEquals(0)
+        composeRule.onNodeWithTag("more_tile_inventory").assertIsDisplayed()
+        composeRule.onNodeWithText("Opname (3)").assertIsDisplayed()
     }
 }

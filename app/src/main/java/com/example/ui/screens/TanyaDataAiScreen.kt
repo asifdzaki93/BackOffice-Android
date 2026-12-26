@@ -32,12 +32,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AddComment
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -219,10 +213,11 @@ fun TanyaDataAiScreen(
                             onClick = onBack,
                             modifier = Modifier.testTag("asisten_ai_back_btn")
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            FluentIcon(
+                                resId = FluentIcons.ArrowLeft,
                                 contentDescription = "Kembali",
-                                tint = MaterialTheme.colorScheme.onSurface
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
 
@@ -260,8 +255,8 @@ fun TanyaDataAiScreen(
                                 onClick = onClearChat,
                                 modifier = Modifier.testTag("asisten_ai_new_chat_btn")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AddComment,
+                                FluentIcon(
+                                    resId = FluentIcons.ChatAdd,
                                     contentDescription = "Chat Baru",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(20.dp)
@@ -273,8 +268,8 @@ fun TanyaDataAiScreen(
                             onClick = { showSkillInfo = true },
                             modifier = Modifier.testTag("asisten_ai_info_btn")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
+                            FluentIcon(
+                                resId = FluentIcons.Sparkle,
                                 contentDescription = "Tentang Asisten AI",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
@@ -286,10 +281,11 @@ fun TanyaDataAiScreen(
                                 onClick = { showOverflowMenu = true },
                                 modifier = Modifier.testTag("asisten_ai_more_btn")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
+                                FluentIcon(
+                                    resId = FluentIcons.MoreVertical,
                                     contentDescription = "Menu lainnya",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                             DropdownMenu(
@@ -367,8 +363,8 @@ fun TanyaDataAiScreen(
                                             .background(alias.brandBackground2.copy(alpha = if (alias.isDark) 0.4f else 0.85f)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AutoAwesome,
+                                        FluentIcon(
+                                            resId = FluentIcons.SparkleFilled,
                                             contentDescription = null,
                                             tint = alias.brandForeground1,
                                             modifier = Modifier.size(20.dp)
@@ -571,8 +567,8 @@ fun TanyaDataAiScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
+                                FluentIcon(
+                                    resId = FluentIcons.Sparkle,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(17.dp)
@@ -620,8 +616,8 @@ fun TanyaDataAiScreen(
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                FluentIcon(
+                                    resId = FluentIcons.SendFilled,
                                     contentDescription = "Kirim pertanyaan",
                                     tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp)

@@ -19,10 +19,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,6 +51,7 @@ import com.example.ui.PurchasingTab
 import com.example.ui.TxSortOption
 import com.example.ui.components.DraftResumeBanner
 import com.example.ui.components.FluentCard
+import com.example.ui.components.FluentIcon
 import com.example.ui.components.FluentIcons
 import com.example.ui.components.FluentListShimmer
 import com.example.ui.components.FluentSecondaryButton
@@ -94,6 +92,8 @@ fun PurchasingScreen(
     goodsReceiptDraftSummary: DraftBannerSummary? = null,
     onResumeGoodsReceiptDraft: () -> Unit = {},
     onDiscardGoodsReceiptDraft: () -> Unit = {},
+    onOpenGiroSheet: (() -> Unit)? = null,
+    onOpenConsignmentSheet: (() -> Unit)? = null,
     isSyncing: Boolean = false
 ) {
     BackHandler(enabled = uiState.isPoSelectionMode) {
@@ -384,8 +384,8 @@ fun PurchasingScreen(
                                     .testTag("purchasing_ai_receipt_button")
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AutoAwesome,
+                                    FluentIcon(
+                                        resId = FluentIcons.Sparkle,
                                         contentDescription = null,
                                         tint = alias.brandForeground1,
                                         modifier = Modifier.size(19.dp)
@@ -419,6 +419,31 @@ fun PurchasingScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+                if (!uiState.isPoSelectionMode && (onOpenGiroSheet != null || onOpenConsignmentSheet != null)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onOpenGiroSheet != null) {
+                            FluentSecondaryButton(
+                                text = "Edit Giro",
+                                leadingIcon = FluentIcons.Edit,
+                                onClick = onOpenGiroSheet,
+                                modifier = Modifier.weight(1f).testTag("purchasing_open_giro_button")
+                            )
+                        }
+                        if (onOpenConsignmentSheet != null) {
+                            FluentSecondaryButton(
+                                text = "Konsinyasi",
+                                leadingIcon = FluentIcons.BoxRegular,
+                                onClick = onOpenConsignmentSheet,
+                                modifier = Modifier.weight(1f).testTag("purchasing_open_consignment_button")
+                            )
+                        }
                     }
                 }
             }

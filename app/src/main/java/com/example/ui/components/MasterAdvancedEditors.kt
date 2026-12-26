@@ -130,13 +130,14 @@ fun MasterEntityPhotoCard(
                     border = BorderStroke(1.dp, alias.neutralStroke1)
                 ) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        val loadedBitmap = bitmap
                         when {
                             isLoadingPhoto -> CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
                                 strokeWidth = 2.dp
                             )
-                            bitmap != null -> Image(
-                                bitmap = bitmap!!,
+                            loadedBitmap != null -> Image(
+                                bitmap = loadedBitmap,
                                 contentDescription = "Foto $entityLabel $code",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))

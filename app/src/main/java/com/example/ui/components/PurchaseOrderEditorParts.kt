@@ -636,6 +636,8 @@ fun PurchaseOptionalDetailsCard(
     receiveImmediately: Boolean,
     filledCount: Int,
     computedSubtotal: Long,
+    grandTotal: Long = computedSubtotal,
+    paymentMethod: String = "",
     noFaktur: String,
     onNoFakturChange: (String) -> Unit,
     potonganText: String,
@@ -789,6 +791,84 @@ fun PurchaseOptionalDetailsCard(
                                 placeholder = "0",
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                             )
+                        }
+                    }
+
+                    val isCreditMode = paymentMethod.contains("kredit", true) ||
+                        paymentMethod.contains("credit", true) ||
+                        paymentMethod.contains("tempo", true) ||
+                        ((jmlCicilanText.toIntOrNull() ?: 0) > 0)
+                    if (isCreditMode && grandTotal > 0L) {
+                        val dpAmount = jmlBayarText.toLongOrNull() ?: 0L
+                        val dpExceedsTotal = dpAmount > grandTotal
+                        val sisaKredit = (grandTotal - dpAmount).coerceAtLeast(0L)
+                        val cicilanCount = jmlCicilanText.toIntOrNull() ?: 0
+                        val estimasiCicilan = if (cicilanCount > 0 && sisaKredit > 0L) {
+                            (sisaKredit + cicilanCount - 1) / cicilanCount
+                        } else 0L
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (dpExceedsTotal) colors.roseBg.copy(alpha = 0.7f)
+                            else if (sisaKredit == 0L) colors.emeraldBg.copy(alpha = 0.65f)
+                            else colors.navPillActiveBg.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("po_credit_preview_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "Pratinjau Pembelian Kredit",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (dpExceedsTotal) colors.roseText else colors.accentBlue
+                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Total Belanja", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(FormatUtils.formatRupiah(grandTotal), style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), fontWeight = FontWeight.Medium)
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("DP / Dibayar", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(FormatUtils.formatRupiah(dpAmount), style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), fontWeight = FontWeight.Medium)
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Sisa Kredit", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = FormatUtils.formatRupiah(sisaKredit),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (sisaKredit == 0L) colors.emeraldText else colors.amberText,
+                                        modifier = Modifier.testTag("po_credit_remaining_value")
+                                    )
+                                }
+                                if (cicilanCount > 0 && sisaKredit > 0L) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("Estimasi ($cicilanCount× cicilan)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            text = "${FormatUtils.formatRupiah(estimasiCicilan)} / bln",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.accentBlue,
+                                            modifier = Modifier.testTag("po_credit_installment_value")
+                                        )
+                                    }
+                                }
+                                if (dpExceedsTotal) {
+                                    Text(
+                                        text = "Peringatan: DP melebihi total belanja.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.roseText
+                                    )
+                                }
+                                Text(
+                                    text = "Pembaruan harga jual mengikuti pengaturan server (UPDATE_HRGJUAL).",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
 

@@ -10,6 +10,7 @@ import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -96,11 +97,22 @@ class KasirApiClient(
         level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
     }
 
+    private val lanOnlyCleartextInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        if (!isCleartextAllowed(request.url)) {
+            throw IOException(
+                "Koneksi HTTP tanpa enkripsi hanya diizinkan untuk jaringan LAN lokal. Gunakan HTTPS untuk server publik."
+            )
+        }
+        chain.proceed(request)
+    }
+
     private fun buildClient(
         readTimeoutSec: Long,
         writeTimeoutSec: Long = 30
     ): OkHttpClient = OkHttpClient.Builder()
         .addInterceptor(dynamicBaseUrlInterceptor)
+        .addInterceptor(lanOnlyCleartextInterceptor)
         .addInterceptor(authInterceptor)
         .addInterceptor(loggingInterceptor)
         .apply { if (extraInterceptor != null) addInterceptor(extraInterceptor) }
@@ -145,6 +157,40 @@ class KasirApiClient(
          * - Hanya menerima skema https:// atau http:// dengan host valid
          * - Menghapus akhiran /swagger/... atau /api jika pengguna tidak sengaja menyalin URL Swagger
          */
+        /**
+         * Memeriksa apakah host termasuk jaringan privat LAN (RFC1918), loopback,
+         * emulator Android, atau domain mDNS `.local`. IP publik tidak dianggap lokal.
+         */
+        fun isPrivateLanHost(rawHost: String): Boolean {
+            val host = rawHost.trim().lowercase().trim('[', ']')
+            if (host.isEmpty()) return false
+            if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "10.0.2.2" || host == "10.0.3.2") {
+                return true
+            }
+            if (host.endsWith(".local") || host.endsWith(".lan")) return true
+            val ipv4Regex = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
+            val match = ipv4Regex.matchEntire(host) ?: return false
+            val octets = match.groupValues.drop(1).map { it.toIntOrNull() ?: return false }
+            if (octets.any { it !in 0..255 }) return false
+            val (a, b) = octets
+            return when {
+                a == 10 -> true
+                a == 127 -> true
+                a == 192 && b == 168 -> true
+                a == 172 && b in 16..31 -> true
+                a == 169 && b == 254 -> true
+                else -> false
+            }
+        }
+
+        fun isCleartextAllowed(url: HttpUrl): Boolean {
+            return if (url.scheme.equals("https", ignoreCase = true)) {
+                true
+            } else {
+                isPrivateLanHost(url.host)
+            }
+        }
+
         fun isLikelyLocalAddress(rawWithoutScheme: String): Boolean {
             val authority = rawWithoutScheme
                 .substringBefore("/")
@@ -153,16 +199,12 @@ class KasirApiClient(
                 .trim()
                 .lowercase()
             if (authority.isEmpty()) return false
-            val host = authority.substringBefore(":").trim()
-            val port = if (":" in authority) authority.substringAfter(":").toIntOrNull() else null
-            if (port == 5050) return true
-            if (host == "localhost" || host == "10.0.2.2" || host.endsWith(".local")) return true
-            val ipv4Regex = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
-            val match = ipv4Regex.matchEntire(host) ?: return false
-            return match.groupValues.drop(1).all { part ->
-                val n = part.toIntOrNull()
-                n != null && n in 0..255
+            val host = if (authority.startsWith("[")) {
+                authority.substringAfter("[").substringBefore("]")
+            } else {
+                authority.substringBefore(":").trim()
             }
+            return isPrivateLanHost(host)
         }
 
         fun normalizeBaseUrl(raw: String): String? {

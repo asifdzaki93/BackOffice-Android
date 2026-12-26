@@ -133,35 +133,27 @@ data class PettyCashRequest(
 
 @JsonClass(generateAdapter = true)
 data class SetoranDenomItem(
-    val jenis: String, // "KERTAS" | "LOGAM"
+    val jenis: String, // "KERTAS" | "LOGAM" | "Tunai" | "Keluar"
     val nominal: Double,
-    val jml: Int
+    val jml: Int = 1,
+    val keterangan: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class OpenDepositRequest(
+    val saldoAwal: Double = 0.0,
+    val keterangan: String? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class SetoranKasirRequest(
+    val noTrans: String? = null,
     val saldoAwal: Double = 0.0,
     val jmlSetor: Double,
     val jmlTransTunai: Double = 0.0,
     val catatan: String? = null,
+    val keterangan: String? = null,
     val denominations: List<SetoranDenomItem> = emptyList()
-)
-
-@JsonClass(generateAdapter = true)
-data class OpenShiftRequest(
-    val saldoAwal: Double = 0.0,
-    val keterangan: String? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class CloseShiftRequest(
-    val tunaiAktual: Double = 0.0,
-    val kreditAktual: Double = 0.0,
-    val kartuKreditAktual: Double = 0.0,
-    val debetAktual: Double = 0.0,
-    val poinAktual: Double = 0.0,
-    val voucherAktual: Double = 0.0,
-    val keterangan: String? = null
 )
 
 // ─── Admin Request DTOs ──────────────────────────────────────────────────────
@@ -271,15 +263,22 @@ data class BranchMutationRow(
     val jenis: String,
     val cabangAsal: String,
     val cabangTujuan: String,
-    val catatan: String
-)
+    val catatan: String,
+    val status: String = ""
+) {
+    val isReceived: Boolean
+        get() = status.equals("Diterima", ignoreCase = true) || status.equals("RECEIVED", ignoreCase = true)
+}
 
 data class InventoryOverviewSummary(
     val totalStockValue: Long = 0L,
     val outOfStockCount: Int = 0,
     val lowStockCount: Int = 0,
     val needsReorderCount: Int = 0,
-    val fromServer: Boolean = false
+    val fromServer: Boolean = false,
+    val lastOpnameAccuracyPercent: Int? = null,
+    val lastOpnameCountedCount: Int = 0,
+    val assetValueUsesLocalFallback: Boolean = false
 )
 
 enum class InventoryStockStatusFilter(val label: String) {
@@ -320,8 +319,22 @@ data class PromoQtyRow(
     val nilaiLabel: String,
     val periodeLabel: String,
     val isActive: Boolean,
-    val category: PromoCategory = PromoCategory.QTY
-)
+    val category: PromoCategory = PromoCategory.QTY,
+    val kodePromo: String = "",
+    val dariTgl: String = "",
+    val sampaiTgl: String = "",
+    val potonganRp: Double = 0.0,
+    val potonganPersen: String = "",
+    val hargaSatuan: Double = 0.0,
+    val kodeBonus: String = "",
+    val jmlBonus: Double = 0.0,
+    val minTotal: Double = 0.0,
+    val keterangan: String = ""
+) {
+    /** Identifier for PUT/DELETE endpoints (`kodePromo` if present, else `kodeBarang`). */
+    val endpointKey: String
+        get() = kodePromo.ifBlank { kodeBarang }.trim()
+}
 
 data class VoucherRow(
     val kodeVoucher: String,
@@ -329,7 +342,8 @@ data class VoucherRow(
     val kuota: Int,
     val tglMulai: String,
     val tglAkhir: String,
-    val isActive: Boolean
+    val isActive: Boolean,
+    val penukaran: Int = 0
 )
 
 enum class ReferenceEntityType(
@@ -367,22 +381,42 @@ data class PettyCashRow(
     val isIncome: Boolean
 )
 
-data class CashShiftRow(
-    val tid: String,
-    val tglBuka: String,
-    val usrId: String,
-    val saldoAwal: Long,
-    val tunaiAktual: Long,
-    val isOpen: Boolean
-)
+enum class DepositSortOption(val label: String) {
+    NEWEST("Terbaru"),
+    OLDEST("Terlama"),
+    HIGHEST("Nominal Tertinggi"),
+    OPEN_FIRST("Terbuka Dulu")
+}
 
 data class CashDepositRow(
+    val noTrans: String = "",
     val tanggal: String,
+    val tglKeluar: String = "",
+    val tglMasuk: String = "",
     val usrId: String,
     val catatan: String,
+    val saldoAwal: Long = 0L,
     val jmlSetor: Long,
-    val status: String
-)
+    val status: String,
+    val statusCode: Int = 0
+) {
+    val isOpen: Boolean get() = statusCode == 1
+}
+
+data class CashDepositSummary(
+    val noTrans: String,
+    val saldoAwal: Long = 0L,
+    val totalTunai: Long = 0L,
+    val totalKredit: Long = 0L,
+    val totalKartuKredit: Long = 0L,
+    val totalDebet: Long = 0L,
+    val totalVoucher: Long = 0L,
+    val totalPoin: Long = 0L,
+    val totalKeluar: Long = 0L,
+    val totalTransaksi: Int = 0
+) {
+    val targetKasTunai: Long get() = saldoAwal + totalTunai - totalKeluar
+}
 
 data class AdminUserRow(
     val usrId: String,
@@ -399,12 +433,208 @@ data class AdminMenuEntry(
     val enabled: Boolean
 )
 
+data class VerifySupervisorRequest(
+    val usrId: String,
+    val password: String,
+    val action: String? = null
+)
+
+data class SupervisorVerificationResult(
+    val verified: Boolean,
+    val usrId: String,
+    val nama: String = "",
+    val usrLevel: String = "",
+    val message: String = ""
+)
+
+data class CustomerMemberStatus(
+    val kodePelanggan: String,
+    val namaPelanggan: String = "",
+    val level: String = "",
+    val poin: Int = 0,
+    val expiredDate: String = "",
+    val isExpired: Boolean = false,
+    val isBirthdayToday: Boolean = false,
+    val age: Int? = null,
+    val batasKredit: Long = 0L,
+    val piutangBerjalan: Long = 0L,
+    val sisaBatasKredit: Long = 0L
+)
+
+data class ThermalReceiptLineItem(
+    val name: String,
+    val qty: Double,
+    val unit: String = "",
+    val unitPrice: Long = 0L,
+    val discount: Long = 0L,
+    val subtotal: Long = 0L,
+    val alias: String = ""
+)
+
+data class ThermalReceiptVoucherSlip(
+    val kodeVoucher: String,
+    val nominal: Long = 0L,
+    val minBelanja: Long = 0L,
+    val berlakuSd: String = "",
+    val keterangan: String = ""
+)
+
+data class ThermalReceiptPayload(
+    val noTrans: String,
+    val storeName: String = "",
+    val storeAddress: String = "",
+    val storePhone: String = "",
+    val headerLines: List<String> = emptyList(),
+    val footerLines: List<String> = emptyList(),
+    val fieldNamaStruk: String = "",
+    val tanggal: String = "",
+    val kasir: String = "",
+    val pelanggan: String = "",
+    val caraBayar: String = "",
+    val items: List<ThermalReceiptLineItem> = emptyList(),
+    val subtotal: Long = 0L,
+    val diskon: Long = 0L,
+    val pajak: Long = 0L,
+    val pembulatan: Long = 0L,
+    val grandTotal: Long = 0L,
+    val dibayar: Long = 0L,
+    val kembali: Long = 0L,
+    val totalPoinPelanggan: Int = 0,
+    val poinDidapat: Int = 0,
+    val promoVoucher: ThermalReceiptVoucherSlip? = null
+)
+
+data class CashReportDenomLine(
+    val jenis: String,
+    val label: String,
+    val nominal: Long = 0L,
+    val qty: Int = 1,
+    val subtotal: Long = 0L,
+    val keterangan: String = ""
+)
+
+data class CashReportReceiptPayload(
+    val noTrans: String,
+    val storeName: String = "",
+    val storeAddress: String = "",
+    val storePhone: String = "",
+    val kasir: String = "",
+    val tglKeluar: String = "",
+    val tglMasuk: String = "",
+    val status: String = "",
+    val saldoAwal: Long = 0L,
+    val totalTunai: Long = 0L,
+    val totalRetur: Long = 0L,
+    val totalKredit: Long = 0L,
+    val totalKartu: Long = 0L,
+    val totalVoucher: Long = 0L,
+    val totalPoin: Long = 0L,
+    val totalKeluar: Long = 0L,
+    val totalSetor: Long = 0L,
+    val selisih: Long = 0L,
+    val totalTransaksi: Int = 0,
+    val tunaiLines: List<CashReportDenomLine> = emptyList(),
+    val keluarLines: List<CashReportDenomLine> = emptyList(),
+    val catatan: String = ""
+)
+
+/**
+ * Representasi lengkap 30+ field tabel SETING (PUT /api/admin/settings atomik).
+ * Menyimpan `rawFields` agar kolom tambahan dari server tidak hilang saat simpan ulang.
+ */
 data class ServerStoreSettings(
+    // 1. Profil & Identitas Toko
     val namaPerusahaan: String = "",
     val alamat: String = "",
+    val kota: String = "",
     val telp: String = "",
-    val updateHrgJual: Boolean = false
-)
+    val fax: String = "",
+    val email: String = "",
+    val website: String = "",
+    val npwp: String = "",
+    val pemilik: String = "",
+    // 2. Header, Footer & Format Struk
+    val headerStruk1: String = "",
+    val headerStruk2: String = "",
+    val headerStruk3: String = "",
+    val footerStruk1: String = "",
+    val footerStruk2: String = "",
+    val footerStruk3: String = "",
+    val fieldNamaStruk: String = "NAMA_BARANG",
+    val ukuranKertasStruk: String = "58",
+    val cetakLogoStruk: Boolean = false,
+    val autoCetakStruk: Boolean = false,
+    // 3. Gudang & Default Transaksi
+    val gudangDefault: String = "GD01",
+    val pelangganDefault: String = "Tunai",
+    val pemasokDefault: String = "",
+    val cabangDefault: String = "",
+    val printerDefault: String = "",
+    val satuanDefault: String = "PCS",
+    // 4. Flag Operasional & Harga
+    val updateHrgJual: Boolean = false,
+    val aktifPromo: Boolean = true,
+    val aktifLevel: Boolean = true,
+    val hrgLevelDgnPersen: Boolean = false,
+    val ijinStokMin: Boolean = false,
+    val blockBelowCost: Boolean = false,
+    val aktifMultiSatuan: Boolean = true,
+    val tampilHrgGrosir: Boolean = false,
+    val ppnPersen: String = "0",
+    // 5. Pembulatan, Poin & Voucher
+    val pembulatan: String = "0",
+    val modePembulatan: String = "KEATAS",
+    val poinDariTotalJual: String = "0",
+    val nilaiSatuPoin: String = "0",
+    val minBeliVoucher: String = "0",
+    val masaAktifMemberBulan: String = "12",
+    val rawFields: Map<String, String> = emptyMap()
+) {
+    fun toAtomicPayload(): Map<String, String> {
+        val merged = LinkedHashMap<String, String>(rawFields)
+        merged["namaPerusahaan"] = namaPerusahaan.trim()
+        merged["alamat"] = alamat.trim()
+        merged["kota"] = kota.trim()
+        merged["telp"] = telp.trim()
+        merged["fax"] = fax.trim()
+        merged["email"] = email.trim()
+        merged["website"] = website.trim()
+        merged["npwp"] = npwp.trim()
+        merged["pemilik"] = pemilik.trim()
+        merged["headerStruk1"] = headerStruk1.trim()
+        merged["headerStruk2"] = headerStruk2.trim()
+        merged["headerStruk3"] = headerStruk3.trim()
+        merged["footerStruk1"] = footerStruk1.trim()
+        merged["footerStruk2"] = footerStruk2.trim()
+        merged["footerStruk3"] = footerStruk3.trim()
+        merged["fieldNamaStruk"] = fieldNamaStruk.trim().ifBlank { "NAMA_BARANG" }
+        merged["ukuranKertasStruk"] = ukuranKertasStruk.trim().ifBlank { "58" }
+        merged["cetakLogoStruk"] = if (cetakLogoStruk) "1" else "0"
+        merged["autoCetakStruk"] = if (autoCetakStruk) "1" else "0"
+        merged["gudangDefault"] = gudangDefault.trim().ifBlank { "GD01" }
+        merged["pelangganDefault"] = pelangganDefault.trim().ifBlank { "Tunai" }
+        merged["pemasokDefault"] = pemasokDefault.trim()
+        merged["cabangDefault"] = cabangDefault.trim()
+        merged["printerDefault"] = printerDefault.trim()
+        merged["satuanDefault"] = satuanDefault.trim().ifBlank { "PCS" }
+        merged["updateHrgJual"] = if (updateHrgJual) "1" else "0"
+        merged["aktifPromo"] = if (aktifPromo) "1" else "0"
+        merged["aktifLevel"] = if (aktifLevel) "1" else "0"
+        merged["hrgLevelDgnPersen"] = if (hrgLevelDgnPersen) "1" else "0"
+        merged["ijinStokMin"] = if (ijinStokMin) "1" else "0"
+        merged["blockBelowCost"] = if (blockBelowCost) "1" else "0"
+        merged["aktifMultiSatuan"] = if (aktifMultiSatuan) "1" else "0"
+        merged["tampilHrgGrosir"] = if (tampilHrgGrosir) "1" else "0"
+        merged["ppnPersen"] = ppnPersen.trim().ifBlank { "0" }
+        merged["pembulatan"] = pembulatan.trim().ifBlank { "0" }
+        merged["modePembulatan"] = modePembulatan.trim().ifBlank { "KEATAS" }
+        merged["poinDariTotalJual"] = poinDariTotalJual.trim().ifBlank { "0" }
+        merged["nilaiSatuPoin"] = nilaiSatuPoin.trim().ifBlank { "0" }
+        merged["minBeliVoucher"] = minBeliVoucher.trim().ifBlank { "0" }
+        merged["masaAktifMemberBulan"] = masaAktifMemberBulan.trim().ifBlank { "12" }
+        return merged
+    }
+}
 
 data class AuditLogRow(
     val tanggal: String,
@@ -472,7 +702,27 @@ data class ScannedProductResult(
     val stokSistem: Int,
     val hargaJual: Long,
     val barcode2: String = "",
-    val alias: String = ""
+    val alias: String = "",
+    val satuanDasar: String = "",
+    val jmlKonversi: Int = 1,
+    val sumberHarga: String = "",
+    val bonusItems: List<CartPromoBonusItem> = emptyList()
+)
+
+data class CartPromoBonusItem(
+    val kodeBarang: String,
+    val namaBarang: String,
+    val qty: Double = 1.0,
+    val satuan: String = ""
+)
+
+data class CartPromoResult(
+    val totalBelanja: Long,
+    val diskonNominal: Long = 0L,
+    val diskonPersen: Double = 0.0,
+    val keterangan: String = "",
+    val voucherCode: String = "",
+    val bonusItems: List<CartPromoBonusItem> = emptyList()
 )
 
 data class UnitConversionRow(

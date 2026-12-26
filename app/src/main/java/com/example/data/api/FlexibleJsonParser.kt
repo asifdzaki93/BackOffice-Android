@@ -321,37 +321,48 @@ object FlexibleJson {
     }
 }
 
+private fun mapNetworkException(error: Exception, genericPrefix: String): ApiResult<Nothing> {
+    if (error is kotlinx.coroutines.CancellationException) throw error
+    return when (error) {
+        is UnknownHostException ->
+            ApiResult.NetworkError("Server tidak dapat dijangkau. Periksa koneksi internet atau alamat server.")
+        is SocketTimeoutException ->
+            ApiResult.NetworkError("Waktu koneksi ke server habis (timeout).")
+        is IOException ->
+            ApiResult.NetworkError("Gangguan jaringan: ${error.localizedMessage ?: "tidak terhubung"}")
+        else ->
+            ApiResult.NetworkError("$genericPrefix: ${error.localizedMessage ?: "error tidak dikenal"}")
+    }
+}
+
+private fun mapHttpFailure(response: Response<ResponseBody>, errorPrefix: String = "Permintaan ditolak server"): ApiResult<Nothing> {
+    val errBody = runCatching { response.errorBody()?.string() }.getOrNull()
+    val reqUrl = response.raw().request.url.encodedPath
+    val reqMethod = response.raw().request.method
+    val fallback = if (response.code() >= 500) {
+        "$errorPrefix (HTTP ${response.code()} pada $reqMethod $reqUrl)."
+    } else {
+        "$errorPrefix (HTTP ${response.code()})."
+    }
+    val msg = FlexibleJson.extractErrorMessage(errBody, fallback)
+    return if (response.code() == 401) {
+        ApiResult.Unauthorized(msg.ifBlank { "Sesi habis, silakan masuk kembali." })
+    } else {
+        ApiResult.HttpError(response.code(), msg)
+    }
+}
+
 suspend fun safeJsonCall(block: suspend () -> Response<ResponseBody>): ApiResult<String> =
     withContext(Dispatchers.IO) {
         try {
             val response = block()
             if (response.isSuccessful) {
-                val bodyStr = response.body()?.string().orEmpty()
-                ApiResult.Success(bodyStr)
+                ApiResult.Success(response.body()?.string().orEmpty())
             } else {
-                val errBody = runCatching { response.errorBody()?.string() }.getOrNull()
-                val reqUrl = response.raw().request.url.encodedPath
-                val reqMethod = response.raw().request.method
-                val fallback = if (response.code() >= 500) {
-                    "Permintaan ditolak server (HTTP ${response.code()} pada $reqMethod $reqUrl)."
-                } else {
-                    "Permintaan ditolak server (HTTP ${response.code()})."
-                }
-                val msg = FlexibleJson.extractErrorMessage(errBody, fallback)
-                if (response.code() == 401) {
-                    ApiResult.Unauthorized(msg.ifBlank { "Sesi habis, silakan masuk kembali." })
-                } else {
-                    ApiResult.HttpError(response.code(), msg)
-                }
+                mapHttpFailure(response)
             }
-        } catch (_: UnknownHostException) {
-            ApiResult.NetworkError("Server tidak dapat dijangkau. Periksa koneksi internet atau alamat server.")
-        } catch (_: SocketTimeoutException) {
-            ApiResult.NetworkError("Waktu koneksi ke server habis (timeout).")
-        } catch (e: IOException) {
-            ApiResult.NetworkError("Gangguan jaringan: ${e.localizedMessage ?: "tidak terhubung"}")
         } catch (e: Exception) {
-            ApiResult.NetworkError("Gagal memproses respons server: ${e.localizedMessage ?: "error tidak dikenal"}")
+            mapNetworkException(e, "Gagal memproses respons server")
         }
     }
 
@@ -373,32 +384,10 @@ suspend fun safeConditionalJsonCall(
                 val etag = response.headers()["ETag"]?.trim()?.takeIf { it.isNotEmpty() }
                 ConditionalJsonResult.Modified(body = bodyStr, etag = etag)
             }
-            else -> {
-                val errBody = runCatching { response.errorBody()?.string() }.getOrNull()
-                val reqUrl = response.raw().request.url.encodedPath
-                val reqMethod = response.raw().request.method
-                val fallback = if (response.code() >= 500) {
-                    "Permintaan ditolak server (HTTP ${response.code()} pada $reqMethod $reqUrl)."
-                } else {
-                    "Permintaan ditolak server (HTTP ${response.code()})."
-                }
-                val msg = FlexibleJson.extractErrorMessage(errBody, fallback)
-                val failure = if (response.code() == 401) {
-                    ApiResult.Unauthorized(msg.ifBlank { "Sesi habis, silakan masuk kembali." })
-                } else {
-                    ApiResult.HttpError(response.code(), msg)
-                }
-                ConditionalJsonResult.Failure(failure)
-            }
+            else -> ConditionalJsonResult.Failure(mapHttpFailure(response))
         }
-    } catch (_: UnknownHostException) {
-        ConditionalJsonResult.Failure(ApiResult.NetworkError("Server tidak dapat dijangkau. Periksa koneksi internet atau alamat server."))
-    } catch (_: SocketTimeoutException) {
-        ConditionalJsonResult.Failure(ApiResult.NetworkError("Waktu koneksi ke server habis (timeout)."))
-    } catch (e: IOException) {
-        ConditionalJsonResult.Failure(ApiResult.NetworkError("Gangguan jaringan: ${e.localizedMessage ?: "tidak terhubung"}"))
     } catch (e: Exception) {
-        ConditionalJsonResult.Failure(ApiResult.NetworkError("Gagal memproses respons server: ${e.localizedMessage ?: "error tidak dikenal"}"))
+        ConditionalJsonResult.Failure(mapNetworkException(e, "Gagal memproses respons server"))
     }
 }
 
@@ -428,13 +417,7 @@ suspend fun safePdfCall(
     try {
         val response = block()
         if (!response.isSuccessful) {
-            val errBody = runCatching { response.errorBody()?.string() }.getOrNull()
-            val msg = FlexibleJson.extractErrorMessage(errBody, "Gagal mengunduh PDF (HTTP ${response.code()}).")
-            return@withContext if (response.code() == 401) {
-                ApiResult.Unauthorized(msg)
-            } else {
-                ApiResult.HttpError(response.code(), msg)
-            }
+            return@withContext mapHttpFailure(response, errorPrefix = "Gagal mengunduh PDF")
         }
         val body = response.body() ?: return@withContext ApiResult.NetworkError("Berkas PDF kosong dari server.")
         val bytes = body.bytes()
@@ -447,13 +430,7 @@ suspend fun safePdfCall(
         targetFile.parentFile?.mkdirs()
         targetFile.writeBytes(bytes)
         ApiResult.Success(targetFile)
-    } catch (_: UnknownHostException) {
-        ApiResult.NetworkError("Server PDF tidak dapat dijangkau.")
-    } catch (_: SocketTimeoutException) {
-        ApiResult.NetworkError("Waktu unduh PDF habis (timeout).")
-    } catch (e: IOException) {
-        ApiResult.NetworkError("Gagal mengunduh PDF: ${e.localizedMessage ?: "gangguan jaringan"}")
     } catch (e: Exception) {
-        ApiResult.NetworkError("Kesalahan unduh PDF: ${e.localizedMessage ?: "error tidak dikenal"}")
+        mapNetworkException(e, "Kesalahan unduh PDF")
     }
 }

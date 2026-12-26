@@ -24,11 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -177,8 +172,8 @@ fun FluentOptionPickerSheet(
                     )
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
+                    FluentIcon(
+                        resId = FluentIcons.Dismiss,
                         contentDescription = "Tutup pemilih",
                         modifier = Modifier.size(20.dp)
                     )
@@ -259,8 +254,8 @@ fun FluentOptionPickerSheet(
                                     modifier = Modifier.weight(1f)
                                 )
                                 if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
+                                    FluentIcon(
+                                        resId = FluentIcons.Checkmark,
                                         contentDescription = "Terpilih",
                                         tint = colors.accentBlue,
                                         modifier = Modifier.size(18.dp)
@@ -366,8 +361,8 @@ fun FluentDatePickerSheet(
                         )
                     }
                     IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
+                        FluentIcon(
+                            resId = FluentIcons.Dismiss,
                             contentDescription = "Tutup kalender",
                             modifier = Modifier.size(20.dp)
                         )
@@ -447,9 +442,10 @@ fun FluentDatePickerSheet(
                                         }
                                     }
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                                        contentDescription = "Bulan sebelumnya"
+                                    FluentIcon(
+                                        resId = FluentIcons.ChevronLeft,
+                                        contentDescription = "Bulan sebelumnya",
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                                 Text(
@@ -468,9 +464,10 @@ fun FluentDatePickerSheet(
                                         }
                                     }
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                        contentDescription = "Bulan berikutnya"
+                                    FluentIcon(
+                                        resId = FluentIcons.ChevronRight,
+                                        contentDescription = "Bulan berikutnya",
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }

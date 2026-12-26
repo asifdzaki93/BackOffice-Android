@@ -40,12 +40,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
@@ -90,6 +87,27 @@ import com.example.ui.MainViewModel
 import com.example.ui.MasterTab
 import com.example.ui.PurchasingTab
 import com.example.ui.SalesTab
+import com.example.ui.clearAdjustmentDetail
+import com.example.ui.clearWarehouseMutationDetail
+import com.example.ui.confirmReceiveBranchMutation
+import com.example.ui.deletePromo
+import com.example.ui.deleteVoucher
+import com.example.ui.loadConsignments
+import com.example.ui.loadItemHistoryReport
+import com.example.ui.loadLoyaltyRedemptionsReport
+import com.example.ui.loadSalesmanCommissionReport
+import com.example.ui.loadServiceOrdersReport
+import com.example.ui.loadStockAdjustmentDetail
+import com.example.ui.loadStockAdjustmentHistory
+import com.example.ui.loadWarehouseMutationDetail
+import com.example.ui.loadWarehouseMutationHistory
+import com.example.ui.savePromoBonus
+import com.example.ui.savePromoGroup
+import com.example.ui.settleConsignment
+import com.example.ui.updatePromoQty
+import com.example.ui.updateVoucher
+import com.example.ui.components.ConsignmentSheet
+import com.example.ui.components.GiroListAndEditSheet
 import com.example.ui.components.BackOfficeSheetHost
 import com.example.ui.components.FilterDrawerHost
 import com.example.ui.components.FluentBackdrop
@@ -98,11 +116,13 @@ import com.example.ui.components.FluentIcons
 import com.example.ui.components.FluentLogoBadge
 import com.example.ui.components.FluentPersonaAvatar
 import com.example.ui.components.FluentSnackbarHost
+import com.example.ui.components.SupervisorOverrideDialog
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.DocumentPdfPreviewScreen
 import com.example.ui.screens.FinanceScreen
 import com.example.ui.screens.GoodsReceiptEditorScreen
+import com.example.ui.screens.GranularReportsSheet
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.LoginScreen
@@ -122,6 +142,7 @@ import com.example.ui.screens.TanyaDataAiScreen
 import com.example.ui.theme.BackOfficeTheme
 import com.example.ui.theme.FluentBlue
 import com.example.ui.theme.FluentEmerald
+import com.example.ui.theme.FluentEmeraldOnlineDot
 import com.example.ui.theme.FluentRose
 import com.example.ui.theme.FluentTheme
 
@@ -172,6 +193,9 @@ private fun BackOfficeRoot(vm: MainViewModel) {
     val purchaseOrders by vm.purchaseOrders.collectAsStateWithLifecycle()
     val transactionReturns by vm.transactionReturns.collectAsStateWithLifecycle()
     val bilyetGiros by vm.bilyetGiros.collectAsStateWithLifecycle()
+    var showGiroSheet by remember { mutableStateOf(false) }
+    var showConsignmentSheet by remember { mutableStateOf(false) }
+    var showGranularReportsSheet by remember { mutableStateOf(false) }
 
     val saleReturns = remember(transactionReturns) { transactionReturns.filter { it.returnType == "SALE" } }
     val purchaseReturns = remember(transactionReturns) { transactionReturns.filter { it.returnType == "PURCHASE" } }
@@ -428,6 +452,8 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 goodsReceiptDraftSummary = goodsReceiptDraftSummary,
                                                 onResumeGoodsReceiptDraft = { vm.resumeGoodsReceiptDraft() },
                                                 onDiscardGoodsReceiptDraft = { vm.clearGoodsReceiptDraft() },
+                                                onOpenGiroSheet = { showGiroSheet = true },
+                                                onOpenConsignmentSheet = { showConsignmentSheet = true },
                                                 isSyncing = (uiState.isSyncing && purchaseOrders.isEmpty()) || uiState.isPurchasingLoading
                                             )
 
@@ -451,10 +477,14 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 onSaveDraftJson = { vm.operational.saveOpnameDraftJson(it) },
                                                 onScanLookup = { code -> vm.operational.scanProductForOpname(code) },
                                                 onSubmitBatch = { wh, note, counts, done ->
-                                                    vm.operational.submitOpnameBatch(wh, note, counts, done)
+                                                    val refStockMap = LinkedHashMap<String, Int>(items.size + opState.opnameWarehouseStockMap.size).apply {
+                                                        items.forEach { put(it.id.uppercase(), it.stock) }
+                                                        opState.opnameWarehouseStockMap.forEach { (k, v) -> put(k.uppercase(), v) }
+                                                    }
+                                                    vm.operational.submitOpnameBatch(wh, note, counts, refStockMap, done)
                                                 },
                                                 onNotify = { msg, warn -> vm.showToast(msg, isWarning = warn) },
-                                                onBack = { vm.navigateBackToMore() }
+                                                onBack = { vm.navigateTo(AppDestination.INVENTORY) }
                                             )
 
                                             AppDestination.INVENTORY -> InventoryScreen(
@@ -474,6 +504,13 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                     vm.operational.loadLowStockSuggestions(items)
                                                 },
                                                 onLoadBranchMutations = { vm.operational.loadBranchMutations() },
+                                                onReceiveBranchMutation = { kode -> vm.operational.confirmReceiveBranchMutation(kode) },
+                                                onLoadAdjustmentHistory = { vm.operational.loadStockAdjustmentHistory() },
+                                                onLoadAdjustmentDetail = { noTrans -> vm.operational.loadStockAdjustmentDetail(noTrans) },
+                                                onClearAdjustmentDetail = { vm.operational.clearAdjustmentDetail() },
+                                                onLoadWarehouseMutationHistory = { vm.operational.loadWarehouseMutationHistory() },
+                                                onLoadWarehouseMutationDetail = { kode -> vm.operational.loadWarehouseMutationDetail(kode) },
+                                                onClearWarehouseMutationDetail = { vm.operational.clearWarehouseMutationDetail() },
                                                 onRecalcKartuStok = { done -> vm.operational.recalcKartuStok(done) },
                                                 onCreatePoDraftFromRestock = { selected ->
                                                     vm.openPurchaseDraftFromRestock(selected)
@@ -484,6 +521,21 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 onSubmitBranchMutation = { req, done ->
                                                     vm.operational.submitBranchMutation(req, done)
                                                 },
+                                                onSubmitQuickAdjustment = { wh, code, qty, reason, note, done ->
+                                                    vm.operational.requireSupervisorOrRun(
+                                                        isAdmin = rbac.isUnrestricted,
+                                                        actionLabel = "Koreksi Stok",
+                                                        description = "Perlu persetujuan atasan untuk mengubah stok barang $code."
+                                                    ) {
+                                                        vm.operational.submitQuickStockAdjustment(wh, code, qty, reason, note, done)
+                                                    }
+                                                },
+                                                onExportInventory = { format ->
+                                                    vm.operational.exportInventorySpreadsheet(context, format)
+                                                },
+                                                onLoadItemUnits = { code ->
+                                                    vm.operational.loadItemUnitConversions(code)
+                                                },
                                                 onOpenStockOpname = { rack -> vm.openStockOpnameWithRack(rack) },
                                                 stockOpnameDraftSummary = stockOpnameDraftSummary,
                                                 onDiscardStockOpnameDraft = { vm.clearStockOpnameDraft() },
@@ -493,11 +545,30 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                             AppDestination.PROMO_VOUCHER -> PromoVoucherScreen(
                                                 state = opState,
                                                 catalogItems = items,
+                                                loyaltySettings = prefs.loyaltySettings,
+                                                serverStoreSettings = opState.storeSettings,
+                                                canEditServerSettings = rbac.canStoreSettings,
+                                                onLoadServerSettings = { vm.operational.loadStoreSettings() },
+                                                onSaveRules = { loyalty, months ->
+                                                    vm.savePromoAndLoyaltyRules(
+                                                        settings = loyalty,
+                                                        masaAktifMemberBulan = months,
+                                                        syncServerSettings = rbac.canStoreSettings
+                                                    )
+                                                },
                                                 onLoadPromos = { vm.operational.loadPromos() },
                                                 onSavePromo = { req, done -> vm.operational.savePromoQty(req, done) },
+                                                onUpdatePromoQty = { kode, req, done -> vm.operational.updatePromoQty(kode, req, done) },
+                                                onSavePromoGroup = { cat, editKode, req, done -> vm.operational.savePromoGroup(cat, editKode, req, done) },
+                                                onSavePromoBonus = { editKode, req, done -> vm.operational.savePromoBonus(editKode, req, done) },
+                                                onDeletePromo = { cat, kode -> vm.operational.deletePromo(cat, kode) },
                                                 onLoadVouchers = { vm.operational.loadVouchers() },
                                                 onSaveVoucher = { req, done -> vm.operational.saveVoucher(req, done) },
-                                                onOpenGlobalLoyaltySettings = { vm.openSettingsOnLoyaltyTab() },
+                                                onUpdateVoucher = { kode, req, done -> vm.operational.updateVoucher(kode, req, done) },
+                                                onDeleteVoucher = { kode -> vm.operational.deleteVoucher(kode) },
+                                                onLoadRedemptions = { f, t -> vm.operational.loadLoyaltyRedemptionsReport(f, t) },
+                                                onSimScanLookup = { code -> vm.operational.simulateScanProduct(code) },
+                                                onSimCheckCartPromo = { total -> vm.operational.simulateCartPromo(total) },
                                                 onBack = { vm.navigateBackToMore() }
                                             )
 
@@ -519,13 +590,24 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 onTransferCash = { f, t, nom, ket, done ->
                                                     vm.operational.transferCash(f, t, nom, ket, done)
                                                 },
-                                                onLoadShifts = { vm.operational.loadShifts() },
-                                                onOpenShift = { s, c, done -> vm.operational.openShift(s, c, done) },
-                                                onCloseShift = { tid, req, done ->
-                                                    vm.operational.closeShift(tid, req, done)
-                                                },
                                                 onLoadDeposits = { vm.operational.loadDeposits() },
+                                                onOpenDeposit = { saldo, note, done ->
+                                                    vm.operational.openDeposit(saldo, note, done)
+                                                },
+                                                onLoadDepositSummary = { nt ->
+                                                    vm.operational.loadDepositSummary(nt)
+                                                },
+                                                onClearDepositSummary = {
+                                                    vm.operational.clearDepositSummary()
+                                                },
+                                                onLoadDepositReceipt = { nt ->
+                                                    vm.operational.loadDepositReceipt(nt)
+                                                },
+                                                onClearDepositReceipt = {
+                                                    vm.operational.clearDepositReceipt()
+                                                },
                                                 onSaveDeposit = { req, done -> vm.operational.saveDeposit(req, done) },
+                                                onNotify = { msg -> vm.showToast(msg) },
                                                 onBack = { vm.navigateBackToMore() }
                                             )
 
@@ -540,7 +622,8 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 onBack = { vm.navigateBackToMore() },
                                                 onFetchServerReport = { f -> vm.fetchServerReportSnapshot(f) },
                                                 onFetchServerProductAudit = { item, f -> vm.fetchServerProductAudit(item, f) },
-                                                onOpenAiAssistant = { prompt -> vm.openAiAssistant(prompt) }
+                                                onOpenAiAssistant = { prompt -> vm.openAiAssistant(prompt) },
+                                                onOpenGranularReports = { showGranularReportsSheet = true }
                                             )
 
                                             AppDestination.AI_ASSISTANT -> {
@@ -659,6 +742,7 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 },
                                                 onLoadStoreSettings = { vm.operational.loadStoreSettings() },
                                                 onSaveStoreSettings = { vm.operational.saveStoreSettings(it) },
+                                                onOpenFullSystemSettings = { vm.openSettingsOnSystemTab() },
                                                 onLoadAuditLogs = { q, p, desc -> vm.operational.loadAuditLogs(q, p, desc) },
                                                 onLoadBackups = { vm.operational.loadBackups() },
                                                 onRunBackup = { vm.operational.runBackup() },
@@ -697,7 +781,12 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 onSaveTavilyApiKey = { tvKey -> vm.saveTavilyApiKey(tvKey) },
                                                 onCheckSumopodBalance = { base, key, model -> vm.checkSumopodBalance(base, key, model) },
                                                 onSavePrinterSettings = { vm.savePrinterSettings(it) },
-                                                onSaveLoyaltySettings = { vm.saveLoyaltySettings(it) },
+                                                serverStoreSettings = opState.storeSettings,
+                                                isStoreSettingsLoading = opState.isStoreSettingsLoading,
+                                                isStoreSettingsSaving = opState.isSubmitting,
+                                                canEditStoreSettings = rbac.canStoreSettings,
+                                                onLoadStoreSettings = { vm.operational.loadStoreSettings() },
+                                                onSaveStoreSettings = { vm.operational.saveStoreSettings(it) },
                                                 onNotify = { vm.showToast(it) },
                                                 onBack = { vm.navigateBackToMore() }
                                             )
@@ -764,8 +853,8 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 modifier = Modifier.size(30.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.SupportAgent,
+                                                FluentIcon(
+                                                    resId = FluentIcons.BotSparkleFilled,
                                                     contentDescription = "Buka Asisten AI",
                                                     tint = Color.White,
                                                     modifier = Modifier.size(26.dp)
@@ -775,7 +864,7 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                         .align(Alignment.BottomEnd)
                                                         .size(10.dp)
                                                         .clip(CircleShape)
-                                                        .background(Color(0xFF22C55E))
+                                                        .background(FluentEmeraldOnlineDot)
                                                         .border(1.5.dp, FluentBlue, CircleShape)
                                                 )
                                             }
@@ -859,24 +948,36 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 )
                                             },
                                             onCustomerResetPoints = {
-                                                vm.openSheet(
-                                                    ActiveSheet.ResetPointsConfirm(
-                                                        isEmployee = false,
-                                                        codes = uiState.selectedCustomerIds.toList(),
-                                                        targetLabel = "$selectedCount pelanggan"
+                                                vm.operational.requireSupervisorOrRun(
+                                                    isAdmin = rbac.isUnrestricted,
+                                                    actionLabel = "Reset Poin Pelanggan",
+                                                    description = "Perlu persetujuan atasan untuk mengatur ulang poin $selectedCount pelanggan."
+                                                ) {
+                                                    vm.openSheet(
+                                                        ActiveSheet.ResetPointsConfirm(
+                                                            isEmployee = false,
+                                                            codes = uiState.selectedCustomerIds.toList(),
+                                                            targetLabel = "$selectedCount pelanggan"
+                                                        )
                                                     )
-                                                )
+                                                }
                                             },
                                             onSupplierOptions = { vm.openSheet(ActiveSheet.SupplierBulkOptions) },
                                             onEmployeeOptions = { vm.openSheet(ActiveSheet.EmployeeBulkOptions) },
                                             onEmployeeResetPoints = {
-                                                vm.openSheet(
-                                                    ActiveSheet.ResetPointsConfirm(
-                                                        isEmployee = true,
-                                                        codes = uiState.selectedEmployeeIds.toList(),
-                                                        targetLabel = "$selectedCount karyawan"
+                                                vm.operational.requireSupervisorOrRun(
+                                                    isAdmin = rbac.isUnrestricted,
+                                                    actionLabel = "Reset Poin Karyawan",
+                                                    description = "Perlu persetujuan atasan untuk mengatur ulang poin $selectedCount karyawan."
+                                                ) {
+                                                    vm.openSheet(
+                                                        ActiveSheet.ResetPointsConfirm(
+                                                            isEmployee = true,
+                                                            codes = uiState.selectedEmployeeIds.toList(),
+                                                            targetLabel = "$selectedCount karyawan"
+                                                        )
                                                     )
-                                                )
+                                                }
                                             },
                                             onBulkActivate = { vm.bulkSetMasterActiveStatus(uiState.masterTab, isActive = true) },
                                             onBulkDeactivate = {
@@ -890,7 +991,13 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 }
                                             },
                                             onBulkDelete = {
-                                                vm.openSheet(ActiveSheet.BulkDeleteConfirm(uiState.masterTab, selectedCount))
+                                                vm.operational.requireSupervisorOrRun(
+                                                    isAdmin = rbac.isUnrestricted,
+                                                    actionLabel = "Hapus Data Master",
+                                                    description = "Perlu persetujuan atasan untuk menghapus $selectedCount data."
+                                                ) {
+                                                    vm.openSheet(ActiveSheet.BulkDeleteConfirm(uiState.masterTab, selectedCount))
+                                                }
                                             }
                                         )
                                     }
@@ -1021,6 +1128,52 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                 printerDpi = prefs.printerDpi,
                 viewModel = vm
             )
+
+            opState.supervisorPrompt?.let { prompt ->
+                SupervisorOverrideDialog(
+                    prompt = prompt,
+                    isVerifying = opState.isVerifyingSupervisor,
+                    errorMessage = opState.supervisorError,
+                    onDismiss = { vm.operational.dismissSupervisorPrompt() },
+                    onSubmit = { usrId, pwd -> vm.operational.submitSupervisorVerification(usrId, pwd) }
+                )
+            }
+
+            if (showGiroSheet) {
+                GiroListAndEditSheet(
+                    giros = bilyetGiros,
+                    isSubmitting = opState.isSubmitting,
+                    onUpdateGiro = { noBg, req, updated, done ->
+                        vm.updateBilyetGiro(noBg, req, updated, done)
+                    },
+                    onDismiss = { showGiroSheet = false }
+                )
+            }
+
+            if (showConsignmentSheet) {
+                ConsignmentSheet(
+                    rows = opState.p2.consignments,
+                    isLoading = opState.p2.isConsignmentsLoading,
+                    error = opState.p2.consignmentError,
+                    supplierFilter = opState.p2.consignmentSupplierFilter,
+                    isSubmitting = opState.isSubmitting,
+                    onLoad = { supplier -> vm.operational.loadConsignments(supplier) },
+                    onSettle = { req, done -> vm.operational.settleConsignment(req, done) },
+                    onDismiss = { showConsignmentSheet = false }
+                )
+            }
+
+            if (showGranularReportsSheet) {
+                GranularReportsSheet(
+                    p2State = opState.p2,
+                    catalogItems = items,
+                    onLoadCommission = { f, t -> vm.operational.loadSalesmanCommissionReport(f, t) },
+                    onLoadRedemptions = { f, t -> vm.operational.loadLoyaltyRedemptionsReport(f, t) },
+                    onLoadItemHistory = { code, lim -> vm.operational.loadItemHistoryReport(code, lim) },
+                    onLoadServiceOrders = { f, t, st -> vm.operational.loadServiceOrdersReport(f, t, st) },
+                    onDismiss = { showGranularReportsSheet = false }
+                )
+            }
         }
 
         val snackbarBottomPadding = when {
@@ -1276,24 +1429,24 @@ private fun FloatingBulkCommandBar(
                         CommandChip("Paket", FluentIcons.BoxRegular, colors.commandBarChipBg, colors.commandBarContent, onItemBundle)
                         CommandChip("Harga", FluentIcons.Money, colors.commandBarChipBg, colors.commandBarContent, onItemPrice)
                         CommandChip("Edit", FluentIcons.Edit, colors.commandBarChipBg, colors.commandBarContent, onItemAttributes)
-                        CommandChip("PO", FluentIcons.CartRegular, FluentEmerald.copy(alpha = 0.28f), Color(0xFF86EFAC), onItemCreatePo)
+                        CommandChip("PO", FluentIcons.CartRegular, FluentEmerald.copy(alpha = 0.28f), colors.commandBarSuccessFg, onItemCreatePo)
                     }
                     MasterTab.CUSTOMERS -> {
                         CommandChip("Kartu Member", FluentIcons.Print, FluentBlue, Color.White, onCustomerMemberCards)
                         CommandChip("Opsi Member", FluentIcons.People, colors.commandBarChipBg, colors.commandBarContent, onCustomerOptions)
                         CommandChip("Perpanjang", FluentIcons.Calendar, colors.commandBarChipBg, colors.commandBarContent, onCustomerExtendExpired)
-                        CommandChip("Reset Poin", FluentIcons.ArrowSync, FluentRose.copy(alpha = 0.18f), Color(0xFFFCA5A5), onCustomerResetPoints)
+                        CommandChip("Reset Poin", FluentIcons.ArrowSync, FluentRose.copy(alpha = 0.18f), colors.commandBarDangerFg, onCustomerResetPoints)
                     }
                     MasterTab.SUPPLIERS -> {
                         CommandChip("Ubah Massal", FluentIcons.Edit, FluentBlue, Color.White, onSupplierOptions)
                     }
                     MasterTab.EMPLOYEES -> {
                         CommandChip("Ubah Massal", FluentIcons.Edit, FluentBlue, Color.White, onEmployeeOptions)
-                        CommandChip("Reset Poin", FluentIcons.ArrowSync, FluentRose.copy(alpha = 0.18f), Color(0xFFFCA5A5), onEmployeeResetPoints)
+                        CommandChip("Reset Poin", FluentIcons.ArrowSync, FluentRose.copy(alpha = 0.18f), colors.commandBarDangerFg, onEmployeeResetPoints)
                     }
                 }
                 if (tab != MasterTab.ITEMS) {
-                    CommandChip("Aktifkan", FluentIcons.CheckmarkCircleFilled, FluentEmerald.copy(alpha = 0.24f), Color(0xFF86EFAC), onBulkActivate)
+                    CommandChip("Aktifkan", FluentIcons.CheckmarkCircleFilled, FluentEmerald.copy(alpha = 0.24f), colors.commandBarSuccessFg, onBulkActivate)
                     CommandChip("Nonaktifkan", FluentIcons.Dismiss, colors.commandBarChipBg, colors.commandBarContent, onBulkDeactivate)
                 }
                 CommandChip(
@@ -1303,7 +1456,7 @@ private fun FloatingBulkCommandBar(
                     contentColor = colors.commandBarContent,
                     onClick = onBulkExport
                 )
-                CommandChip("Hapus", FluentIcons.Delete, FluentRose.copy(alpha = 0.22f), Color(0xFFFCA5A5), onBulkDelete)
+                CommandChip("Hapus", FluentIcons.Delete, FluentRose.copy(alpha = 0.22f), colors.commandBarDangerFg, onBulkDelete)
             }
         }
     }
@@ -1532,7 +1685,7 @@ private fun FloatingPurchasingBulkCommandBar(
                 }
                 CommandChip("Ekspor CSV", FluentIcons.Download, FluentBlue, Color.White, onExportCsv)
                 if (showPoActions) {
-                    CommandChip("Hapus PO", FluentIcons.Delete, FluentRose.copy(alpha = 0.22f), Color(0xFFFCA5A5), onBulkDelete)
+                    CommandChip("Hapus PO", FluentIcons.Delete, FluentRose.copy(alpha = 0.22f), colors.commandBarDangerFg, onBulkDelete)
                 }
             }
         }

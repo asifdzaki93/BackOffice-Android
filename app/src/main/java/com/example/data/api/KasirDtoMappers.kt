@@ -285,7 +285,10 @@ object KasirDtoMappers {
         }
     }
 
-    fun toUpsertCustomerRequest(e: CustomerEntity): UpsertCustomerRequest = UpsertCustomerRequest(
+    fun toUpsertCustomerRequest(
+        e: CustomerEntity,
+        includePoints: Boolean = false
+    ): UpsertCustomerRequest = UpsertCustomerRequest(
         kodePelanggan = e.id.trim(),
         namaPelanggan = e.name.trim(),
         kodePelanggan2 = e.cardBarcode.trim().ifBlank { null },
@@ -297,7 +300,7 @@ object KasirDtoMappers {
         tglLahir = FlexibleJson.toIsoDateTimeOrNull(e.birthDate),
         batasKredit = e.creditLimit.toDouble(),
         plevel = e.tier.filter { it.isDigit() }.ifBlank { e.tier },
-        poin = e.points,
+        poin = if (includePoints) e.points else null,
         tglDaftar = FlexibleJson.toIsoDateTimeOrNull(e.joinDate),
         expired = FlexibleJson.toIsoDateTimeOrNull(e.expiryDate),
         stPoin = if (e.pointsEnabled) 1 else 0,
@@ -1190,16 +1193,12 @@ object KasirDtoMappers {
 
         val pendingRowsCount = pendingList.size
         val pendingRowsTotal = pendingList.sumOf { it.total }
-        val pendingMetaCount = when {
-            (pendingMeta?.poCount ?: 0) > 0 -> pendingMeta!!.poCount
-            pendingMeta != null && pendingMeta.receivedCount == 0 && pendingMeta.total > 0 -> pendingMeta.total
-            else -> 0
-        }
-        val pendingMetaTotal = when {
-            (pendingMeta?.poTotal ?: 0L) > 0L -> pendingMeta!!.poTotal
-            pendingMeta != null && pendingMeta.receivedTotal == 0L && pendingMeta.totalBeli > 0L -> pendingMeta.totalBeli
-            else -> 0L
-        }
+        val pendingMetaCount = pendingMeta?.poCount?.takeIf { it > 0 }
+            ?: pendingMeta?.takeIf { it.receivedCount == 0 && it.total > 0 }?.total
+            ?: 0
+        val pendingMetaTotal = pendingMeta?.poTotal?.takeIf { it > 0L }
+            ?: pendingMeta?.takeIf { it.receivedTotal == 0L && it.totalBeli > 0L }?.totalBeli
+            ?: 0L
 
         val resolvedPoCount = maxOf(allMeta?.poCount ?: 0, pendingMetaCount, pendingRowsCount)
         val resolvedPoTotal = maxOf(allMeta?.poTotal ?: 0L, pendingMetaTotal, pendingRowsTotal)
@@ -1215,10 +1214,8 @@ object KasirDtoMappers {
             resolvedReceivedCount + (allMeta?.poCount ?: 0),
             resolvedReceivedCount
         )
-        val periodTotalBeli = when {
-            (allMeta?.totalBeli ?: 0L) > 0L -> allMeta!!.totalBeli
-            else -> resolvedReceivedTotal + (allMeta?.poTotal ?: 0L)
-        }
+        val periodTotalBeli = allMeta?.totalBeli?.takeIf { it > 0L }
+            ?: (resolvedReceivedTotal + (allMeta?.poTotal ?: 0L))
 
         var openPayablesTotal = 0L
         if (!payablesRawJson.isNullOrBlank()) {

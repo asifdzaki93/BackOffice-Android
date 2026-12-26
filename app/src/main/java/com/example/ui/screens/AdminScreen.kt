@@ -94,6 +94,7 @@ fun AdminScreen(
     onSaveUserMenus: (String, List<AdminMenuEntry>, () -> Unit) -> Unit,
     onLoadStoreSettings: () -> Unit,
     onSaveStoreSettings: (ServerStoreSettings) -> Unit,
+    onOpenFullSystemSettings: () -> Unit = {},
     onLoadAuditLogs: (query: String, page: Int, sortDesc: Boolean) -> Unit,
     onLoadBackups: () -> Unit,
     onRunBackup: () -> Unit,
@@ -262,8 +263,8 @@ fun AdminScreen(
                         }
                     } else {
                         item {
-                            FluentFormSection(title = "Identitas Perusahaan / Toko (Server)") {
-                                FluentFieldLabel("Nama Perusahaan / Toko", required = true)
+                            FluentFormSection(title = "Profil Toko") {
+                                FluentFieldLabel("Nama Toko / Usaha", required = true)
                                 FluentTextBox(value = nama, onValueChange = { nama = it }, placeholder = "Toko Serba Ada")
                                 FluentFieldLabel("Alamat Lengkap")
                                 FluentTextBox(value = alamat, onValueChange = { alamat = it }, placeholder = "Jl. Pandanaran No. 1...")
@@ -275,10 +276,10 @@ fun AdminScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                        Text("Otomatis Update Harga Jual saat Beli", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                                        Text("Menyesuaikan harga jual otomatis jika harga beli naik saat penerimaan barang.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("Sesuaikan Harga Jual Saat Kulakan", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                        Text("Harga jual ikut berubah otomatis saat harga beli bertambah.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    FluentToggleSwitch(checked = updateHrg, onCheckedChange = { updateHrg = it }, contentDesc = "Update harga jual otomatis")
+                                    FluentToggleSwitch(checked = updateHrg, onCheckedChange = { updateHrg = it }, contentDesc = "Sesuaikan harga jual otomatis")
                                 }
                             }
                         }
@@ -290,7 +291,7 @@ fun AdminScreen(
                                     enabled = !state.isSubmitting && nama.isNotBlank(),
                                     onClick = {
                                         onSaveStoreSettings(
-                                            ServerStoreSettings(
+                                            state.storeSettings.copy(
                                                 namaPerusahaan = nama,
                                                 alamat = alamat,
                                                 telp = telp,
@@ -301,6 +302,14 @@ fun AdminScreen(
                                     modifier = Modifier.fillMaxWidth().testTag("admin_save_store_button")
                                 )
                             }
+                        }
+                        item {
+                            FluentSecondaryButton(
+                                text = "Buka Pengaturan Toko Lengkap",
+                                leadingIcon = FluentIcons.Settings,
+                                onClick = onOpenFullSystemSettings,
+                                modifier = Modifier.fillMaxWidth().testTag("admin_open_full_seting_button")
+                            )
                         }
                     }
                 }

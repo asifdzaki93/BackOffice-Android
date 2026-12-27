@@ -587,7 +587,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onUnauthorized = { handleSessionExpired() }
     )
     internal val repository = BackOfficeRepository(database.backOfficeDao(), apiClient)
-    internal val operationalRepo = OperationalRepository(apiClient)
+    internal val operationalRepo = OperationalRepository(apiClient, database.backOfficeDao())
     val operational: OperationalController = OperationalController(
         scope = viewModelScope,
         repo = operationalRepo,
@@ -1406,6 +1406,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             purchasingMeta = summary.purchasingMeta ?: it.purchasingMeta
                         )
                     }
+                    operational.ensureGudangStockFullSync(
+                        force = forceRefresh,
+                        itemsVersion = com.example.data.api.SyncCacheState.lastVersions?.items
+                    )
                     if (!silent) {
                         val msg = if (summary.warnings.isEmpty()) {
                             "Sinkron selesai: ${summary.items} barang, ${summary.sales} jual, ${summary.purchases} beli."
@@ -2479,6 +2483,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun bulkUpdateStockThresholds(
+        codes: Set<String>,
+        minStock: Int?,
+        maxStock: Int?,
+        reorderQty: Int?,
+        onDone: () -> Unit = {}
+    ) {
+        if (codes.isEmpty() || (minStock == null && maxStock == null && reorderQty == null)) {
+            onDone()
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncing = true) }
+            val res = repository.bulkUpdateStockThresholds(
+                currentItems = items.value,
+                ids = codes,
+                minStock = minStock,
+                maxStock = maxStock,
+                reorderQty = reorderQty
+            )
+            _uiState.update { it.copy(isSyncing = false) }
+            val msg = res.message ?: "Batas stok diperbarui (${codes.size} barang)."
+            showToast(msg, isWarning = !res.syncedRemote)
+            onDone()
+        }
+    }
+
     fun saveCustomer(entity: CustomerEntity) {
         viewModelScope.launch {
             val isExisting = customers.value.any { it.id.equals(entity.id.trim(), ignoreCase = true) }
@@ -3197,11 +3228,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             ?: suppliers.value.firstOrNull()?.name.orEmpty()
         val session = ActivePurchaseDraftSession(
-            receiveImmediately = true,
+            receiveImmediately = false,
             supplier = chosenSupplier,
             warehouse = MasterLookupStore.current.defaultWarehouseName(),
             paymentMethod = "Tunai",
-            notes = "Draf pembelian dari Usulan Restok Inventori",
+            notes = "Draf PO dari Saran Kritis Restok Inventori",
             draftLines = draftLines,
             lineUnits = lineUnits,
             linePrices = linePrices
@@ -3210,10 +3241,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         openPurchaseEditor(
             prefillSupplier = chosenSupplier.ifBlank { null },
             prefillItems = draftLines,
-            defaultReceiveImmediately = true,
+            defaultReceiveImmediately = false,
             initialDraftSession = session
         )
-        showToast("Draf pembelian (${draftLines.size} barang, Tunai) siap ditinjau.")
+        showToast("Draf PO (${draftLines.size} barang) siap ditinjau.")
+    }
+
+    fun openPurchaseDraftFromInventoryItems(
+        selectedItems: List<MasterItemEntity>,
+        targetSupplier: String?
+    ) {
+        if (selectedItems.isEmpty()) {
+            showToast("Pilih minimal 1 barang terlebih dahulu.", isWarning = true)
+            return
+        }
+        val draftLines = linkedMapOf<String, Int>()
+        val lineUnits = linkedMapOf<String, String>()
+        val linePrices = linkedMapOf<String, Long>()
+        selectedItems.forEach { item ->
+            val key = item.name.ifBlank { item.id }
+            draftLines[key] = item.reorderQty.takeIf { it > 0 }?.coerceAtMost(500) ?: 1
+            if (item.unit.isNotBlank()) lineUnits[key] = item.unit
+            if (item.cost > 0L) linePrices[key] = item.cost
+        }
+        val chosenSupplier = targetSupplier?.trim()?.takeIf { it.isNotBlank() && it != "-" }
+            ?: selectedItems.map { it.supplier.trim() }.firstOrNull { it.isNotBlank() && it != "-" }
+            ?: suppliers.value.firstOrNull()?.name.orEmpty()
+        val session = ActivePurchaseDraftSession(
+            receiveImmediately = false,
+            supplier = chosenSupplier,
+            warehouse = MasterLookupStore.current.defaultWarehouseName(),
+            paymentMethod = "Tunai",
+            notes = "Draf PO dari pilihan Stok Gudang",
+            draftLines = draftLines,
+            lineUnits = lineUnits,
+            linePrices = linePrices
+        )
+        autoSavePurchaseDraft(session, emptyMap())
+        openPurchaseEditor(
+            prefillSupplier = chosenSupplier.ifBlank { null },
+            prefillItems = draftLines,
+            defaultReceiveImmediately = false,
+            initialDraftSession = session
+        )
+        showToast("Draf PO (${draftLines.size} barang) siap ditinjau.")
     }
 
     fun openSettingsOnLoyaltyTab() {

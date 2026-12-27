@@ -278,7 +278,8 @@ data class InventoryOverviewSummary(
     val fromServer: Boolean = false,
     val lastOpnameAccuracyPercent: Int? = null,
     val lastOpnameCountedCount: Int = 0,
-    val assetValueUsesLocalFallback: Boolean = false
+    val assetValueUsesLocalFallback: Boolean = false,
+    val outOfStockUsesLocal: Boolean = false
 )
 
 enum class InventoryStockStatusFilter(val label: String) {

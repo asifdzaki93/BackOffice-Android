@@ -1,6 +1,7 @@
 package com.example.ui
 
 import com.example.data.AppPreferencesStore
+import com.example.data.GudangStockCacheEntity
 import com.example.data.MasterItemEntity
 import com.example.data.OperationalRepository
 import com.example.data.StockPolicy
@@ -46,10 +47,13 @@ import com.example.data.api.ExcelTransferKind
 import com.example.data.api.ExcelTransferRules
 import com.example.data.api.UnitConversionRow
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
@@ -61,9 +65,18 @@ data class OperationalUiState(
     val gudangStock: List<GudangStockRow> = emptyList(),
     val gudangStockPage: Int = 1,
     val gudangStockHasMore: Boolean = false,
+    val gudangStockFromServer: Boolean = true,
     val gudangStockSort: InventoryStockSort = InventoryStockSort.NAME_ASC,
     val isGudangStockLoading: Boolean = false,
+    val isGudangStockLoadingMore: Boolean = false,
     val gudangStockError: String? = null,
+    val gudangStockCache: List<GudangStockCacheEntity> = emptyList(),
+    val isGudangBgSyncing: Boolean = false,
+    val gudangBgSyncLoadedCount: Int = 0,
+    val gudangBgSyncPage: Int = 0,
+    val gudangBgSyncCompleted: Boolean = false,
+    val gudangBgSyncLastSyncedAtMs: Long = 0L,
+    val gudangBgSyncError: String? = null,
 
     val kartuStokCode: String = "",
     val kartuStokRows: List<KartuStokRow> = emptyList(),
@@ -71,6 +84,7 @@ data class OperationalUiState(
     val kartuStokHasMore: Boolean = false,
     val kartuStokSortDesc: Boolean = true,
     val isKartuStokLoading: Boolean = false,
+    val isKartuStokLoadingMore: Boolean = false,
     val kartuStokError: String? = null,
 
     val lowStockSuggestions: List<LowStockSuggestionRow> = emptyList(),
@@ -204,6 +218,25 @@ class OperationalController(
     private val _state = MutableStateFlow(OperationalUiState())
     val state: StateFlow<OperationalUiState> = _state.asStateFlow()
 
+    private var gudangBgSyncJob: Job? = null
+    private var lastItemsVersionForStockSync: String? = null
+
+    init {
+        scope.launch {
+            repo.observeGudangStockCache()
+                .flowOn(Dispatchers.Default)
+                .collect { cached ->
+                    val maxTs = cached.maxOfOrNull { it.updatedAtMillis } ?: 0L
+                    _state.update {
+                        it.copy(
+                            gudangStockCache = cached,
+                            gudangBgSyncLastSyncedAtMs = if (maxTs > 0L) maxTs else it.gudangBgSyncLastSyncedAtMs
+                        )
+                    }
+                }
+        }
+    }
+
     internal val currentState: OperationalUiState
         get() = _state.value
 
@@ -212,7 +245,84 @@ class OperationalController(
     }
 
     fun resetOnLogout() {
+        gudangBgSyncJob?.cancel()
+        gudangBgSyncJob = null
+        lastItemsVersionForStockSync = null
         _state.value = OperationalUiState()
+    }
+
+    /**
+     * Menjalankan sinkronisasi penuh stok per gudang secara bertahap di latar belakang
+     * ke cache lokal Room. Daftar utama tidak pernah terblokir karena langsung memakai
+     * Master lokal + cache gudang yang sudah ada.
+     */
+    fun ensureGudangStockFullSync(
+        force: Boolean = false,
+        itemsVersion: String? = null
+    ) {
+        val current = _state.value
+        if (!force && gudangBgSyncJob?.isActive == true) return
+        val cacheAgeMs = System.currentTimeMillis() - current.gudangBgSyncLastSyncedAtMs
+        val isFresh = current.gudangStockCache.isNotEmpty() &&
+            cacheAgeMs in 0L..GUDANG_CACHE_FRESH_MS &&
+            (itemsVersion == null || itemsVersion == lastItemsVersionForStockSync)
+        if (!force && isFresh) return
+
+        gudangBgSyncJob?.cancel()
+        gudangBgSyncJob = scope.launch {
+            _state.update {
+                it.copy(
+                    isGudangBgSyncing = true,
+                    gudangBgSyncLoadedCount = 0,
+                    gudangBgSyncPage = 0,
+                    gudangBgSyncError = null
+                )
+            }
+            when (
+                val res = repo.syncAllGudangStockToCache(
+                    pageSize = GUDANG_SYNC_BATCH_SIZE,
+                    maxPages = GUDANG_SYNC_MAX_PAGES,
+                    onProgress = { loaded, page, _ ->
+                        _state.update {
+                            it.copy(
+                                gudangBgSyncLoadedCount = loaded,
+                                gudangBgSyncPage = page
+                            )
+                        }
+                    }
+                )
+            ) {
+                is ApiResult.Success -> {
+                    lastItemsVersionForStockSync = itemsVersion ?: lastItemsVersionForStockSync
+                    val now = System.currentTimeMillis()
+                    _state.update {
+                        it.copy(
+                            isGudangBgSyncing = false,
+                            gudangBgSyncCompleted = true,
+                            gudangBgSyncLastSyncedAtMs = now,
+                            gudangBgSyncError = null,
+                            gudangStockFromServer = res.data > 0 || it.gudangStockCache.isNotEmpty()
+                        )
+                    }
+                }
+                is ApiResult.Unauthorized -> {
+                    _state.update { it.copy(isGudangBgSyncing = false) }
+                    onUnauthorized()
+                }
+                is ApiResult.HttpError -> _state.update {
+                    it.copy(
+                        isGudangBgSyncing = false,
+                        gudangBgSyncError = res.message
+                    )
+                }
+                is ApiResult.NetworkError -> _state.update {
+                    it.copy(
+                        isGudangBgSyncing = false,
+                        gudangBgSyncError = res.message
+                    )
+                }
+            }
+        }
     }
 
     // ─── Stock Opname Berjalan ───────────────────────────────────────────────
@@ -429,15 +539,25 @@ class OperationalController(
         gudang: String? = null,
         query: String? = null,
         page: Int = 1,
-        sort: InventoryStockSort = _state.value.gudangStockSort
+        sort: InventoryStockSort = _state.value.gudangStockSort,
+        append: Boolean = false
     ) {
+        val current = _state.value
+        if (append && (!current.gudangStockHasMore || current.isGudangStockLoadingMore || current.isGudangStockLoading)) {
+            return
+        }
         scope.launch {
             _state.update {
-                it.copy(
-                    isGudangStockLoading = true,
-                    gudangStockError = null,
-                    gudangStockSort = sort
-                )
+                if (append) {
+                    it.copy(isGudangStockLoadingMore = true, gudangStockError = null)
+                } else {
+                    it.copy(
+                        isGudangStockLoading = true,
+                        isGudangStockLoadingMore = false,
+                        gudangStockError = null,
+                        gudangStockSort = sort
+                    )
+                }
             }
             when (
                 val res = repo.fetchGudangStock(
@@ -448,23 +568,48 @@ class OperationalController(
                     sortDir = sort.sortDir
                 )
             ) {
-                is ApiResult.Success -> _state.update {
-                    it.copy(
-                        gudangStock = res.data.rows,
+                is ApiResult.Success -> _state.update { state ->
+                    val mergedRows = if (append) {
+                        (state.gudangStock + res.data.rows).distinctBy { "${it.kodeBarang.uppercase()}|${it.kodeGudang.uppercase()}" }
+                    } else {
+                        res.data.rows
+                    }
+                    val serverEmpty = !append && res.data.rows.isEmpty() && query.isNullOrBlank()
+                    state.copy(
+                        gudangStock = mergedRows,
                         gudangStockPage = page,
-                        gudangStockHasMore = res.data.hasMore,
-                        isGudangStockLoading = false
+                        gudangStockHasMore = res.data.hasMore && res.data.rows.isNotEmpty(),
+                        gudangStockFromServer = !serverEmpty,
+                        isGudangStockLoading = false,
+                        isGudangStockLoadingMore = false,
+                        gudangStockError = if (serverEmpty) {
+                            "Data stok gudang di server belum tersedia."
+                        } else {
+                            null
+                        }
                     )
                 }
                 is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isGudangStockLoading = false) }
+                    _state.update {
+                        it.copy(isGudangStockLoading = false, isGudangStockLoadingMore = false)
+                    }
                     onUnauthorized()
                 }
                 is ApiResult.HttpError -> _state.update {
-                    it.copy(isGudangStockLoading = false, gudangStockError = res.message)
+                    it.copy(
+                        isGudangStockLoading = false,
+                        isGudangStockLoadingMore = false,
+                        gudangStockFromServer = if (append) it.gudangStockFromServer else false,
+                        gudangStockError = res.message
+                    )
                 }
                 is ApiResult.NetworkError -> _state.update {
-                    it.copy(isGudangStockLoading = false, gudangStockError = res.message)
+                    it.copy(
+                        isGudangStockLoading = false,
+                        isGudangStockLoadingMore = false,
+                        gudangStockFromServer = if (append) it.gudangStockFromServer else false,
+                        gudangStockError = res.message
+                    )
                 }
             }
         }
@@ -473,18 +618,28 @@ class OperationalController(
     fun loadKartuStok(
         kodeBarang: String,
         page: Int = 1,
-        sortDesc: Boolean = _state.value.kartuStokSortDesc
+        sortDesc: Boolean = _state.value.kartuStokSortDesc,
+        append: Boolean = false
     ) {
         val clean = kodeBarang.trim()
         if (clean.isEmpty()) return
+        val current = _state.value
+        if (append && (!current.kartuStokHasMore || current.isKartuStokLoadingMore || current.isKartuStokLoading)) {
+            return
+        }
         scope.launch {
             _state.update {
-                it.copy(
-                    kartuStokCode = clean,
-                    kartuStokSortDesc = sortDesc,
-                    isKartuStokLoading = true,
-                    kartuStokError = null
-                )
+                if (append) {
+                    it.copy(isKartuStokLoadingMore = true, kartuStokError = null)
+                } else {
+                    it.copy(
+                        kartuStokCode = clean,
+                        kartuStokSortDesc = sortDesc,
+                        isKartuStokLoading = true,
+                        isKartuStokLoadingMore = false,
+                        kartuStokError = null
+                    )
+                }
             }
             when (
                 val res = repo.fetchKartuStok(
@@ -494,23 +649,41 @@ class OperationalController(
                     sortDir = if (sortDesc) "desc" else "asc"
                 )
             ) {
-                is ApiResult.Success -> _state.update {
-                    it.copy(
-                        kartuStokRows = res.data.rows,
+                is ApiResult.Success -> _state.update { state ->
+                    val mergedRows = if (append) {
+                        (state.kartuStokRows + res.data.rows).distinctBy {
+                            "${it.tanggal}|${it.noTrans}|${it.periodeAtauJenis}|${it.masuk}|${it.keluar}|${it.saldoAkhir}"
+                        }
+                    } else {
+                        res.data.rows
+                    }
+                    state.copy(
+                        kartuStokRows = mergedRows,
                         kartuStokPage = page,
-                        kartuStokHasMore = res.data.hasMore,
-                        isKartuStokLoading = false
+                        kartuStokHasMore = res.data.hasMore && res.data.rows.isNotEmpty(),
+                        isKartuStokLoading = false,
+                        isKartuStokLoadingMore = false
                     )
                 }
                 is ApiResult.Unauthorized -> {
-                    _state.update { it.copy(isKartuStokLoading = false) }
+                    _state.update {
+                        it.copy(isKartuStokLoading = false, isKartuStokLoadingMore = false)
+                    }
                     onUnauthorized()
                 }
                 is ApiResult.HttpError -> _state.update {
-                    it.copy(isKartuStokLoading = false, kartuStokError = res.message)
+                    it.copy(
+                        isKartuStokLoading = false,
+                        isKartuStokLoadingMore = false,
+                        kartuStokError = res.message
+                    )
                 }
                 is ApiResult.NetworkError -> _state.update {
-                    it.copy(isKartuStokLoading = false, kartuStokError = res.message)
+                    it.copy(
+                        isKartuStokLoading = false,
+                        isKartuStokLoadingMore = false,
+                        kartuStokError = res.message
+                    )
                 }
             }
         }
@@ -625,7 +798,7 @@ class OperationalController(
                 is ApiResult.Success -> {
                     _state.update { it.copy(isSubmitting = false) }
                     onToast("Mutasi antar gudang berhasil diproses.", false)
-                    loadGudangStock(page = 1)
+                    ensureGudangStockFullSync(force = true)
                     onAfterStockChanged()
                     onSuccess()
                 }
@@ -918,4 +1091,10 @@ class OperationalController(
     fun setExcelUpdateStock(enabled: Boolean) = setExcelUpdateStockImpl(enabled)
     fun runExcelDryRunImport() = runExcelDryRunImportImpl()
     fun commitExcelImport(context: Context) = commitExcelImportImpl(context)
+
+    companion object {
+        const val GUDANG_CACHE_FRESH_MS: Long = 5L * 60L * 1000L
+        const val GUDANG_SYNC_BATCH_SIZE: Int = 200
+        const val GUDANG_SYNC_MAX_PAGES: Int = 200
+    }
 }

@@ -1,6 +1,7 @@
 package com.example.data
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "items")
@@ -394,4 +395,19 @@ data class PurchasePriceHistoryEntity(
     val lastUnitPrice: Long,
     val lastSupplier: String = "",
     val updatedAtIso: String = ""
+)
+
+@Entity(
+    tableName = "gudang_stock_cache",
+    primaryKeys = ["kodeBarang", "kodeGudang"],
+    indices = [Index(value = ["kodeGudang"])]
+)
+data class GudangStockCacheEntity(
+    val kodeBarang: String,
+    val kodeGudang: String,
+    val warehouseLabel: String = "",
+    val namaBarang: String = "",
+    val stokAkhir: Double = 0.0,
+    val satuan: String = "PCS",
+    val updatedAtMillis: Long = 0L
 )

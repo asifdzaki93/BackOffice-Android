@@ -18,9 +18,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TransactionReturnEntity::class,
         InstallmentPaymentEntity::class,
         BilyetGiroEntity::class,
-        PurchasePriceHistoryEntity::class
+        PurchasePriceHistoryEntity::class,
+        GudangStockCacheEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -53,6 +54,28 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `gudang_stock_cache` (
+                        `kodeBarang` TEXT NOT NULL,
+                        `kodeGudang` TEXT NOT NULL,
+                        `warehouseLabel` TEXT NOT NULL,
+                        `namaBarang` TEXT NOT NULL,
+                        `stokAkhir` REAL NOT NULL,
+                        `satuan` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`kodeBarang`, `kodeGudang`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_gudang_stock_cache_kodeGudang` ON `gudang_stock_cache` (`kodeGudang`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -60,7 +83,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "backoffice_local.db"
                 )
-                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

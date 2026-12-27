@@ -41,6 +41,7 @@ import com.example.data.api.RbacPermissions
 import com.example.data.api.ScannedProductResult
 import com.example.ui.OperationalUiState
 import com.example.ui.screens.InventoryScreen
+import com.example.ui.screens.InventoryTopAction
 import com.example.ui.screens.MoreScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StockOpnameScreen
@@ -419,16 +420,106 @@ class InventoryAndOpnameFlowTest {
         }
 
         composeRule.onNodeWithTag("inv_stock_row_BRG001").assertIsDisplayed()
-        composeRule.onNodeWithTag("inv_warehouse_mutation_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_filter_sheet_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("inv_filter_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_status_filter_all").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_stock_sort_dropdown").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_filter_apply_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("inv_tab_restock").performClick()
+        composeRule.onNodeWithTag("inv_tab_restock_po").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("inv_restock_suggestions_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("inv_restock_suggestions_page").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_restock_supplier_filter").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_restock_sort_filter").assertIsDisplayed()
         composeRule.onNodeWithTag("inv_restock_row_BRG003").assertIsDisplayed()
+        // Ubah jumlah order dari default 6 menjadi 7 lewat stepper '+'
+        composeRule.onNodeWithTag("inv_restock_qty_inc_BRG003").performClick()
         composeRule.onNodeWithTag("inv_restock_row_BRG003").performClick()
         composeRule.onNodeWithTag("inv_restock_create_po_btn").performClick()
 
         assertEquals(1, createdPoRows.size)
         assertEquals("BRG003", createdPoRows.first().kodeBarang)
-        assertEquals(6, createdPoRows.first().suggestedQty)
+        assertEquals(7, createdPoRows.first().suggestedQty)
+    }
+
+    @Test
+    fun restockSuggestions_enrichesSupplierFromCatalog_andSupportsAllSortModes() {
+        val catalog = listOf(
+            MasterItemEntity(id = "A1", name = "Biskuit", sku = "SKU-A1", category = "Snack", stock = 0, supplier = "PT Indofood", minStock = 10, price = 5000L, cost = 3000L),
+            MasterItemEntity(id = "A2", name = "Air Mineral", sku = "SKU-A2", category = "Minuman", stock = -5, supplier = "PT Aqua", minStock = 20, price = 4000L, cost = 2000L),
+            MasterItemEntity(id = "A3", name = "Cokelat", sku = "SKU-A3", category = "Snack", stock = 2, supplier = "PT Mayora", minStock = 5, price = 8000L, cost = 5000L)
+        ).associateBy { it.id.uppercase() }
+
+        val raw = listOf(
+            LowStockSuggestionRow(kodeBarang = "A1", namaBarang = "Biskuit", satuan = "PCS", stokAkhir = 0, stokMin = 10, suggestedQty = 15, hargaBeli = 3000L, pemasok = "-"),
+            LowStockSuggestionRow(kodeBarang = "A2", namaBarang = "Air Mineral", satuan = "PCS", stokAkhir = -5, stokMin = 20, suggestedQty = 30, hargaBeli = 2000L, pemasok = ""),
+            LowStockSuggestionRow(kodeBarang = "A3", namaBarang = "Cokelat", satuan = "PCS", stokAkhir = 2, stokMin = 5, suggestedQty = 5, hargaBeli = 5000L, pemasok = "-")
+        )
+        val enriched = com.example.ui.screens.InventoryStockRules.enrichSuggestionsWithCatalog(raw, catalog)
+        assertEquals("PT Indofood", enriched[0].pemasok)
+        assertEquals("PT Aqua", enriched[1].pemasok)
+        assertEquals("PT Mayora", enriched[2].pemasok)
+
+        val byCritical = com.example.ui.screens.InventoryStockRules.filterAndSortRestockSuggestions(
+            enriched, "Semua", "", com.example.ui.screens.RestockSortOption.CRITICAL
+        )
+        assertEquals(listOf("A2", "A1", "A3"), byCritical.map { it.kodeBarang })
+
+        val byName = com.example.ui.screens.InventoryStockRules.filterAndSortRestockSuggestions(
+            enriched, "Semua", "", com.example.ui.screens.RestockSortOption.NAME_ASC
+        )
+        assertEquals(listOf("A2", "A1", "A3"), byName.map { it.kodeBarang })
+
+        // Override qty A3 menjadi 100 agar naik ke peringkat 1 saat sort ORDER_QTY_DESC
+        val byQty = com.example.ui.screens.InventoryStockRules.filterAndSortRestockSuggestions(
+            enriched, "Semua", "", com.example.ui.screens.RestockSortOption.ORDER_QTY_DESC,
+            overrideQtyByCode = mapOf("A3" to 100)
+        )
+        assertEquals(listOf("A3", "A2", "A1"), byQty.map { it.kodeBarang })
+
+        val bySupplier = com.example.ui.screens.InventoryStockRules.filterAndSortRestockSuggestions(
+            enriched, "Semua", "", com.example.ui.screens.RestockSortOption.SUPPLIER_ASC
+        )
+        assertEquals(listOf("A2", "A1", "A3"), bySupplier.map { it.kodeBarang })
+
+        val filteredSup = com.example.ui.screens.InventoryStockRules.filterAndSortRestockSuggestions(
+            enriched, "PT Mayora", "", com.example.ui.screens.RestockSortOption.CRITICAL
+        )
+        assertEquals(listOf("A3"), filteredSup.map { it.kodeBarang })
+    }
+
+    @Test
+    fun bulkStockThresholdSheet_validatesRange_andSubmitsOnlyFilledFields() {
+        var submitted: Triple<Int?, Int?, Int?>? = null
+        composeRule.setContent {
+            BackOfficeTheme {
+                com.example.ui.screens.BulkStockThresholdSheet(
+                    selectedCount = 12,
+                    isSubmitting = false,
+                    onDismiss = {},
+                    onSubmit = { min, max, reorder -> submitted = Triple(min, max, reorder) }
+                )
+            }
+        }
+        composeRule.onNodeWithTag("bulk_stock_threshold_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("bulk_threshold_submit_btn").assertIsNotEnabled()
+
+        // Invalid: max < min
+        composeRule.onNodeWithTag("bulk_threshold_min_input").performTextInput("20")
+        composeRule.onNodeWithTag("bulk_threshold_max_input").performTextInput("10")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bulk_threshold_submit_btn").assertIsNotEnabled()
+
+        // Kosongkan max -> hanya minStock yang diubah (parsial)
+        composeRule.onNodeWithTag("bulk_threshold_max_input").performTextClearance()
+        composeRule.onNodeWithTag("bulk_threshold_reorder_input").performTextInput("50")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bulk_threshold_submit_btn").assertIsEnabled().performClick()
+        assertEquals(Triple(20, null, 50), submitted)
     }
 
     @Test
@@ -719,32 +810,116 @@ class InventoryAndOpnameFlowTest {
             }
         }
 
-        composeRule.onNodeWithTag("inv_kpi_asset").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_kpi_total_sku").assertIsDisplayed()
+        composeRule.onNodeWithText("Total SKU").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Nilai Aset", substring = true).assertCountEquals(0)
         composeRule.onNodeWithTag("inv_kpi_out").assertIsDisplayed()
-        composeRule.onNodeWithTag("inv_kpi_low").assertIsDisplayed()
-        composeRule.onNodeWithTag("inv_kpi_accuracy").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_kpi_low").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_kpi_accuracy").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("92%").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("inv_open_opname_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("inv_quick_adjust_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("inv_warehouse_mutation_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_pivot_tabs").assertIsDisplayed()
         composeRule.onNodeWithTag("inv_sticky_search_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_filter_sheet_button").assertIsDisplayed()
 
         // Pastikan tidak ada bullet menggantung saat kodeGudang kosong
         composeRule.onAllNodesWithText("0100100174 •", substring = true).assertCountEquals(0)
-        composeRule.onNodeWithText("0100100174").assertIsDisplayed()
+        composeRule.onNodeWithText("0100100174", substring = true).assertIsDisplayed()
 
-        // Overflow menu berisi Mutasi Cabang & ekspor XLSX/CSV
-        composeRule.onNodeWithTag("inv_more_actions_button").performClick()
-        composeRule.waitForIdle()
+        // Ketuk Akurasi membuka Stok Opname
+        composeRule.onNodeWithTag("inv_kpi_accuracy").performScrollTo().performClick()
+        assertTrue(openedOpname)
+    }
+
+    @Test
+    fun hybridWarehouseMerge_combinesLocalMasterAndCache_andSelectsThousands() {
+        val largeCatalog = (1..1200).map { idx ->
+            MasterItemEntity(
+                id = "BRG%04d".format(idx),
+                name = "Produk Gudang $idx",
+                sku = "SKU-%04d".format(idx),
+                category = "Umum",
+                groupName = if (idx % 2 == 0) "Minuman" else "Snack",
+                rack = "R${(idx % 10) + 1}",
+                price = 15000L,
+                cost = 10000L,
+                stock = if (idx % 5 == 0) 0 else 10,
+                minStock = 5,
+                unit = "PCS"
+            )
+        }
+        val cache = listOf(
+            com.example.data.GudangStockCacheEntity(
+                kodeBarang = "BRG0001",
+                kodeGudang = "GD01",
+                warehouseLabel = "Gudang Utama",
+                namaBarang = "Produk Gudang 1",
+                stokAkhir = 4.0,
+                satuan = "PCS"
+            ),
+            com.example.data.GudangStockCacheEntity(
+                kodeBarang = "BRG0001",
+                kodeGudang = "GD02",
+                warehouseLabel = "Toko Depan",
+                namaBarang = "Produk Gudang 1",
+                stokAkhir = 6.0,
+                satuan = "PCS"
+            )
+        )
+        val mergedAll = com.example.ui.screens.InventoryStockRules.mergeCatalogWithWarehouseCache(
+            catalogItems = largeCatalog,
+            cacheRows = cache,
+            selectedWarehouseCode = null,
+            cacheCompleted = true
+        )
+        assertEquals(1200, mergedAll.size)
+        val row1All = mergedAll.first { it.kodeBarang == "BRG0001" }
+        assertEquals(10.0, row1All.stokAkhir, 0.001)
+        assertEquals("2 Gudang", row1All.kodeGudang)
+
+        val mergedGd01 = com.example.ui.screens.InventoryStockRules.mergeCatalogWithWarehouseCache(
+            catalogItems = largeCatalog,
+            cacheRows = cache,
+            selectedWarehouseCode = "GD01",
+            selectedWarehouseLabel = "Gudang Utama",
+            cacheCompleted = true
+        )
+        assertEquals(1200, mergedGd01.size)
+        assertEquals(4.0, mergedGd01.first { it.kodeBarang == "BRG0001" }.stokAkhir, 0.001)
+        // Barang tanpa entri GD01 saat cache selesai dihitung 0 di gudang tersebut
+        assertEquals(0.0, mergedGd01.first { it.kodeBarang == "BRG0002" }.stokAkhir, 0.001)
+
+        val kpi = com.example.ui.screens.InventoryStockRules.computeWarehouseKpi(
+            mergedRows = mergedAll,
+            catalogByCode = largeCatalog.associateBy { it.id.uppercase() }
+        )
+        assertEquals(1200, kpi.totalSkuCount)
+        assertEquals(240, kpi.outOfStockCount)
+    }
+
+    @Test
+    fun inventoryOverflowMenu_containsOpnameAndExportsXlsx() {
+        var exportedAction: com.example.ui.screens.InventoryTopAction? = null
+        composeRule.setContent {
+            BackOfficeTheme {
+                androidx.compose.foundation.layout.Column {
+                    com.example.ui.screens.InventoryOverflowMenuItems(
+                        rbac = RbacPermissions(isUnrestricted = true),
+                        isExcelDownloading = false,
+                        isSubmitting = false,
+                        onDismiss = {},
+                        onAction = { exportedAction = it }
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("inv_menu_opname").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_menu_quick_adjust").assertIsDisplayed()
+        composeRule.onNodeWithTag("inv_menu_warehouse_mutation").assertIsDisplayed()
         composeRule.onNodeWithTag("inv_menu_branch_mutation").assertIsDisplayed()
         composeRule.onNodeWithTag("inv_menu_export_csv").assertIsDisplayed()
         composeRule.onNodeWithTag("inv_menu_export_xlsx").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-        assertEquals("xlsx", exportedFormat)
-
-        composeRule.onNodeWithTag("inv_kpi_accuracy").performClick()
-        assertTrue(openedOpname)
+        assertEquals(com.example.ui.screens.InventoryTopAction.EXPORT_XLSX, exportedAction)
     }
 
     @Test
@@ -753,6 +928,8 @@ class InventoryAndOpnameFlowTest {
         var submittedQty = -1
         var submittedReason = ""
         var submittedNote = ""
+
+        var pendingTopAction by mutableStateOf<InventoryTopAction?>(InventoryTopAction.QUICK_ADJUST)
 
         composeRule.setContent {
             BackOfficeTheme {
@@ -772,6 +949,8 @@ class InventoryAndOpnameFlowTest {
                     catalogItems = sampleItems,
                     initialKartuStokCode = null,
                     onClearInitialKartuStok = {},
+                    pendingTopAction = pendingTopAction,
+                    onConsumeTopAction = { pendingTopAction = null },
                     onLoadGudangStock = { _, _, _, _ -> },
                     onLoadKartuStok = { _, _, _ -> },
                     onLoadBranchMutations = {},
@@ -790,7 +969,6 @@ class InventoryAndOpnameFlowTest {
             }
         }
 
-        composeRule.onNodeWithTag("inv_quick_adjust_button").performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("stock_adjustment_sheet").assertIsDisplayed()

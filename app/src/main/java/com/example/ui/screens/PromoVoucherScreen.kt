@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -92,11 +93,11 @@ import com.example.ui.components.StatusBadge
 import com.example.ui.theme.FluentTheme
 import java.util.Locale
 
-private enum class PromoVoucherTab(val label: String) {
-    PROMOS("Promo"),
-    VOUCHERS("Voucher"),
-    RULES("Aturan"),
-    REDEMPTIONS("Riwayat")
+internal enum class PromoVoucherTab(val label: String, @androidx.annotation.DrawableRes val iconRes: Int) {
+    PROMOS("Promo", FluentIcons.Tag),
+    VOUCHERS("Voucher", FluentIcons.Money),
+    RULES("Aturan", FluentIcons.Settings),
+    REDEMPTIONS("Riwayat", FluentIcons.ArrowReset)
 }
 
 private enum class VoucherStatusFilter(val label: String) {
@@ -150,7 +151,6 @@ fun PromoVoucherScreen(
 
     var showSimulationSheet by remember { mutableStateOf(false) }
 
-    // Muat ringkasan awal promo & voucher agar KPI strip selalu akurat
     LaunchedEffect(Unit) {
         onLoadPromos()
         onLoadVouchers()
@@ -161,7 +161,7 @@ fun PromoVoucherScreen(
             PromoVoucherTab.PROMOS -> onLoadPromos()
             PromoVoucherTab.VOUCHERS -> onLoadVouchers()
             PromoVoucherTab.RULES -> onLoadServerSettings()
-            PromoVoucherTab.REDEMPTIONS -> Unit // dimuat oleh PromoRedemptionsTab saat periode berubah
+            PromoVoucherTab.REDEMPTIONS -> Unit
         }
     }
 
@@ -169,33 +169,18 @@ fun PromoVoucherScreen(
     val activeVoucherCount = remember(state.vouchers) { state.vouchers.count { it.isActive } }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Header terpadu: strip KPI tipis + 4 tab utama Fluent 2
-        Surface(modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                PromoSummaryKpiStrip(
-                    activePromos = activePromoCount,
-                    totalPromos = state.promos.size,
-                    activeVouchers = activeVoucherCount,
-                    totalVouchers = state.vouchers.size,
-                    promoEnabled = loyaltySettings.aktifPromo,
-                    pointsEnabled = loyaltySettings.poinDariTotalJual,
-                    onClickPromos = { activeTab = PromoVoucherTab.PROMOS },
-                    onClickVouchers = { activeTab = PromoVoucherTab.VOUCHERS },
-                    onClickStatus = { activeTab = PromoVoucherTab.RULES }
-                )
-
-                PromoSegmentedTabBar(
-                    selectedTab = activeTab,
-                    onSelect = { activeTab = it }
-                )
-            }
+        // Bilah mini-tab berikon identik dengan halaman Pengaturan (tanpa strip KPI di atas)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            PromoMiniTabBar(
+                tabs = PromoVoucherTab.entries,
+                selectedTab = activeTab,
+                onSelect = { activeTab = it }
+            )
         }
-        HorizontalDivider(color = colors.dividerColor)
 
         AnimatedContent(
             targetState = activeTab,
@@ -219,96 +204,123 @@ fun PromoVoucherScreen(
 
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 104.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 104.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        // Kartu Ringkasan KPI (gaya kartu grup Pengaturan)
                         item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
+                            PromoSummaryCard(
+                                activePromos = activePromoCount,
+                                totalPromos = state.promos.size,
+                                activeVouchers = activeVoucherCount,
+                                totalVouchers = state.vouchers.size,
+                                promoEnabled = loyaltySettings.aktifPromo,
+                                pointsEnabled = loyaltySettings.poinDariTotalJual,
+                                onClickPromos = { activeTab = PromoVoucherTab.PROMOS },
+                                onClickVouchers = { activeTab = PromoVoucherTab.VOUCHERS },
+                                onClickStatus = { activeTab = PromoVoucherTab.RULES }
+                            )
+                        }
+
+                        // Kartu Grup Filter Kategori, Pencarian & Aksi
+                        item {
+                            FluentCard(contentPadding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
                                 Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    PromoCategory.entries.forEach { cat ->
-                                        val count = state.promos.count { it.category == cat }
-                                        FluentPillButton(
-                                            text = "${cat.label} ($count)",
-                                            selected = selectedPromoCategory == cat,
-                                            onClick = { selectedPromoCategory = cat },
-                                            modifier = Modifier.testTag("promo_cat_${cat.name.lowercase()}")
+                                    PromoSectionHeaderLabel(
+                                        text = "KATEGORI & PENCARIAN",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    FluentCompactIconButton(
+                                        iconRes = FluentIcons.Calculator,
+                                        contentDesc = "Simulasi barcode dan promo keranjang",
+                                        onClick = { showSimulationSheet = true },
+                                        modifier = Modifier
+                                            .padding(end = 6.dp)
+                                            .testTag("promo_open_simulation_btn")
+                                    )
+                                }
+                                HorizontalDivider(color = colors.dividerColor)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    PromoInnerSegmentedControl(
+                                        options = PromoCategory.entries,
+                                        selectedOption = selectedPromoCategory,
+                                        labelProvider = { cat ->
+                                            val count = state.promos.count { it.category == cat }
+                                            if (count > 0) "${cat.label} ($count)" else cat.label
+                                        },
+                                        testTagProvider = { "promo_cat_${it.name.lowercase()}" },
+                                        onSelect = { selectedPromoCategory = it }
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        FluentSearchField(
+                                            value = promoQuery,
+                                            onValueChange = { promoQuery = it },
+                                            placeholder = "Cari nama atau kode promo...",
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("promo_search_input")
+                                        )
+                                        FluentPrimaryButton(
+                                            text = "Tambah",
+                                            leadingIcon = FluentIcons.Add,
+                                            onClick = {
+                                                if (selectedPromoCategory == PromoCategory.QTY) {
+                                                    editingPromoQty = null
+                                                    showAddPromo = true
+                                                } else {
+                                                    editingGroupPromo = null
+                                                    showGroupPromoEditor = true
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("promo_add_button")
                                         )
                                     }
                                 }
-                                FluentCompactIconButton(
-                                    iconRes = FluentIcons.Calculator,
-                                    contentDesc = "Simulasi barcode dan promo keranjang",
-                                    onClick = { showSimulationSheet = true },
-                                    modifier = Modifier.testTag("promo_open_simulation_btn")
-                                )
                             }
                         }
 
+                        // Kartu Grup Daftar Promo
                         item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FluentSearchField(
-                                    value = promoQuery,
-                                    onValueChange = { promoQuery = it },
-                                    placeholder = "Cari nama atau kode promo...",
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("promo_search_input")
+                            FluentCard(contentPadding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
+                                PromoSectionHeaderLabel(
+                                    text = "DAFTAR PROMO ${selectedPromoCategory.label.uppercase(Locale.ROOT)}",
+                                    trailingText = "${filteredPromos.size} item"
                                 )
-                                FluentPrimaryButton(
-                                    text = "Tambah",
-                                    leadingIcon = FluentIcons.Add,
-                                    onClick = {
-                                        if (selectedPromoCategory == PromoCategory.QTY) {
-                                            editingPromoQty = null
-                                            showAddPromo = true
-                                        } else {
-                                            editingGroupPromo = null
-                                            showGroupPromoEditor = true
-                                        }
-                                    },
-                                    modifier = Modifier.testTag("promo_add_button")
-                                )
-                            }
-                        }
-
-                        when {
-                            state.isPromoLoading -> {
-                                item {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                                        horizontalArrangement = Arrangement.Center
-                                    ) {
-                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                    }
-                                }
-                            }
-
-                            filteredPromos.isEmpty() -> {
-                                item {
-                                    FluentCard(modifier = Modifier.fillMaxWidth()) {
-                                        Column(
-                                            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                HorizontalDivider(color = colors.dividerColor)
+                                when {
+                                    state.isPromoLoading -> {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp),
+                                            horizontalArrangement = Arrangement.Center
                                         ) {
-                                            FluentIcon(
-                                                resId = FluentIcons.Tag,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(22.dp)
+                                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        }
+                                    }
+
+                                    filteredPromos.isEmpty() -> {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            PromoIconBox(
+                                                iconRes = FluentIcons.Tag,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             Text(
                                                 text = if (promoQuery.isBlank()) {
@@ -321,12 +333,8 @@ fun PromoVoucherScreen(
                                             )
                                         }
                                     }
-                                }
-                            }
 
-                            else -> {
-                                item {
-                                    FluentCard(contentPadding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
+                                    else -> {
                                         filteredPromos.forEachIndexed { idx, p ->
                                             if (idx > 0) {
                                                 HorizontalDivider(color = colors.dividerColor)
@@ -364,81 +372,95 @@ fun PromoVoucherScreen(
                             statusMatch && (q.isEmpty() || v.kodeVoucher.lowercase(Locale.ROOT).contains(q))
                         }
                     }
+                    val totalUsedQuota = remember(state.vouchers) { state.vouchers.sumOf { it.penukaran } }
+                    val totalQuota = remember(state.vouchers) { state.vouchers.sumOf { it.kuota } }
 
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 104.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 104.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        // Kartu Grup Ringkasan & Filter Voucher
                         item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                VoucherStatusFilter.entries.forEach { f ->
-                                    val count = when (f) {
-                                        VoucherStatusFilter.ALL -> state.vouchers.size
-                                        VoucherStatusFilter.ACTIVE -> state.vouchers.count { it.isActive }
-                                        VoucherStatusFilter.INACTIVE -> state.vouchers.count { !it.isActive }
-                                    }
-                                    FluentPillButton(
-                                        text = "${f.label} ($count)",
-                                        selected = voucherStatusFilter == f,
-                                        onClick = { voucherStatusFilter = f },
-                                        modifier = Modifier.testTag("voucher_filter_${f.name.lowercase()}")
-                                    )
-                                }
-                            }
-                        }
-
-                        item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FluentSearchField(
-                                    value = voucherQuery,
-                                    onValueChange = { voucherQuery = it },
-                                    placeholder = "Cari kode voucher...",
+                            FluentCard(contentPadding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
+                                PromoSectionHeaderLabel(
+                                    text = "RINGKASAN & FILTER VOUCHER",
+                                    trailingText = if (totalQuota > 0) "Terpakai $totalUsedQuota/$totalQuota" else null
+                                )
+                                HorizontalDivider(color = colors.dividerColor)
+                                Column(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("voucher_search_input")
-                                )
-                                FluentPrimaryButton(
-                                    text = "Tambah",
-                                    leadingIcon = FluentIcons.Add,
-                                    onClick = { showAddVoucher = true },
-                                    modifier = Modifier.testTag("voucher_add_button")
-                                )
-                            }
-                        }
-
-                        when {
-                            state.isVoucherLoading -> {
-                                item {
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    PromoInnerSegmentedControl(
+                                        options = VoucherStatusFilter.entries,
+                                        selectedOption = voucherStatusFilter,
+                                        labelProvider = { f ->
+                                            val count = when (f) {
+                                                VoucherStatusFilter.ALL -> state.vouchers.size
+                                                VoucherStatusFilter.ACTIVE -> state.vouchers.count { it.isActive }
+                                                VoucherStatusFilter.INACTIVE -> state.vouchers.count { !it.isActive }
+                                            }
+                                            if (count > 0) "${f.label} ($count)" else f.label
+                                        },
+                                        testTagProvider = { "voucher_filter_${it.name.lowercase()}" },
+                                        onSelect = { voucherStatusFilter = it }
+                                    )
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                                        horizontalArrangement = Arrangement.Center
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        FluentSearchField(
+                                            value = voucherQuery,
+                                            onValueChange = { voucherQuery = it },
+                                            placeholder = "Cari kode voucher...",
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("voucher_search_input")
+                                        )
+                                        FluentPrimaryButton(
+                                            text = "Tambah",
+                                            leadingIcon = FluentIcons.Add,
+                                            onClick = { showAddVoucher = true },
+                                            modifier = Modifier.testTag("voucher_add_button")
+                                        )
                                     }
                                 }
                             }
+                        }
 
-                            filteredVouchers.isEmpty() -> {
-                                item {
-                                    FluentCard(modifier = Modifier.fillMaxWidth()) {
-                                        Column(
-                                            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        // Kartu Grup Daftar Kode Voucher
+                        item {
+                            FluentCard(contentPadding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
+                                PromoSectionHeaderLabel(
+                                    text = "DAFTAR KODE VOUCHER",
+                                    trailingText = "${filteredVouchers.size} kode"
+                                )
+                                HorizontalDivider(color = colors.dividerColor)
+                                when {
+                                    state.isVoucherLoading -> {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp),
+                                            horizontalArrangement = Arrangement.Center
                                         ) {
-                                            FluentIcon(
-                                                resId = FluentIcons.Money,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(22.dp)
+                                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        }
+                                    }
+
+                                    filteredVouchers.isEmpty() -> {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            PromoIconBox(
+                                                iconRes = FluentIcons.Money,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             Text(
                                                 text = if (voucherQuery.isBlank()) {
@@ -451,12 +473,8 @@ fun PromoVoucherScreen(
                                             )
                                         }
                                     }
-                                }
-                            }
 
-                            else -> {
-                                item {
-                                    FluentCard(contentPadding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
+                                    else -> {
                                         filteredVouchers.forEachIndexed { idx, v ->
                                             if (idx > 0) {
                                                 HorizontalDivider(color = colors.dividerColor)
@@ -605,163 +623,6 @@ fun PromoVoucherScreen(
 }
 
 @Composable
-private fun PromoSummaryKpiStrip(
-    activePromos: Int,
-    totalPromos: Int,
-    activeVouchers: Int,
-    totalVouchers: Int,
-    promoEnabled: Boolean,
-    pointsEnabled: Boolean,
-    onClickPromos: () -> Unit,
-    onClickVouchers: () -> Unit,
-    onClickStatus: () -> Unit
-) {
-    val colors = FluentTheme.colors
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("promo_kpi_strip"),
-        shape = RoundedCornerShape(10.dp),
-        color = colors.inputBackground,
-        border = BorderStroke(1.dp, colors.cardBorder)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            KpiStripCell(
-                label = "Promo Aktif",
-                value = if (totalPromos > 0) "$activePromos/$totalPromos" else "$activePromos",
-                valueColor = colors.accentBlue,
-                onClick = onClickPromos,
-                modifier = Modifier.weight(1f)
-            )
-            Box(modifier = Modifier.width(1.dp).height(26.dp).background(colors.dividerColor))
-            KpiStripCell(
-                label = "Voucher Aktif",
-                value = if (totalVouchers > 0) "$activeVouchers/$totalVouchers" else "$activeVouchers",
-                valueColor = colors.emeraldText,
-                onClick = onClickVouchers,
-                modifier = Modifier.weight(1f)
-            )
-            Box(modifier = Modifier.width(1.dp).height(26.dp).background(colors.dividerColor))
-            val statusText = when {
-                promoEnabled && pointsEnabled -> "Promo & Poin"
-                promoEnabled -> "Promo On"
-                pointsEnabled -> "Poin On"
-                else -> "Nonaktif"
-            }
-            val statusColor = if (promoEnabled || pointsEnabled) colors.emeraldText else colors.amberText
-            KpiStripCell(
-                label = "Aturan Global",
-                value = statusText,
-                valueColor = statusColor,
-                onClick = onClickStatus,
-                modifier = Modifier.weight(1.25f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun KpiStripCell(
-    label: String,
-    value: String,
-    valueColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(1.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-            fontWeight = FontWeight.Bold,
-            color = valueColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun PromoSegmentedTabBar(
-    selectedTab: PromoVoucherTab,
-    onSelect: (PromoVoucherTab) -> Unit
-) {
-    val colors = FluentTheme.colors
-    val alias = FluentTheme.alias
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = colors.inputBackground,
-        border = BorderStroke(1.dp, colors.cardBorder)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            PromoVoucherTab.entries.forEach { tab ->
-                val isSelected = tab == selectedTab
-                val shape = RoundedCornerShape(8.dp)
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .height(40.dp)
-                        .semantics {
-                            role = Role.Tab
-                            selected = isSelected
-                        }
-                        .clip(shape)
-                        .clickable { onSelect(tab) }
-                        .testTag("promo_tab_${tab.name.lowercase()}"),
-                    shape = shape,
-                    color = if (isSelected) {
-                        if (alias.isHighContrast) alias.brandBackground1 else MaterialTheme.colorScheme.surface
-                    } else {
-                        Color.Transparent
-                    },
-                    border = if (isSelected) {
-                        BorderStroke(1.dp, if (alias.isHighContrast) colors.accentBlue else colors.cardBorder)
-                    } else null
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (isSelected) {
-                                if (alias.isHighContrast) Color.White else colors.accentBlue
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun DensePromoRow(
     promo: PromoQtyRow,
     onEdit: () -> Unit,
@@ -775,13 +636,41 @@ private fun DensePromoRow(
         PromoCategory.BONUS -> "${promo.kodeBarang} • ≥ ${promo.jumlah.toInt()} • ${promo.periodeLabel}"
         PromoCategory.PROMO -> "${promo.kodeBarang} • ${promo.periodeLabel}"
     }
+    val (iconRes, iconTint, iconBg) = when (promo.category) {
+        PromoCategory.QTY -> Triple(
+            FluentIcons.Tag,
+            colors.accentBlue,
+            colors.navPillActiveBg.copy(alpha = 0.72f)
+        )
+        PromoCategory.PROMO -> Triple(
+            FluentIcons.Sparkle,
+            colors.amberText,
+            colors.amberBg
+        )
+        PromoCategory.TOTAL -> Triple(
+            FluentIcons.Money,
+            colors.emeraldText,
+            colors.emeraldBg
+        )
+        PromoCategory.BONUS -> Triple(
+            FluentIcons.BoxRegular,
+            colors.accentBlue,
+            colors.navPillActiveBg.copy(alpha = 0.72f)
+        )
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        PromoIconBox(
+            iconRes = iconRes,
+            tint = iconTint,
+            containerColor = iconBg
+        )
+        Spacer(modifier = Modifier.width(10.dp))
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -872,9 +761,15 @@ private fun DenseVoucherRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        PromoIconBox(
+            iconRes = FluentIcons.Money,
+            tint = if (voucher.isActive) colors.emeraldText else MaterialTheme.colorScheme.onSurfaceVariant,
+            containerColor = if (voucher.isActive) colors.emeraldBg else colors.inputBackground
+        )
+        Spacer(modifier = Modifier.width(10.dp))
         Column(
             modifier = Modifier
                 .weight(1f)

@@ -113,7 +113,8 @@ data class PagedListResult<T>(
  * menyelaraskan Android dengan Desktop WinUI 3 (`asifdzaki93/BackOffice`) & Swagger v1.
  */
 class OperationalRepository(
-    internal val apiClient: KasirApiClient
+    internal val apiClient: KasirApiClient,
+    internal val dao: BackOfficeDao? = null
 ) {
     // ─── RBAC / Menu Permissions ─────────────────────────────────────────────
     suspend fun fetchMyMenuPermissions(userRole: String): ApiResult<RbacPermissions> = withContext(Dispatchers.Default) {
@@ -933,7 +934,8 @@ class OperationalRepository(
             fromServer = parsed != null,
             lastOpnameAccuracyPercent = lastOpnameAccuracyPercent,
             lastOpnameCountedCount = lastOpnameCountedCount,
-            assetValueUsesLocalFallback = serverVal == null && localValue > 0L
+            assetValueUsesLocalFallback = serverVal == null && localValue > 0L,
+            outOfStockUsesLocal = parsed != null
         )
     }
 
@@ -1003,6 +1005,84 @@ class OperationalRepository(
             }
         }
         ApiResult.Success(map)
+    }
+
+    fun observeGudangStockCache(): kotlinx.coroutines.flow.Flow<List<GudangStockCacheEntity>> =
+        dao?.observeGudangStockCache() ?: kotlinx.coroutines.flow.flowOf(emptyList())
+
+    suspend fun getGudangStockCacheMeta(): Pair<Int, Long> = withContext(Dispatchers.Default) {
+        val d = dao ?: return@withContext (0 to 0L)
+        val count = d.countGudangStockCache()
+        val updated = d.getGudangStockCacheLastUpdated() ?: 0L
+        count to updated
+    }
+
+    suspend fun clearGudangStockCache() = withContext(Dispatchers.Default) {
+        dao?.clearGudangStockCache()
+    }
+
+    /**
+     * Menarik seluruh halaman stok per gudang di latar belakang secara bertahap (batch ringan)
+     * ke cache lokal Room (`gudang_stock_cache`) agar filter, pencarian, dan Select All
+     * ribuan SKU berjalan instan meniru pola Master Barang.
+     */
+    suspend fun syncAllGudangStockToCache(
+        pageSize: Int = 200,
+        maxPages: Int = 200,
+        onProgress: (loadedCount: Int, page: Int, latestRows: List<GudangStockCacheEntity>) -> Unit = { _, _, _ -> }
+    ): ApiResult<Int> = withContext(Dispatchers.Default) {
+        val syncStartedAt = System.currentTimeMillis()
+        var totalLoaded = 0
+        var lastPageReached = false
+        for (page in 1..maxPages) {
+            val res = safeJsonCall {
+                apiClient.api.getGudangStock(
+                    gudang = null,
+                    q = null,
+                    page = page,
+                    limit = pageSize,
+                    sortBy = null,
+                    sortDir = null
+                )
+            }
+            when (res) {
+                is ApiResult.Success -> {
+                    val lookup = MasterLookupStore.current
+                    val batch = FlexibleJson.extractArray(res.data, "items", "data", "rows").mapNotNull { n ->
+                        val kodeBarang = n.str("KODE_BARANG", "kodeBarang", "kode").trim().uppercase()
+                        if (kodeBarang.isEmpty()) return@mapNotNull null
+                        val rawGudang = n.str("KODE_GUDANG", "kodeGudang", "gudang", default = "").trim()
+                        val kodeGudangNorm = rawGudang.uppercase()
+                        GudangStockCacheEntity(
+                            kodeBarang = kodeBarang,
+                            kodeGudang = kodeGudangNorm,
+                            warehouseLabel = lookup.resolveWarehouseName(rawGudang, fallback = rawGudang),
+                            namaBarang = n.str("NAMA_BARANG", "namaBarang", "nama"),
+                            stokAkhir = n.dbl("STOK_AKHIR", "stokAkhir", "stok", "stock"),
+                            satuan = lookup.resolveUnitName(n.str("SATUAN", "satuan", default = "PCS")),
+                            updatedAtMillis = syncStartedAt
+                        )
+                    }
+                    if (batch.isNotEmpty()) {
+                        dao?.upsertGudangStockCache(batch)
+                        totalLoaded += batch.size
+                        onProgress(totalLoaded, page, batch)
+                    }
+                    val hasMore = extractHasMore(res.data, batch.size, pageSize) && batch.isNotEmpty()
+                    if (!hasMore) {
+                        lastPageReached = true
+                        break
+                    }
+                }
+                is ApiResult.Unauthorized -> return@withContext res
+                is ApiResult.HttpError -> return@withContext if (totalLoaded > 0) ApiResult.Success(totalLoaded) else res
+                is ApiResult.NetworkError -> return@withContext if (totalLoaded > 0) ApiResult.Success(totalLoaded) else res
+            }
+        }
+        if (lastPageReached && totalLoaded > 0) {
+            dao?.deleteStaleGudangStockCache(syncStartedAt)
+        }
+        ApiResult.Success(totalLoaded)
     }
 
     suspend fun fetchKartuStok(

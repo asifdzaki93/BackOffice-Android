@@ -89,7 +89,8 @@ fun PurchaseOrderEditorScreen(
     viewModel: MainViewModel,
     items: List<MasterItemEntity>,
     suppliers: List<SupplierEntity>,
-    employees: List<EmployeeEntity>
+    employees: List<EmployeeEntity>,
+    allowPoMode: Boolean = true
 ) {
     val colors = FluentTheme.colors
     val alias = FluentTheme.alias
@@ -123,7 +124,9 @@ fun PurchaseOrderEditorScreen(
             .distinct()
     }
 
-    var receiveImmediately by remember(sessionKey) { mutableStateOf(initialSession.receiveImmediately) }
+    var receiveImmediately by remember(sessionKey, allowPoMode) {
+        mutableStateOf(if (!allowPoMode) true else initialSession.receiveImmediately)
+    }
     var supplier by remember(sessionKey, supplierNames) {
         mutableStateOf(
             initialSession.supplier.takeIf { it.isNotBlank() && it != "-" }
@@ -630,11 +633,14 @@ fun PurchaseOrderEditorScreen(
                     contentPadding = PaddingValues(bottom = 20.dp)
                 ) {
                     // Segmented Switcher: Rencana PO vs Beli Langsung (GRN)
-                    item(key = "po_mode_switch") {
-                        PurchaseModeSegmentedSwitch(
-                            receiveImmediately = receiveImmediately,
-                            onSelectMode = { receiveImmediately = it }
-                        )
+                    // Disembunyikan bila dibuka dari Pembelian agar Pembelian fokus GRN / beli langsung tanpa PO
+                    if (allowPoMode) {
+                        item(key = "po_mode_switch") {
+                            PurchaseModeSegmentedSwitch(
+                                receiveImmediately = receiveImmediately,
+                                onSelectMode = { receiveImmediately = it }
+                            )
+                        }
                     }
 
                     // Strip Metadata 1-baris: Pemasok | Gudang | Cara Bayar

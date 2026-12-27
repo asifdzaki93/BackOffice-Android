@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.LoyaltySettings
 import com.example.data.SettingsCatalog
 import com.example.data.api.ServerStoreSettings
+import com.example.ui.components.FluentCard
 import com.example.ui.components.FluentDropdownChip
 import com.example.ui.components.FluentFieldLabel
 import com.example.ui.components.FluentFormSection
@@ -48,6 +51,7 @@ import com.example.ui.components.FluentTextBox
 import com.example.ui.components.FluentToggleSwitch
 import com.example.ui.components.InfoBarSeverity
 import com.example.ui.components.SettingsAccordionCard
+import com.example.ui.components.StatusBadge
 import com.example.ui.theme.FluentTheme
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
@@ -55,9 +59,9 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Tab terpusat Aturan Promo, Voucher, Poin & Member di halaman Promo & Voucher.
- * Menyatukan bekas tab Loyalitas (Pengaturan) serta kolom duplikat dari Aturan Toko (SETING)
- * ke satu sumber kebenaran agar nilai lokal dan server selalu selaras.
+ * Tab terpusat Aturan Promo, Voucher, Poin & Member di halaman Promo & Voucher,
+ * mengadopsi gaya visual halaman Pengaturan (kartu status berheader kapital,
+ * kotak ikon kiri pada tiap baris, divider tipis, dan akordeon rapi).
  */
 @Composable
 internal fun PromoRulesTab(
@@ -95,8 +99,8 @@ internal fun PromoRulesTab(
     Box(modifier = Modifier.fillMaxSize().testTag("promo_rules_tab")) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 104.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (!statusMessage.isNullOrBlank()) {
                 item {
@@ -132,6 +136,70 @@ internal fun PromoRulesTab(
                 }
             }
 
+            // Kartu Ringkasan Status Global (gaya kartu grup Pengaturan)
+            item {
+                FluentCard(contentPadding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
+                    PromoSectionHeaderLabel(
+                        text = "STATUS ATURAN GLOBAL",
+                        trailingText = if (canEditServerSettings) "Sinkron SETING" else "Lokal"
+                    )
+                    HorizontalDivider(color = colors.dividerColor)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            PromoIconBox(
+                                iconRes = FluentIcons.Tag,
+                                tint = if (draft.aktifPromo) colors.emeraldText else MaterialTheme.colorScheme.onSurfaceVariant,
+                                containerColor = if (draft.aktifPromo) colors.emeraldBg else colors.inputBackground
+                            )
+                            Column {
+                                Text("Promo", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                                StatusBadge(
+                                    text = if (draft.aktifPromo) "Aktif" else "Off",
+                                    textColor = if (draft.aktifPromo) colors.emeraldText else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    backgroundColor = if (draft.aktifPromo) colors.emeraldBg else colors.inputBackground
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp)
+                                .width(1.dp)
+                                .height(28.dp)
+                                .background(colors.dividerColor)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            PromoIconBox(
+                                iconRes = FluentIcons.Money,
+                                tint = if (draft.poinDariTotalJual) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                containerColor = if (draft.poinDariTotalJual) colors.navPillActiveBg.copy(alpha = 0.72f) else colors.inputBackground
+                            )
+                            Column {
+                                Text("Poin", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                                StatusBadge(
+                                    text = if (draft.poinDariTotalJual) "Aktif" else "Off",
+                                    textColor = if (draft.poinDariTotalJual) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    backgroundColor = if (draft.poinDariTotalJual) colors.navPillActiveBg.copy(alpha = 0.72f) else colors.inputBackground
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // 1. Poin Belanja & Nilai Tukar
             item {
                 SettingsAccordionCard(
@@ -144,11 +212,14 @@ internal fun PromoRulesTab(
                     modifier = Modifier.testTag("promo_rules_points_expander")
                 ) {
                     PromoRuleSwitchRow(
+                        iconRes = FluentIcons.Money,
                         title = "Poin dari Total Belanja",
                         subtitle = "Member otomatis memperoleh poin saat total nota memenuhi syarat",
                         checked = draft.poinDariTotalJual,
                         onCheckedChange = { draft = draft.copy(poinDariTotalJual = it) }
                     )
+
+                    HorizontalDivider(color = colors.dividerColor)
 
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         FluentFieldLabel(text = "Syarat Minimum Belanja Dapat Poin")
@@ -246,6 +317,7 @@ internal fun PromoRulesTab(
                     HorizontalDivider(color = colors.dividerColor)
 
                     PromoRuleSwitchRow(
+                        iconRes = FluentIcons.Tag,
                         title = "Promo Voucher Otomatis",
                         subtitle = "Terbitkan voucher otomatis saat pelanggan mencapai syarat belanja",
                         checked = draft.promoVcrAktif,
@@ -309,6 +381,7 @@ internal fun PromoRulesTab(
                     modifier = Modifier.testTag("promo_rules_member_expander")
                 ) {
                     PromoRuleSwitchRow(
+                        iconRes = FluentIcons.Tag,
                         title = "Aktifkan Promo Penjualan",
                         subtitle = "Otomatis terapkan diskon jumlah, promo periode & bonus barang",
                         checked = draft.aktifPromo,
@@ -316,6 +389,7 @@ internal fun PromoRulesTab(
                     )
                     HorizontalDivider(color = colors.dividerColor)
                     PromoRuleSwitchRow(
+                        iconRes = FluentIcons.Edit,
                         title = "Izin Kasir Ubah Diskon",
                         subtitle = "Izinkan kasir mengubah diskon manual langsung di transaksi",
                         checked = draft.ijinUserUpdateDiskon,
@@ -323,6 +397,7 @@ internal fun PromoRulesTab(
                     )
                     HorizontalDivider(color = colors.dividerColor)
                     PromoRuleSwitchRow(
+                        iconRes = FluentIcons.Sparkle,
                         title = "Hadiah Member Ulang Tahun",
                         subtitle = "Aktifkan pemberian hadiah khusus saat member berulang tahun",
                         checked = draft.hadiahMember,
@@ -330,6 +405,7 @@ internal fun PromoRulesTab(
                     )
                     HorizontalDivider(color = colors.dividerColor)
                     PromoRuleSwitchRow(
+                        iconRes = FluentIcons.People,
                         title = "Aktifkan Level Harga Member",
                         subtitle = "Gunakan skema harga bertingkat (Level 1–5) sesuai level pelanggan",
                         checked = draft.aktifLevel,
@@ -337,6 +413,7 @@ internal fun PromoRulesTab(
                     )
                     HorizontalDivider(color = colors.dividerColor)
                     PromoRuleSwitchRow(
+                        iconRes = FluentIcons.Calculator,
                         title = "Harga Level Menggunakan Persen (%)",
                         subtitle = "Hitung harga level sebagai persentase dari harga jual normal",
                         checked = draft.hrgLevelDgnPersen,
@@ -394,23 +471,31 @@ internal fun PromoRulesTab(
 
 @Composable
 private fun PromoRuleSwitchRow(
+    @DrawableRes iconRes: Int,
     title: String,
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 10.dp)
+                .padding(end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            PromoIconBox(iconRes = iconRes)
+            Spacer(modifier = Modifier.width(10.dp))
+            Column {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         FluentToggleSwitch(
             checked = checked,

@@ -66,15 +66,24 @@ internal fun WarehouseMutationSheet(
     catalogItems: List<MasterItemEntity>,
     isSubmitting: Boolean,
     initialItemCode: String? = null,
+    initialItemCodes: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onSubmit: (WarehouseMutationRequest) -> Unit
 ) {
     var fromWh by remember(warehouses) { mutableStateOf(warehouses.firstOrNull().orEmpty()) }
     var toWh by remember(warehouses) { mutableStateOf(warehouses.getOrElse(1) { warehouses.firstOrNull().orEmpty() }) }
-    val cartLines = remember(initialItemCode) {
+    val resolvedInitialCodes = remember(initialItemCode, initialItemCodes) {
+        buildList {
+            if (!initialItemCode.isNullOrBlank()) add(initialItemCode.trim())
+            initialItemCodes.forEach { raw ->
+                val clean = raw.trim()
+                if (clean.isNotBlank() && none { it.equals(clean, ignoreCase = true) }) add(clean)
+            }
+        }
+    }
+    val cartLines = remember(resolvedInitialCodes) {
         mutableStateListOf<DraftMutationLine>().apply {
-            val code = initialItemCode?.trim().orEmpty()
-            if (code.isNotBlank()) {
+            resolvedInitialCodes.forEach { code ->
                 val found = catalogItems.firstOrNull { it.id.equals(code, true) }
                 add(DraftMutationLine(kodeBarang = found?.id ?: code, namaBarang = found?.name ?: code, qty = 1))
             }
@@ -171,6 +180,7 @@ internal fun BranchMutationSheet(
     warehouses: List<String>,
     catalogItems: List<MasterItemEntity>,
     isSubmitting: Boolean,
+    initialItemCodes: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onSubmit: (BranchMutationRequest) -> Unit
 ) {
@@ -187,7 +197,17 @@ internal fun BranchMutationSheet(
     var cabangTujuan by remember(branchOptions) {
         mutableStateOf(branchOptions.getOrElse(1) { branchOptions.firstOrNull().orEmpty() })
     }
-    val cartLines = remember { mutableStateListOf<DraftMutationLine>() }
+    val resolvedInitialCodes = remember(initialItemCodes) {
+        initialItemCodes.map { it.trim() }.filter { it.isNotBlank() }.distinctBy { it.uppercase() }
+    }
+    val cartLines = remember(resolvedInitialCodes) {
+        mutableStateListOf<DraftMutationLine>().apply {
+            resolvedInitialCodes.forEach { code ->
+                val found = catalogItems.firstOrNull { it.id.equals(code, true) }
+                add(DraftMutationLine(kodeBarang = found?.id ?: code, namaBarang = found?.name ?: code, qty = 1))
+            }
+        }
+    }
     var catatan by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 

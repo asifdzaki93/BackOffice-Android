@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -125,6 +126,8 @@ import com.example.ui.screens.GoodsReceiptEditorScreen
 import com.example.ui.screens.GranularReportsSheet
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.InventoryScreen
+import com.example.ui.screens.InventoryTopAction
+import com.example.ui.screens.InventoryOverflowMenuItems
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.MasterEditorScreen
 import com.example.ui.screens.MasterScreen
@@ -305,6 +308,8 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                         }
 
                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            var showInventoryTopMenu by remember { mutableStateOf(false) }
+                            var pendingInventoryTopAction by remember { mutableStateOf<InventoryTopAction?>(null) }
                             if (!isImmersivePdf) {
                                 val userInitials = remember(uiState.authUserName) {
                                     uiState.authUserName.trim()
@@ -319,8 +324,44 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                     userInitials = userInitials,
                                     onBack = { vm.navigateBackToMore() },
                                     onSync = { vm.triggerSync() },
-                                    onProfile = { vm.openSheet(ActiveSheet.Profile) }
+                                    onProfile = { vm.openSheet(ActiveSheet.Profile) },
+                                    trailingAction = if (uiState.destination == AppDestination.INVENTORY) {
+                                        {
+                                            Box {
+                                                IconButton(
+                                                    onClick = { showInventoryTopMenu = true },
+                                                    modifier = Modifier.testTag("inv_more_actions_button")
+                                                ) {
+                                                    FluentIcon(
+                                                        resId = FluentIcons.MoreVertical,
+                                                        contentDescription = "Aksi inventori lainnya",
+                                                        tint = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                                DropdownMenu(
+                                                    expanded = showInventoryTopMenu,
+                                                    onDismissRequest = { showInventoryTopMenu = false }
+                                                ) {
+                                                    InventoryOverflowMenuItems(
+                                                        rbac = rbac,
+                                                        isExcelDownloading = opState.isExcelDownloading,
+                                                        isSubmitting = opState.isSubmitting,
+                                                        onDismiss = { showInventoryTopMenu = false },
+                                                        onAction = { pendingInventoryTopAction = it }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else null
                                 )
+                                // Keep pendingInventoryTopAction available for InventoryScreen
+                                LaunchedEffect(uiState.destination) {
+                                    if (uiState.destination != AppDestination.INVENTORY) {
+                                        showInventoryTopMenu = false
+                                        pendingInventoryTopAction = null
+                                    }
+                                }
                             }
 
                             Box(
@@ -491,14 +532,29 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 state = opState,
                                                 rbac = rbac,
                                                 catalogItems = items,
+                                                purchaseOrders = purchaseOrders,
                                                 initialKartuStokCode = uiState.pendingKartuStokCode,
                                                 onClearInitialKartuStok = { vm.clearPendingKartuStokCode() },
+                                                pendingTopAction = pendingInventoryTopAction,
+                                                onConsumeTopAction = { pendingInventoryTopAction = null },
                                                 onLoadOverview = { vm.operational.loadInventoryOverview(items) },
                                                 onLoadGudangStock = { g, q, p, sort ->
-                                                    vm.operational.loadGudangStock(g, q, p, sort)
+                                                    vm.operational.loadGudangStock(g, q, p, sort, append = false)
+                                                },
+                                                onLoadMoreGudangStock = { g, q, nextPage, sort ->
+                                                    vm.operational.loadGudangStock(g, q, nextPage, sort, append = true)
+                                                },
+                                                onEnsureGudangBgSync = { force ->
+                                                    vm.operational.ensureGudangStockFullSync(
+                                                        force = force,
+                                                        itemsVersion = com.example.data.api.SyncCacheState.lastVersions?.items
+                                                    )
                                                 },
                                                 onLoadKartuStok = { c, p, sortDesc ->
-                                                    vm.operational.loadKartuStok(c, p, sortDesc)
+                                                    vm.operational.loadKartuStok(c, p, sortDesc, append = false)
+                                                },
+                                                onLoadMoreKartuStok = { c, nextPage, sortDesc ->
+                                                    vm.operational.loadKartuStok(c, nextPage, sortDesc, append = true)
                                                 },
                                                 onLoadLowStockSuggestions = {
                                                     vm.operational.loadLowStockSuggestions(items)
@@ -515,6 +571,12 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 onCreatePoDraftFromRestock = { selected ->
                                                     vm.openPurchaseDraftFromRestock(selected)
                                                 },
+                                                onCreatePoDraftFromItems = { picked, targetSupplier ->
+                                                    vm.openPurchaseDraftFromInventoryItems(picked, targetSupplier)
+                                                },
+                                                onOpenPo = { po ->
+                                                    vm.openSheet(ActiveSheet.PoDetail(po))
+                                                },
                                                 onSubmitWarehouseMutation = { req, done ->
                                                     vm.operational.submitWarehouseMutation(req, done)
                                                 },
@@ -529,6 +591,9 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                     ) {
                                                         vm.operational.submitQuickStockAdjustment(wh, code, qty, reason, note, done)
                                                     }
+                                                },
+                                                onBulkUpdateStockThresholds = { codes, minStock, maxStock, reorderQty, done ->
+                                                    vm.bulkUpdateStockThresholds(codes, minStock, maxStock, reorderQty, done)
                                                 },
                                                 onExportInventory = { format ->
                                                     vm.operational.exportInventorySpreadsheet(context, format)
@@ -710,7 +775,8 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 viewModel = vm,
                                                 items = items,
                                                 suppliers = suppliers,
-                                                employees = employees
+                                                employees = employees,
+                                                allowPoMode = uiState.purchaseEditorOriginDestination != AppDestination.PURCHASING
                                             )
 
                                             AppDestination.GOODS_RECEIPT_EDITOR -> {
@@ -1203,7 +1269,8 @@ private fun FluentTopAppBar(
     userInitials: String = "AD",
     onBack: () -> Unit,
     onSync: () -> Unit,
-    onProfile: () -> Unit
+    onProfile: () -> Unit,
+    trailingAction: (@Composable () -> Unit)? = null
 ) {
     val colors = FluentTheme.colors
     var spinTarget by remember { mutableFloatStateOf(0f) }
@@ -1277,15 +1344,19 @@ private fun FluentTopAppBar(
                             modifier = Modifier.size(20.dp).rotate(syncRotation)
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onProfile)
-                            .testTag("topbar_profile_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        FluentPersonaAvatar(initials = userInitials, size = 34.dp, showPresence = true)
+                    if (trailingAction != null) {
+                        trailingAction()
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onProfile)
+                                .testTag("topbar_profile_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            FluentPersonaAvatar(initials = userInitials, size = 34.dp, showPresence = true)
+                        }
                     }
                 }
             }

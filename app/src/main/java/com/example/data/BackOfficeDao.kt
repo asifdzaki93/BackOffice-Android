@@ -269,4 +269,23 @@ interface BackOfficeDao {
         priceUpdates.forEach { (id, newPrice) -> updateItemPrice(id, newPrice) }
         if (priceHistory.isNotEmpty()) upsertPurchasePriceHistory(priceHistory)
     }
+
+    // Warehouse Stock Cache (Stok Gudang full background sync)
+    @Query("SELECT * FROM gudang_stock_cache")
+    fun observeGudangStockCache(): Flow<List<GudangStockCacheEntity>>
+
+    @Query("SELECT COUNT(*) FROM gudang_stock_cache")
+    suspend fun countGudangStockCache(): Int
+
+    @Query("SELECT MAX(updatedAtMillis) FROM gudang_stock_cache")
+    suspend fun getGudangStockCacheLastUpdated(): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGudangStockCache(rows: List<GudangStockCacheEntity>)
+
+    @Query("DELETE FROM gudang_stock_cache WHERE updatedAtMillis < :cutoffMillis")
+    suspend fun deleteStaleGudangStockCache(cutoffMillis: Long)
+
+    @Query("DELETE FROM gudang_stock_cache")
+    suspend fun clearGudangStockCache()
 }

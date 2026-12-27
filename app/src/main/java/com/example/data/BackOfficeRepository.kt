@@ -944,6 +944,7 @@ class BackOfficeRepository(
         dao.clearInstallments()
         dao.clearBilyetGiros()
         dao.clearPurchasePriceHistory()
+        dao.clearGudangStockCache()
     }
 
     suspend fun resetToSeed() = withContext(Dispatchers.Default) {
@@ -2603,6 +2604,82 @@ class BackOfficeRepository(
         }
         dao.upsertItems(updated)
         return remote
+    }
+
+    suspend fun bulkUpdateStockThresholds(
+        currentItems: List<MasterItemEntity>,
+        ids: Set<String>,
+        minStock: Int?,
+        maxStock: Int?,
+        reorderQty: Int?
+    ): MutationResult = withContext(Dispatchers.Default) {
+        if (minStock == null && maxStock == null && reorderQty == null) return@withContext MutationResult()
+        val idSetUpper = ids.mapTo(HashSet(ids.size)) { it.trim().uppercase() }
+        val targets = currentItems.filter { it.id.trim().uppercase() in idSetUpper }
+        if (targets.isEmpty()) return@withContext MutationResult()
+
+        val updated = targets.map { item ->
+            item.copy(
+                minStock = minStock?.coerceAtLeast(0) ?: item.minStock,
+                maxStock = maxStock?.coerceAtLeast(0) ?: item.maxStock,
+                reorderQty = reorderQty?.coerceAtLeast(0) ?: item.reorderQty
+            )
+        }
+        // Simpan instan ke Room secara bertahap agar UI langsung terbarui
+        updated.chunked(500).forEach { chunk ->
+            dao.upsertItems(chunk)
+        }
+
+        if (!apiClient.hasToken()) {
+            return@withContext MutationResult(
+                syncedRemote = false,
+                rejected = false,
+                message = "Tersimpan lokal (${updated.size} barang)."
+            )
+        }
+
+        var successCount = 0
+        var failCount = 0
+        var unauthorized = false
+        for (chunk in updated.chunked(4)) {
+            if (unauthorized) break
+            val results = coroutineScope {
+                chunk.map { item ->
+                    async {
+                        safeJsonCall {
+                            apiClient.api.upsertItem(KasirDtoMappers.toUpsertItemRequest(item))
+                        }
+                    }
+                }.map { it.await() }
+            }
+            for (res in results) {
+                when (res) {
+                    is ApiResult.Success -> successCount++
+                    is ApiResult.Unauthorized -> {
+                        unauthorized = true
+                        failCount++
+                    }
+                    is ApiResult.HttpError, is ApiResult.NetworkError -> failCount++
+                }
+            }
+        }
+
+        if (unauthorized) {
+            return@withContext MutationResult(
+                syncedRemote = false,
+                rejected = true,
+                message = "Sesi berakhir saat menyinkronkan batas stok."
+            )
+        }
+        MutationResult(
+            syncedRemote = failCount == 0,
+            rejected = false,
+            message = if (failCount == 0) {
+                "Batas stok $successCount barang diperbarui di server."
+            } else {
+                "Tersimpan lokal (${updated.size}); $successCount terkirim, $failCount gagal ke server."
+            }
+        )
     }
 
     suspend fun bulkSetItemsActiveStatus(

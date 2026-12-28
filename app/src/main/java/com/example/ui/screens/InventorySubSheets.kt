@@ -481,6 +481,8 @@ internal fun KartuStokBottomSheet(
 internal fun RestockPoTabContent(
     waitingPos: List<PurchaseOrderEntity>,
     criticalCount: Int,
+    canCreatePo: Boolean = true,
+    onCreatePo: () -> Unit = {},
     onOpenCriticalSuggestions: () -> Unit,
     onOpenPo: (PurchaseOrderEntity) -> Unit,
     modifier: Modifier = Modifier

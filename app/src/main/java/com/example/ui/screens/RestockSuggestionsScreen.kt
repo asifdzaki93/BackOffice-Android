@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,17 +21,23 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,10 +47,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.MasterItemEntity
 import com.example.data.api.LowStockSuggestionRow
 import com.example.data.api.MasterLookupStore
@@ -55,6 +64,7 @@ import com.example.ui.components.FluentInfoBar
 import com.example.ui.components.FluentPrimaryButton
 import com.example.ui.components.FluentSecondaryButton
 import com.example.ui.components.FluentSelectableAvatar
+import com.example.ui.components.FluentSheetHandle
 import com.example.ui.components.FluentSubtleButton
 import com.example.ui.components.InfoBarSeverity
 import com.example.ui.components.fluentSelectableCardBackground
@@ -78,6 +88,7 @@ internal fun RestockSuggestionsScreen(
     fromServer: Boolean,
     onRefresh: () -> Unit,
     onCreatePoDraft: (List<LowStockSuggestionRow>) -> Unit,
+    onCreateDirectPurchase: ((List<LowStockSuggestionRow>) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val colors = FluentTheme.colors
@@ -89,8 +100,8 @@ internal fun RestockSuggestionsScreen(
     }
 
     var searchQuery by remember { mutableStateOf("") }
-    var supplierFilter by remember { mutableStateOf("Semua") }
-    var sortOption by remember { mutableStateOf(RestockSortOption.CRITICAL) }
+    var filterState by remember { mutableStateOf(RestockFilterState()) }
+    var showFilterSheet by remember { mutableStateOf(false) }
     var selectedCodes by remember { mutableStateOf<Set<String>>(emptySet()) }
     var overrideQtyByCode by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var editingQtyRow by remember { mutableStateOf<LowStockSuggestionRow?>(null) }
@@ -109,15 +120,35 @@ internal fun RestockSuggestionsScreen(
             addAll((fromSuggestions + fromCatalog).distinct().sortedBy { it.lowercase() })
         }
     }
-    val sortLabels = remember { RestockSortOption.entries.map { it.label } }
+    val groupOptions = remember(enrichedSuggestions, catalogByCode) {
+        val fromSuggestions = enrichedSuggestions
+            .mapNotNull { catalogByCode[it.kodeBarang.trim().uppercase()]?.groupName?.trim() }
+            .filter { it.isNotBlank() && it != "-" }
+        val fromCatalog = catalogByCode.values
+            .map { it.groupName.trim() }
+            .filter { it.isNotBlank() && it != "-" }
+        val hasMissingGroup = enrichedSuggestions.any {
+            val g = catalogByCode[it.kodeBarang.trim().uppercase()]?.groupName?.trim().orEmpty()
+            g.isBlank() || g == "-"
+        }
+        buildList {
+            add("Semua")
+            if (hasMissingGroup) add("Tanpa Kelompok")
+            addAll((fromSuggestions + fromCatalog).distinct().sortedBy { it.lowercase() })
+        }
+    }
 
-    val visibleRows = remember(enrichedSuggestions, supplierFilter, searchQuery, sortOption, overrideQtyByCode) {
+    val visibleRows = remember(enrichedSuggestions, filterState, searchQuery, overrideQtyByCode, catalogByCode) {
         InventoryStockRules.filterAndSortRestockSuggestions(
             suggestions = enrichedSuggestions,
-            supplierFilter = supplierFilter,
+            supplierFilter = filterState.supplier,
             query = searchQuery,
-            sortOption = sortOption,
-            overrideQtyByCode = overrideQtyByCode
+            sortOption = filterState.sort,
+            overrideQtyByCode = overrideQtyByCode,
+            groupFilter = filterState.groupName,
+            stockLessThan = filterState.stockLessThan,
+            stockGreaterThan = filterState.stockGreaterThan,
+            catalogByCode = catalogByCode
         )
     }
     val visibleCodeSet = remember(visibleRows) {
@@ -211,7 +242,7 @@ internal fun RestockSuggestionsScreen(
         }
         HorizontalDivider(color = colors.dividerColor)
 
-        // Panel Kontrol: Cari + Filter Pemasok + Urutkan
+        // Panel Kontrol: Cari + Tombol Filter di samping + Chip Filter Aktif
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -219,55 +250,140 @@ internal fun RestockSuggestionsScreen(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                singleLine = true,
-                placeholder = { Text("Cari SKU, nama barang, atau pemasok…") },
-                leadingIcon = {
-                    FluentIcon(resId = FluentIcons.Search, modifier = Modifier.size(18.dp))
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            FluentIcon(
-                                resId = FluentIcons.Dismiss,
-                                contentDescription = "Hapus pencarian",
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("inv_restock_search_input")
-            )
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FluentDropdownChip(
-                    selectedLabel = if (supplierFilter == "Semua") "Pemasok: Semua" else supplierFilter,
-                    options = supplierOptions,
-                    onSelect = { supplierFilter = it },
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    placeholder = { Text("Cari SKU, nama, pemasok…") },
+                    leadingIcon = {
+                        FluentIcon(resId = FluentIcons.Search, modifier = Modifier.size(18.dp))
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                FluentIcon(
+                                    resId = FluentIcons.Dismiss,
+                                    contentDescription = "Hapus pencarian",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("inv_restock_supplier_filter")
+                        .testTag("inv_restock_search_input")
                 )
-                FluentDropdownChip(
-                    selectedLabel = sortOption.label,
-                    options = sortLabels,
-                    onSelect = { picked ->
-                        sortOption = RestockSortOption.entries.firstOrNull { it.label == picked }
-                            ?: RestockSortOption.CRITICAL
-                    },
+                InventoryFilterButton(
+                    activeCount = filterState.activeCount,
+                    onClick = { showFilterSheet = true },
+                    buttonTestTag = "inv_restock_filter_btn"
+                )
+            }
+
+            // Preset cepat kondisi stok (terintegrasi ke stockLessThan/stockGreaterThan)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("inv_restock_condition_strip"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val isAllCond = filterState.stockLessThan == null && filterState.stockGreaterThan == null
+                val isOutCond = filterState.stockLessThan == 1 && filterState.stockGreaterThan == null
+                val isLowCond = filterState.stockLessThan == 5 && filterState.stockGreaterThan == 0
+                val isSafeCond = filterState.stockLessThan == null && filterState.stockGreaterThan == 4
+                val isOverCond = filterState.stockLessThan == null && filterState.stockGreaterThan == 20
+                RestockPresetChip(
+                    label = "Semua",
+                    selected = isAllCond,
+                    onClick = { filterState = filterState.copy(stockLessThan = null, stockGreaterThan = null) },
+                    testTag = "inv_restock_preset_all"
+                )
+                RestockPresetChip(
+                    label = "Habis",
+                    selected = isOutCond,
+                    onClick = { filterState = filterState.copy(stockLessThan = 1, stockGreaterThan = null) },
+                    testTag = "inv_restock_preset_out"
+                )
+                RestockPresetChip(
+                    label = "Menipis < 5",
+                    selected = isLowCond,
+                    onClick = { filterState = filterState.copy(stockLessThan = 5, stockGreaterThan = 0) },
+                    testTag = "inv_restock_preset_low"
+                )
+                RestockPresetChip(
+                    label = "Aman",
+                    selected = isSafeCond,
+                    onClick = { filterState = filterState.copy(stockLessThan = null, stockGreaterThan = 4) },
+                    testTag = "inv_restock_preset_safe"
+                )
+                RestockPresetChip(
+                    label = "Overstock > 20",
+                    selected = isOverCond,
+                    onClick = { filterState = filterState.copy(stockLessThan = null, stockGreaterThan = 20) },
+                    testTag = "inv_restock_preset_over"
+                )
+            }
+
+            if (filterState.activeCount > 0) {
+                Row(
                     modifier = Modifier
-                        .weight(0.95f)
-                        .testTag("inv_restock_sort_filter")
-                )
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .testTag("inv_restock_active_filter_strip"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (filterState.supplier != "Semua") {
+                        ActiveFilterChip(
+                            label = "Pemasok: ${filterState.supplier}",
+                            onDismiss = { filterState = filterState.copy(supplier = "Semua") },
+                            tag = "inv_restock_chip_supplier"
+                        )
+                    }
+                    if (filterState.groupName != "Semua") {
+                        ActiveFilterChip(
+                            label = "Kelompok: ${filterState.groupName}",
+                            onDismiss = { filterState = filterState.copy(groupName = "Semua") },
+                            tag = "inv_restock_chip_group"
+                        )
+                    }
+                    if (filterState.stockGreaterThan != null) {
+                        ActiveFilterChip(
+                            label = "Stok > ${filterState.stockGreaterThan}",
+                            onDismiss = { filterState = filterState.copy(stockGreaterThan = null) },
+                            tag = "inv_restock_chip_stock_gt"
+                        )
+                    }
+                    if (filterState.stockLessThan != null) {
+                        ActiveFilterChip(
+                            label = "Stok < ${filterState.stockLessThan}",
+                            onDismiss = { filterState = filterState.copy(stockLessThan = null) },
+                            tag = "inv_restock_chip_stock_lt"
+                        )
+                    }
+                    if (filterState.sort != RestockSortOption.CRITICAL) {
+                        ActiveFilterChip(
+                            label = "Urut: ${filterState.sort.label}",
+                            onDismiss = { filterState = filterState.copy(sort = RestockSortOption.CRITICAL) },
+                            tag = "inv_restock_chip_sort"
+                        )
+                    }
+                    if (filterState.activeCount >= 2) {
+                        FluentSubtleButton(
+                            text = "Reset",
+                            onClick = { filterState = RestockFilterState() },
+                            modifier = Modifier.testTag("inv_restock_active_reset_btn")
+                        )
+                    }
+                }
             }
 
             Row(
@@ -282,11 +398,11 @@ internal fun RestockSuggestionsScreen(
                     color = if (selectedCodes.isNotEmpty()) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (supplierFilter != "Semua" || searchQuery.isNotBlank()) {
+                    if (filterState.activeCount > 0 || searchQuery.isNotBlank()) {
                         FluentSubtleButton(
                             text = "Reset",
                             onClick = {
-                                supplierFilter = "Semua"
+                                filterState = RestockFilterState()
                                 searchQuery = ""
                             }
                         )
@@ -346,7 +462,7 @@ internal fun RestockSuggestionsScreen(
                                 modifier = Modifier.size(28.dp)
                             )
                             Text(
-                                text = if (supplierFilter != "Semua" || searchQuery.isNotBlank()) {
+                                text = if (filterState.activeCount > 0 || searchQuery.isNotBlank()) {
                                     "Tidak ada item cocok"
                                 } else {
                                     "Stok aman semua"
@@ -354,20 +470,20 @@ internal fun RestockSuggestionsScreen(
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
-                                text = if (supplierFilter != "Semua" || searchQuery.isNotBlank()) {
-                                    "Ubah filter pemasok atau kata kunci pencarian."
+                                text = if (filterState.activeCount > 0 || searchQuery.isNotBlank()) {
+                                    "Ubah filter pemasok, kelompok, batas stok, atau kata kunci."
                                 } else {
                                     "Belum ada barang habis/menipis yang perlu dibuatkan PO."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (supplierFilter != "Semua" || searchQuery.isNotBlank()) {
+                            if (filterState.activeCount > 0 || searchQuery.isNotBlank()) {
                                 FluentSecondaryButton(
                                     text = "Reset Filter",
                                     leadingIcon = FluentIcons.FilterDismiss,
                                     onClick = {
-                                        supplierFilter = "Semua"
+                                        filterState = RestockFilterState()
                                         searchQuery = ""
                                     }
                                 )
@@ -379,7 +495,7 @@ internal fun RestockSuggestionsScreen(
             else -> {
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(
@@ -413,47 +529,113 @@ internal fun RestockSuggestionsScreen(
                 .fillMaxWidth()
                 .navigationBarsPadding()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${selectedRows.size} barang dipilih",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = if (selectedRows.isNotEmpty()) {
-                            "Total order $totalSelectedUnits unit"
-                        } else {
-                            "Pilih item & ubah qty bila perlu"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+            val buildPayload: () -> List<LowStockSuggestionRow> = {
+                selectedRows.map { row ->
+                    val finalQty = InventoryStockRules.effectiveOrderQty(row, overrideQtyByCode)
+                    if (finalQty == row.suggestedQty) row else row.copy(suggestedQty = finalQty)
+                }
+            }
+            if (onCreateDirectPurchase != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${selectedRows.size} barang dipilih",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (selectedRows.isNotEmpty()) {
+                                "Total $totalSelectedUnits unit"
+                            } else {
+                                "Pilih item & ubah qty bila perlu"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FluentSecondaryButton(
+                            text = "Beli Langsung",
+                            leadingIcon = FluentIcons.Money,
+                            enabled = selectedRows.isNotEmpty(),
+                            onClick = { onCreateDirectPurchase(buildPayload()) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("inv_restock_direct_purchase_btn")
+                        )
+                        FluentPrimaryButton(
+                            text = "Buat Draf PO (${selectedRows.size})",
+                            leadingIcon = FluentIcons.CartRegular,
+                            enabled = selectedRows.isNotEmpty(),
+                            onClick = { onCreatePoDraft(buildPayload()) },
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .testTag("inv_restock_create_po_btn")
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${selectedRows.size} barang dipilih",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (selectedRows.isNotEmpty()) {
+                                "Total order $totalSelectedUnits unit"
+                            } else {
+                                "Pilih item & ubah qty bila perlu"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FluentPrimaryButton(
+                        text = "Buat Draf PO (${selectedRows.size})",
+                        leadingIcon = FluentIcons.CartRegular,
+                        enabled = selectedRows.isNotEmpty(),
+                        onClick = { onCreatePoDraft(buildPayload()) },
+                        modifier = Modifier.testTag("inv_restock_create_po_btn")
                     )
                 }
-                FluentPrimaryButton(
-                    text = "Buat Draf PO (${selectedRows.size})",
-                    leadingIcon = FluentIcons.CartRegular,
-                    enabled = selectedRows.isNotEmpty(),
-                    onClick = {
-                        val payload = selectedRows.map { row ->
-                            val finalQty = InventoryStockRules.effectiveOrderQty(row, overrideQtyByCode)
-                            if (finalQty == row.suggestedQty) row else row.copy(suggestedQty = finalQty)
-                        }
-                        onCreatePoDraft(payload)
-                    },
-                    modifier = Modifier.testTag("inv_restock_create_po_btn")
-                )
             }
         }
     }
 
     // Dialog ubah angka order cepat (memudahkan edit jumlah besar tanpa tekan + berulang)
+    if (showFilterSheet) {
+        RestockFilterSheet(
+            filter = filterState,
+            supplierOptions = supplierOptions,
+            groupOptions = groupOptions,
+            onDismiss = { showFilterSheet = false },
+            onApply = { applied ->
+                filterState = applied
+                showFilterSheet = false
+            }
+        )
+    }
+
     editingQtyRow?.let { row ->
         val defaultQty = row.suggestedQty.coerceAtLeast(1)
         val initialQty = InventoryStockRules.effectiveOrderQty(row, overrideQtyByCode)
@@ -538,16 +720,13 @@ private fun RestockSuggestionCardRow(
     val colors = FluentTheme.colors
     val statusColor = if (row.stokAkhir <= 0) colors.roseText else colors.amberText
     val supplierText = row.pemasok.trim().takeIf { it.isNotEmpty() && it != "-" }
-    val metaLine = remember(row.stokAkhir, row.stokMin, row.satuan, supplierText) {
-        buildString {
-            append("Sisa ${row.stokAkhir}/${row.stokMin} ${row.satuan.ifBlank { "PCS" }}")
-            if (supplierText != null) append(" • $supplierText")
-        }
+    val stockLine = remember(row.stokAkhir, row.stokMin, row.satuan) {
+        "Sisa ${row.stokAkhir}/${row.stokMin} ${row.satuan.ifBlank { "PCS" }}"
     }
     FluentCard(
         borderColor = fluentSelectableCardBorder(isSelected),
         backgroundColor = fluentSelectableCardBackground(isSelected),
-        contentPadding = PaddingValues(start = 6.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        contentPadding = PaddingValues(start = 6.dp, end = 2.dp, top = 8.dp, bottom = 6.dp),
         onClick = onToggleSelect,
         modifier = Modifier.testTag("inv_restock_row_${row.kodeBarang}")
     ) {
@@ -571,88 +750,402 @@ private fun RestockSuggestionCardRow(
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 10.dp)
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
                         Text(
-                            text = metaLine,
+                            text = stockLine,
                             style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
                             color = statusColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (isEdited) {
+                        if (supplierText != null) {
                             Text(
-                                text = "Diubah (default ${row.suggestedQty})",
+                                text = supplierText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = colors.accentBlue,
-                                maxLines = 1
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    // Kontrol stepper jumlah order ringkas di sisi kanan baris bawah
+                    // Stepper ringkas di kanan dengan tombol lingkaran Fluent & info default/order di bawah angka
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isEdited) colors.navPillActiveBg else colors.inputBackground)
+                        horizontalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = orderQty > 1, onClick = onDecrement)
+                                .clickable(
+                                    enabled = orderQty > 1,
+                                    role = Role.Button,
+                                    onClick = onDecrement
+                                )
                                 .testTag("inv_restock_qty_dec_${row.kodeBarang}"),
                             contentAlignment = Alignment.Center
                         ) {
-                            FluentIcon(
-                                resId = FluentIcons.SubtractSmall,
-                                contentDescription = "Kurangi jumlah order",
-                                tint = if (orderQty > 1) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                                modifier = Modifier.size(14.dp)
-                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (orderQty > 1) colors.cardBorder else colors.dividerColor
+                                ),
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    FluentIcon(
+                                        resId = FluentIcons.SubtractSmall,
+                                        contentDescription = "Kurangi jumlah order",
+                                        tint = if (orderQty > 1) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
                         }
                         Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .clickable(onClick = onTapQty)
-                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button, onClick = onTapQty)
                                 .testTag("inv_restock_qty_btn_${row.kodeBarang}"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = "+$orderQty",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Bold,
-                                color = colors.accentBlue,
-                                maxLines = 1
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isEdited) colors.navPillActiveBg else colors.inputBackground)
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "+$orderQty",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFeatureSettings = "tnum",
+                                        lineHeight = 14.sp
+                                    ),
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.accentBlue,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = if (isEdited) "def ${row.suggestedQty}" else "order",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.sp,
+                                        lineHeight = 10.sp,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = if (isEdited) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
                         }
                         Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(onClick = onIncrement)
+                                .clickable(role = Role.Button, onClick = onIncrement)
                                 .testTag("inv_restock_qty_inc_${row.kodeBarang}"),
                             contentAlignment = Alignment.Center
                         ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isEdited) colors.navPillActiveBg else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isEdited) colors.accentBlue.copy(alpha = 0.5f) else colors.cardBorder
+                                ),
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    FluentIcon(
+                                        resId = FluentIcons.AddSmall,
+                                        contentDescription = "Tambah jumlah order",
+                                        tint = colors.accentBlue,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RestockPresetChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val colors = FluentTheme.colors
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) colors.navPillActiveBg else colors.inputBackground,
+        border = BorderStroke(
+            0.75.dp,
+            if (selected) colors.accentBlue else colors.cardBorder
+        ),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+    }
+}
+
+/**
+ * Bottom sheet filter Saran Restok Kritis:
+ * - Rentang stok (Kurang dari / Lebih dari)
+ * - Pemasok & Kelompok
+ * - Urutkan (Paling kritis, Nama A-Z/Z-A, Stok terkecil/terbesar, Qty order, Pemasok)
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RestockFilterSheet(
+    filter: RestockFilterState,
+    supplierOptions: List<String>,
+    groupOptions: List<String>,
+    onDismiss: () -> Unit,
+    onApply: (RestockFilterState) -> Unit
+) {
+    val colors = FluentTheme.colors
+    var draft by remember(filter) { mutableStateOf(filter) }
+    var lessThanText by remember(filter) { mutableStateOf(filter.stockLessThan?.toString().orEmpty()) }
+    var greaterThanText by remember(filter) { mutableStateOf(filter.stockGreaterThan?.toString().orEmpty()) }
+
+    val lessThanVal = lessThanText.toIntOrNull()
+    val greaterThanVal = greaterThanText.toIntOrNull()
+    val lessThanInvalid = lessThanText.isNotEmpty() && lessThanVal == null
+    val greaterThanInvalid = greaterThanText.isNotEmpty() && greaterThanVal == null
+    val rangeInvalid = lessThanVal != null && greaterThanVal != null && greaterThanVal >= lessThanVal
+    val canApply = !lessThanInvalid && !greaterThanInvalid && !rangeInvalid
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+        dragHandle = { FluentSheetHandle() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 20.dp)
+                .testTag("inv_restock_filter_sheet"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Filter Saran Restok",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Saring berdasarkan pemasok, kelompok, batas stok, dan urutan.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            FluentCard(contentPadding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
+                InventorySectionHeader(text = "STOK SAAT INI")
+                HorizontalDivider(color = colors.dividerColor)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        StockThresholdFilterField(
+                            label = "Kurang dari (<)",
+                            iconRes = FluentIcons.SubtractSmall,
+                            iconTint = colors.amberText,
+                            iconBg = colors.amberBg,
+                            value = lessThanText,
+                            placeholder = "Cth: 5",
+                            isError = lessThanInvalid || rangeInvalid,
+                            onValueChange = { raw ->
+                                val cleaned = sanitizeSignedIntInput(raw)
+                                lessThanText = cleaned
+                                draft = draft.copy(stockLessThan = cleaned.toIntOrNull())
+                            },
+                            testTag = "inv_restock_stock_lt_input",
+                            modifier = Modifier.weight(1f)
+                        )
+                        StockThresholdFilterField(
+                            label = "Lebih dari (>)",
+                            iconRes = FluentIcons.AddSmall,
+                            iconTint = colors.emeraldText,
+                            iconBg = colors.emeraldBg,
+                            value = greaterThanText,
+                            placeholder = "Cth: -10",
+                            isError = greaterThanInvalid || rangeInvalid,
+                            onValueChange = { raw ->
+                                val cleaned = sanitizeSignedIntInput(raw)
+                                greaterThanText = cleaned
+                                draft = draft.copy(stockGreaterThan = cleaned.toIntOrNull())
+                            },
+                            testTag = "inv_restock_stock_gt_input",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (rangeInvalid) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             FluentIcon(
-                                resId = FluentIcons.AddSmall,
-                                contentDescription = "Tambah jumlah order",
-                                tint = colors.accentBlue,
-                                modifier = Modifier.size(14.dp)
+                                resId = FluentIcons.ErrorCircleFilled,
+                                contentDescription = null,
+                                tint = colors.roseText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Nilai 'Lebih dari' harus lebih kecil dari 'Kurang dari'.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.roseText
                             )
                         }
                     }
                 }
+            }
+
+            FluentCard(contentPadding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
+                InventorySectionHeader(text = "PEMASOK & KELOMPOK")
+                HorizontalDivider(color = colors.dividerColor)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Pemasok",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FluentDropdownChip(
+                            selectedLabel = draft.supplier,
+                            options = supplierOptions,
+                            onSelect = { draft = draft.copy(supplier = it) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("inv_restock_supplier_filter")
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Kelompok",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FluentDropdownChip(
+                            selectedLabel = draft.groupName,
+                            options = groupOptions,
+                            onSelect = { draft = draft.copy(groupName = it) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("inv_restock_group_filter")
+                        )
+                    }
+                }
+            }
+
+            FluentCard(contentPadding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
+                InventorySectionHeader(text = "URUTAN")
+                HorizontalDivider(color = colors.dividerColor)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Urutkan berdasarkan",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FluentDropdownChip(
+                        selectedLabel = draft.sort.label,
+                        options = RestockSortOption.entries.map { it.label },
+                        onSelect = { label ->
+                            val resolved = RestockSortOption.entries.firstOrNull { it.label == label }
+                                ?: RestockSortOption.CRITICAL
+                            draft = draft.copy(sort = resolved)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("inv_restock_sort_filter")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FluentSecondaryButton(
+                    text = "Reset",
+                    leadingIcon = FluentIcons.FilterDismiss,
+                    onClick = {
+                        draft = RestockFilterState()
+                        lessThanText = ""
+                        greaterThanText = ""
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("inv_restock_filter_reset_btn")
+                )
+                FluentPrimaryButton(
+                    text = "Terapkan",
+                    leadingIcon = FluentIcons.Checkmark,
+                    enabled = canApply,
+                    onClick = {
+                        onApply(
+                            draft.copy(
+                                stockLessThan = lessThanVal,
+                                stockGreaterThan = greaterThanVal
+                            )
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .testTag("inv_restock_filter_apply_btn")
+                )
             }
         }
     }

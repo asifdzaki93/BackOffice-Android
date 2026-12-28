@@ -135,7 +135,58 @@ data class ConsignmentRow(
     val stok: Double,
     val satuan: String,
     val hargaBeli: Long,
-    val nilaiStok: Long
+    val nilaiStok: Long,
+    val qtyTerjual: Double = 0.0,
+    val nilaiTerjual: Long = 0L,
+    val hakPemasok: Long = 0L,
+    val sudahDibayar: Long = 0L,
+    val periodeFrom: String = "",
+    val periodeTo: String = ""
+) {
+    val sisaHak: Long
+        get() = (hakPemasok - sudahDibayar).coerceAtLeast(0L)
+}
+
+data class ConsignmentSettlementHistoryRow(
+    val notrans: String,
+    val tgl: String,
+    val kodePemasok: String,
+    val namaPemasok: String,
+    val kelompokKas: String,
+    val keterangan: String,
+    val nominal: Long,
+    val namaKaryawan: String
+)
+
+@JsonClass(generateAdapter = true)
+data class ConsignmentReceiveItemRequest(
+    val kodeBarang: String,
+    val qty: Double,
+    val hargaBeli: Double,
+    val hargaJual: Double? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class ConsignmentReceiveRequest(
+    val kodePemasok: String,
+    val kodeGudang: String? = null,
+    val keterangan: String? = null,
+    val updateHarga: Boolean = false,
+    val items: List<ConsignmentReceiveItemRequest>
+)
+
+@JsonClass(generateAdapter = true)
+data class ConsignmentReturnItemRequest(
+    val kodeBarang: String,
+    val qty: Double
+)
+
+@JsonClass(generateAdapter = true)
+data class ConsignmentReturnRequest(
+    val kodePemasok: String,
+    val kodeGudang: String? = null,
+    val keterangan: String? = null,
+    val items: List<ConsignmentReturnItemRequest>
 )
 
 data class StockAdjustmentHistoryRow(

@@ -166,4 +166,98 @@ class InventoryStockRulesAndFallbackTest {
         val remaining = InventoryStockRules.unreceivedSuggestions(suggestions, waiting)
         assertEquals(listOf("A02"), remaining.map { it.kodeBarang })
     }
+
+    @Test
+    fun filterAndSortCatalog_supportsNumericLessThanAndGreaterThan() {
+        val withNegative = sampleCatalog + MasterItemEntity(
+            id = "A05", sku = "A05", name = "Snack Minus", category = "Snack", groupName = "Camilan",
+            price = 5000L, cost = 3500L, stock = -2, minStock = 5, unit = "PCS", rack = "R4",
+            supplier = "PT Snack", itemType = "B", isConsignment = false, isActive = true
+        )
+
+        val ltFive = InventoryStockFilterState(stockLessThan = 5)
+        assertTrue(ltFive.hasLocalOnlyFilter)
+        assertEquals(1, ltFive.activeCount)
+        assertEquals(
+            listOf("A02", "A01", "A05"),
+            InventoryStockRules.filterAndSortCatalog(withNegative, "", ltFive).map { it.kodeBarang }
+        )
+
+        val ltZero = InventoryStockFilterState(stockLessThan = 0)
+        assertEquals(
+            listOf("A05"),
+            InventoryStockRules.filterAndSortCatalog(withNegative, "", ltZero).map { it.kodeBarang }
+        )
+
+        val gtThree = InventoryStockFilterState(stockGreaterThan = 3)
+        assertEquals(1, gtThree.activeCount)
+        assertEquals(
+            listOf("A03"),
+            InventoryStockRules.filterAndSortCatalog(withNegative, "", gtThree).map { it.kodeBarang }
+        )
+
+        val between = InventoryStockFilterState(stockGreaterThan = 0, stockLessThan = 10)
+        assertEquals(2, between.activeCount)
+        assertEquals(
+            listOf("A02"),
+            InventoryStockRules.filterAndSortCatalog(withNegative, "", between).map { it.kodeBarang }
+        )
+    }
+
+    @Test
+    fun restockSuggestions_supportsGroupStockRangeAndStockSorting() {
+        val catalogByCode = sampleCatalog.associateBy { it.id.uppercase() }
+        val suggestions = listOf(
+            LowStockSuggestionRow(kodeBarang = "A01", namaBarang = "Beras Premium", stokAkhir = 0, stokMin = 5, satuan = "SAK", hargaBeli = 65_000L, pemasok = "PT Pangan", suggestedQty = 5),
+            LowStockSuggestionRow(kodeBarang = "A02", namaBarang = "Air Mineral", stokAkhir = 3, stokMin = 10, satuan = "DUS", hargaBeli = 35_000L, pemasok = "PT Tirta", suggestedQty = 7),
+            LowStockSuggestionRow(kodeBarang = "A03", namaBarang = "Gula Pasir", stokAkhir = -4, stokMin = 10, satuan = "KG", hargaBeli = 15_000L, pemasok = "PT Manis", suggestedQty = 14)
+        )
+
+        val byGroup = InventoryStockRules.filterAndSortRestockSuggestions(
+            suggestions = suggestions,
+            supplierFilter = "Semua",
+            query = "",
+            sortOption = com.example.ui.screens.RestockSortOption.NAME_ASC,
+            groupFilter = "Pokok",
+            catalogByCode = catalogByCode
+        )
+        assertEquals(listOf("A01", "A03"), byGroup.map { it.kodeBarang })
+
+        val byStockRange = InventoryStockRules.filterAndSortRestockSuggestions(
+            suggestions = suggestions,
+            supplierFilter = "Semua",
+            query = "",
+            sortOption = com.example.ui.screens.RestockSortOption.STOCK_ASC,
+            stockLessThan = 3,
+            stockGreaterThan = -5,
+            catalogByCode = catalogByCode
+        )
+        assertEquals(listOf("A03", "A01"), byStockRange.map { it.kodeBarang })
+
+        val byStockDesc = InventoryStockRules.filterAndSortRestockSuggestions(
+            suggestions = suggestions,
+            supplierFilter = "Semua",
+            query = "",
+            sortOption = com.example.ui.screens.RestockSortOption.STOCK_DESC,
+            catalogByCode = catalogByCode
+        )
+        assertEquals(listOf("A02", "A01", "A03"), byStockDesc.map { it.kodeBarang })
+
+        val byNameDesc = InventoryStockRules.filterAndSortRestockSuggestions(
+            suggestions = suggestions,
+            supplierFilter = "Semua",
+            query = "",
+            sortOption = com.example.ui.screens.RestockSortOption.NAME_DESC,
+            catalogByCode = catalogByCode
+        )
+        assertEquals(listOf("A03", "A01", "A02"), byNameDesc.map { it.kodeBarang })
+
+        val filterState = com.example.ui.screens.RestockFilterState(
+            supplier = "PT Pangan",
+            groupName = "Pokok",
+            stockLessThan = 5,
+            sort = com.example.ui.screens.RestockSortOption.STOCK_ASC
+        )
+        assertEquals(4, filterState.activeCount)
+    }
 }

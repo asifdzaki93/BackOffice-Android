@@ -24,12 +24,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -51,6 +54,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -183,7 +188,8 @@ internal fun InventoryMiniTabBar(
 internal fun InventoryFilterButton(
     activeCount: Int,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    buttonTestTag: String = "inv_filter_sheet_button"
 ) {
     val colors = FluentTheme.colors
     val alias = FluentTheme.alias
@@ -207,7 +213,7 @@ internal fun InventoryFilterButton(
                 onClick = onClick,
                 modifier = Modifier
                     .fillMaxSize()
-                    .testTag("inv_filter_sheet_button")
+                    .testTag(buttonTestTag)
             ) {
                 FluentIcon(
                     resId = FluentIcons.Filter,
@@ -271,6 +277,20 @@ internal fun ActiveFilterSummaryStrip(
                 tag = "inv_active_chip_status"
             )
         }
+        if (filter.stockGreaterThan != null) {
+            ActiveFilterChip(
+                label = "Stok > ${filter.stockGreaterThan}",
+                onDismiss = { onUpdateFilter(filter.copy(stockGreaterThan = null)) },
+                tag = "inv_active_chip_stock_gt"
+            )
+        }
+        if (filter.stockLessThan != null) {
+            ActiveFilterChip(
+                label = "Stok < ${filter.stockLessThan}",
+                onDismiss = { onUpdateFilter(filter.copy(stockLessThan = null)) },
+                tag = "inv_active_chip_stock_lt"
+            )
+        }
         if (filter.gudang != "Semua") {
             val shortWh = filter.gudang.substringBefore(" - ").trim()
             ActiveFilterChip(
@@ -321,7 +341,7 @@ internal fun ActiveFilterSummaryStrip(
 }
 
 @Composable
-private fun ActiveFilterChip(
+internal fun ActiveFilterChip(
     label: String,
     onDismiss: () -> Unit,
     tag: String
@@ -380,6 +400,15 @@ internal fun InventoryFilterSheet(
 ) {
     val colors = FluentTheme.colors
     var draft by remember(filter) { mutableStateOf(filter) }
+    var lessThanText by remember(filter) { mutableStateOf(filter.stockLessThan?.toString().orEmpty()) }
+    var greaterThanText by remember(filter) { mutableStateOf(filter.stockGreaterThan?.toString().orEmpty()) }
+
+    val lessThanInvalid = lessThanText.isNotEmpty() && lessThanText.toIntOrNull() == null
+    val greaterThanInvalid = greaterThanText.isNotEmpty() && greaterThanText.toIntOrNull() == null
+    val lessThanVal = lessThanText.toIntOrNull()
+    val greaterThanVal = greaterThanText.toIntOrNull()
+    val rangeInvalid = lessThanVal != null && greaterThanVal != null && greaterThanVal >= lessThanVal
+    val canApply = !lessThanInvalid && !greaterThanInvalid && !rangeInvalid
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -427,6 +456,74 @@ internal fun InventoryFilterSheet(
                             onClick = { draft = draft.copy(status = f) },
                             modifier = Modifier.testTag("inv_status_filter_${f.name.lowercase()}")
                         )
+                    }
+                }
+                HorizontalDivider(
+                    color = colors.dividerColor,
+                    modifier = Modifier.padding(horizontal = 14.dp)
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        StockThresholdFilterField(
+                            label = "Kurang dari (<)",
+                            iconRes = FluentIcons.SubtractSmall,
+                            iconTint = colors.amberText,
+                            iconBg = colors.amberBg,
+                            value = lessThanText,
+                            placeholder = "Cth: 10",
+                            isError = lessThanInvalid || rangeInvalid,
+                            onValueChange = { raw ->
+                                val cleaned = sanitizeSignedIntInput(raw)
+                                lessThanText = cleaned
+                                draft = draft.copy(stockLessThan = cleaned.toIntOrNull())
+                            },
+                            testTag = "inv_filter_stock_lt_input",
+                            modifier = Modifier.weight(1f)
+                        )
+                        StockThresholdFilterField(
+                            label = "Lebih dari (>)",
+                            iconRes = FluentIcons.AddSmall,
+                            iconTint = colors.emeraldText,
+                            iconBg = colors.emeraldBg,
+                            value = greaterThanText,
+                            placeholder = "Cth: 0",
+                            isError = greaterThanInvalid || rangeInvalid,
+                            onValueChange = { raw ->
+                                val cleaned = sanitizeSignedIntInput(raw)
+                                greaterThanText = cleaned
+                                draft = draft.copy(stockGreaterThan = cleaned.toIntOrNull())
+                            },
+                            testTag = "inv_filter_stock_gt_input",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (rangeInvalid) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FluentIcon(
+                                resId = FluentIcons.ErrorCircleFilled,
+                                contentDescription = null,
+                                tint = colors.roseText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Nilai 'Lebih dari' harus lebih kecil dari 'Kurang dari'.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.roseText
+                            )
+                        }
                     }
                 }
             }
@@ -590,7 +687,11 @@ internal fun InventoryFilterSheet(
                 FluentSecondaryButton(
                     text = "Reset",
                     leadingIcon = FluentIcons.FilterDismiss,
-                    onClick = { draft = InventoryStockFilterState() },
+                    onClick = {
+                        draft = InventoryStockFilterState()
+                        lessThanText = ""
+                        greaterThanText = ""
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("inv_filter_reset_btn")
@@ -598,13 +699,114 @@ internal fun InventoryFilterSheet(
                 FluentPrimaryButton(
                     text = "Terapkan",
                     leadingIcon = FluentIcons.Checkmark,
-                    onClick = { onApply(draft) },
+                    enabled = canApply,
+                    onClick = {
+                        onApply(
+                            draft.copy(
+                                stockLessThan = lessThanVal,
+                                stockGreaterThan = greaterThanVal
+                            )
+                        )
+                    },
                     modifier = Modifier
                         .weight(1.4f)
                         .testTag("inv_filter_apply_btn")
                 )
             }
         }
+    }
+}
+
+internal fun sanitizeSignedIntInput(raw: String): String {
+    if (raw.isEmpty()) return ""
+    val sb = StringBuilder()
+    raw.forEach { ch ->
+        when {
+            ch == '-' && sb.isEmpty() -> sb.append(ch)
+            ch.isDigit() -> sb.append(ch)
+        }
+    }
+    val maxLen = if (sb.startsWith("-")) 8 else 7
+    return if (sb.length > maxLen) sb.substring(0, maxLen) else sb.toString()
+}
+
+@Composable
+internal fun StockThresholdFilterField(
+    label: String,
+    @DrawableRes iconRes: Int,
+    iconTint: Color,
+    iconBg: Color,
+    value: String,
+    placeholder: String,
+    isError: Boolean,
+    onValueChange: (String) -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = FluentTheme.colors
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (isError) colors.roseBg else iconBg),
+                contentAlignment = Alignment.Center
+            ) {
+                FluentIcon(
+                    resId = iconRes,
+                    contentDescription = label,
+                    tint = if (isError) colors.roseText else iconTint,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isError) colors.roseText else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                fontFeatureSettings = "tnum"
+            ),
+            singleLine = true,
+            isError = isError,
+            shape = RoundedCornerShape(10.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                unfocusedContainerColor = colors.inputBackground,
+                errorContainerColor = colors.roseBg.copy(alpha = 0.35f),
+                focusedBorderColor = iconTint,
+                unfocusedBorderColor = colors.cardBorder,
+                errorBorderColor = colors.roseText,
+                cursorColor = iconTint
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(testTag)
+        )
     }
 }
 

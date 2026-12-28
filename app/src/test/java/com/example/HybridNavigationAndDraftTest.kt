@@ -138,7 +138,7 @@ class HybridNavigationAndDraftTest {
 
         val summary = LocalDraftCodec.summarizeGoodsReceiptDraft(raw)
         assertNotNull(summary)
-        assertTrue(summary!!.title.contains("Terima Barang"))
+        assertTrue(summary!!.title.contains("Beli Langsung AI"))
         assertEquals(1, summary.itemCount)
         assertNull(LocalDraftCodec.summarizeStockOpnameDraft(""))
     }

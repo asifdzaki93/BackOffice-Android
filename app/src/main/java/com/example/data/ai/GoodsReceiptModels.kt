@@ -6,7 +6,8 @@ import kotlin.math.abs
 
 enum class GoodsReceiptSource {
     PO,
-    DIRECT_RECEIPT_AI
+    DIRECT_RECEIPT_AI,
+    DIRECT_MANUAL
 }
 
 enum class ReceiptMode {
@@ -63,7 +64,10 @@ data class GoodsReceiptLineDraft(
     val lineFlags: List<String> = emptyList(),
     val isBonusFree: Boolean = false,
     val lineDiscount: Long = 0L,
-    val pageIndex: Int = 0
+    val pageIndex: Int = 0,
+    val orderedQty: Int? = null,
+    val orderedUnitPrice: Long? = null,
+    val isRemovedFromPo: Boolean = false
 ) {
     val displayName: String
         get() = when {
@@ -80,9 +84,29 @@ data class GoodsReceiptLineDraft(
         ReceiptMode.ACTUAL -> actualUnitPrice ?: estimatedUnitPrice
     }
 
-    fun lineTotal(mode: ReceiptMode): Long {
+    val isExtraFromPo: Boolean
+        get() = orderedQty == null
+
+    val qtyDeltaFromPo: Int?
+        get() = orderedQty?.let { (qty - it).takeIf { d -> d != 0 } }
+
+    val priceDeltaFromPo: Long?
+        get() {
+            val base = orderedUnitPrice ?: return null
+            val act = actualUnitPrice ?: estimatedUnitPrice ?: return null
+            return (act - base).takeIf { it != 0L }
+        }
+
+    fun lineGrossTotal(mode: ReceiptMode): Long {
+        if (isRemovedFromPo) return 0L
         val unit = unitPriceFor(mode) ?: return 0L
         return (unit * qty.coerceAtLeast(0)).coerceAtLeast(0L)
+    }
+
+    fun lineTotal(mode: ReceiptMode): Long {
+        if (isRemovedFromPo) return 0L
+        val gross = lineGrossTotal(mode)
+        return (gross - lineDiscount.coerceAtLeast(0L)).coerceAtLeast(0L)
     }
 
     fun unitProfit(mode: ReceiptMode = ReceiptMode.ACTUAL): Long {
@@ -100,7 +124,7 @@ data class GoodsReceiptLineDraft(
 
     val unitPriceDelta: Long?
         get() {
-            val est = estimatedUnitPrice ?: return null
+            val est = orderedUnitPrice ?: estimatedUnitPrice ?: return null
             val act = actualUnitPrice ?: return null
             return (act - est).takeIf { it != 0L }
         }
@@ -129,11 +153,20 @@ data class GoodsReceiptDraft(
     val scannedPages: List<ReceiptPageEntry> = emptyList(),
     val duplicateInvoiceAlert: DuplicateInvoiceAlert? = null
 ) {
+    val activeLines: List<GoodsReceiptLineDraft>
+        get() = lines.filterNot { it.isRemovedFromPo }
+
+    val totalLineDiscount: Long
+        get() = activeLines.sumOf { it.lineDiscount.coerceAtLeast(0L) }
+
+    fun grossSubtotalFor(mode: ReceiptMode): Long =
+        activeLines.sumOf { it.lineGrossTotal(mode) }
+
     val subtotalEstimate: Long
-        get() = lines.sumOf { it.lineTotal(ReceiptMode.ESTIMATE) }
+        get() = activeLines.sumOf { it.lineTotal(ReceiptMode.ESTIMATE) }
 
     val subtotalActual: Long
-        get() = lines.sumOf { it.lineTotal(ReceiptMode.ACTUAL) }
+        get() = activeLines.sumOf { it.lineTotal(ReceiptMode.ACTUAL) }
 
     fun subtotalFor(mode: ReceiptMode): Long = when (mode) {
         ReceiptMode.ESTIMATE -> subtotalEstimate
@@ -141,7 +174,7 @@ data class GoodsReceiptDraft(
     }
 
     fun grandTotalFor(mode: ReceiptMode): Long =
-        (subtotalFor(mode) - discount + otherCost).coerceAtLeast(0L)
+        (subtotalFor(mode) - discount.coerceAtLeast(0L) + otherCost.coerceAtLeast(0L)).coerceAtLeast(0L)
 
     val receiptTotalDiscrepancy: Long?
         get() {
@@ -152,20 +185,20 @@ data class GoodsReceiptDraft(
 
     val estimateToActualTotalDelta: Long?
         get() {
-            if (lines.none { it.estimatedUnitPrice != null }) return null
+            if (activeLines.none { it.estimatedUnitPrice != null }) return null
             val diff = grandTotalFor(ReceiptMode.ACTUAL) - grandTotalFor(ReceiptMode.ESTIMATE)
             return diff.takeIf { it != 0L }
         }
 
     val suspiciousSmallPriceLineCount: Int
-        get() = lines.count { line ->
+        get() = activeLines.count { line ->
             val buy = line.unitPriceFor(ReceiptMode.ACTUAL) ?: 0L
             buy in 1L..499L
         }
 
     val hasSuspiciousSmallBuyPrices: Boolean
         get() {
-            val pricedLines = lines.filter { (it.unitPriceFor(ReceiptMode.ACTUAL) ?: 0L) > 0L }
+            val pricedLines = activeLines.filter { (it.unitPriceFor(ReceiptMode.ACTUAL) ?: 0L) > 0L }
             if (pricedLines.isEmpty()) return false
             val smallCount = suspiciousSmallPriceLineCount
             val hasExtremeMargin = pricedLines.any { (it.marginPercent(ReceiptMode.ACTUAL) ?: 0.0) > 500.0 }
@@ -217,3 +250,123 @@ data class GoodsReceiptDraft(
         return newDraft.copy(paidAmountText = fixedPaid)
     }
 }
+
+/**
+ * Menggabungkan pilihan barang dari Katalog (04) kembali ke draf Form Pembelian (03)
+ * secara deterministik tanpa menghilangkan harga beli yang sudah diedit, diskon item,
+ * harga jual, catatan, cara bayar, ataupun baris draf bebas/baru yang tidak berasal dari katalog.
+ */
+fun mergeCatalogSelectionIntoDraft(
+    draft: GoodsReceiptDraft,
+    selectedItems: List<Pair<MasterItemEntity, Int>>,
+    preferredSupplier: String = "",
+    suppliers: List<SupplierEntity> = emptyList(),
+    priceOverrides: Map<String, Long> = emptyMap()
+): GoodsReceiptDraft {
+    val selectedById = LinkedHashMap<String, Pair<MasterItemEntity, Int>>()
+    selectedItems.forEach { (item, qty) ->
+        selectedById[item.id] = item to qty.coerceAtLeast(1)
+    }
+
+    val keptMatchedIds = mutableSetOf<String>()
+    val updatedExisting = draft.lines.mapNotNull { line ->
+        val matchedId = line.matchedItemId
+        if (matchedId == null) {
+            // Baris bebas / item baru draf dari AI atau manual dipertahankan utuh
+            line
+        } else {
+            val picked = selectedById[matchedId]
+            if (picked == null) {
+                // Item katalog yang tidak lagi dipilih di 04 dilepas (kecuali baris PO)
+                if (draft.source == GoodsReceiptSource.PO && line.orderedQty != null) line else null
+            } else {
+                keptMatchedIds.add(matchedId)
+                val (item, qty) = picked
+                val overrideBuy = priceOverrides[matchedId]?.takeIf { it > 0L }
+                val nextActual = when {
+                    (line.actualUnitPrice ?: 0L) > 0L -> line.actualUnitPrice
+                    overrideBuy != null -> overrideBuy
+                    else -> item.cost.takeIf { it > 0L } ?: 0L
+                }
+                line.copy(
+                    qty = qty,
+                    actualUnitPrice = nextActual,
+                    estimatedUnitPrice = line.estimatedUnitPrice ?: overrideBuy ?: item.cost.takeIf { it > 0L },
+                    previousBuyPrice = if (line.previousBuyPrice > 0L) line.previousBuyPrice else item.cost.coerceAtLeast(0L),
+                    previousSellPrice = if (line.previousSellPrice > 0L) line.previousSellPrice else item.price.coerceAtLeast(0L),
+                    isRemovedFromPo = false
+                )
+            }
+        }
+    }
+
+    val addedLines = selectedById.entries
+        .filterNot { (id, _) -> id in keptMatchedIds }
+        .mapIndexed { idx, (id, pair) ->
+            val (item, qty) = pair
+            val autoBuy = priceOverrides[id]?.takeIf { it > 0L } ?: item.cost.takeIf { it > 0L }
+            GoodsReceiptLineDraft(
+                lineId = "direct_manual_${id}_${idx}_${System.nanoTime()}",
+                rawName = item.name,
+                matchStatus = MatchStatus.MATCHED,
+                matchedItemId = id,
+                matchedItemName = item.name,
+                candidates = listOf(item),
+                createNewMaster = false,
+                stagingPlu = id,
+                stagingName = item.name,
+                stagingUnit = item.unit.ifBlank { "pcs" },
+                stagingSellPrice = item.price.coerceAtLeast(0L),
+                stagingDivision = item.category,
+                stagingGroup = item.groupName,
+                stagingRack = item.rack,
+                previousBuyPrice = item.cost.coerceAtLeast(0L),
+                previousSellPrice = item.price.coerceAtLeast(0L),
+                qty = qty,
+                estimatedUnitPrice = autoBuy,
+                actualUnitPrice = autoBuy ?: 0L,
+                sellPrice = item.price.coerceAtLeast(0L)
+            )
+        }
+
+    val resolvedSupplier = if (draft.supplier.effectiveName.isNotBlank()) {
+        draft.supplier
+    } else {
+        val candidateName = preferredSupplier.trim().ifBlank {
+            selectedItems.mapNotNull { it.first.supplier.trim().takeIf { s -> s.isNotBlank() && s != "-" } }
+                .groupingBy { it }
+                .eachCount()
+                .maxByOrNull { it.value }
+                ?.key
+                .orEmpty()
+        }
+        if (candidateName.isBlank()) {
+            draft.supplier
+        } else {
+            val matched = suppliers.firstOrNull { it.name.equals(candidateName, ignoreCase = true) }
+            if (matched != null) {
+                draft.supplier.copy(
+                    matchStatus = MatchStatus.MATCHED,
+                    matchedSupplierId = matched.id,
+                    matchedSupplierName = matched.name,
+                    stagingName = matched.name,
+                    createNewMaster = false
+                )
+            } else {
+                draft.supplier.copy(
+                    matchStatus = MatchStatus.NEW,
+                    matchedSupplierId = null,
+                    matchedSupplierName = candidateName,
+                    stagingName = candidateName,
+                    createNewMaster = false
+                )
+            }
+        }
+    }
+
+    return draft.copy(
+        supplier = resolvedSupplier,
+        lines = updatedExisting + addedLines
+    )
+}
+

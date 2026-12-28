@@ -275,6 +275,9 @@ object LocalDraftCodec {
                     put("isBonusFree", l.isBonusFree)
                     put("lineDiscount", l.lineDiscount)
                     put("pageIndex", l.pageIndex)
+                    l.orderedQty?.let { put("orderedQty", it) }
+                    l.orderedUnitPrice?.let { put("orderedUnitPrice", it) }
+                    put("isRemovedFromPo", l.isRemovedFromPo)
                 })
             }
         })
@@ -383,7 +386,10 @@ object LocalDraftCodec {
                             lineFlags = flags,
                             isBonusFree = lo.optBoolean("isBonusFree", false),
                             lineDiscount = lo.optLong("lineDiscount", 0L),
-                            pageIndex = lo.optInt("pageIndex", 0)
+                            pageIndex = lo.optInt("pageIndex", 0),
+                            orderedQty = if (lo.has("orderedQty")) lo.optInt("orderedQty") else null,
+                            orderedUnitPrice = if (lo.has("orderedUnitPrice")) lo.optLong("orderedUnitPrice") else null,
+                            isRemovedFromPo = lo.optBoolean("isRemovedFromPo", false)
                         )
                     )
                 }
@@ -418,16 +424,17 @@ object LocalDraftCodec {
     fun summarizeGoodsReceiptDraft(raw: String): DraftBannerSummary? {
         val d = decodeGoodsReceiptDraft(raw) ?: return null
         if (d.lines.isEmpty() && d.invoiceNumber.isBlank() && d.poNumber.isBlank()) return null
-        val kindLabel = if (d.source == GoodsReceiptSource.PO) {
-            "Terima Barang ${d.poNumber.ifBlank { "PO" }}"
-        } else {
-            "Terima Barang / Struk AI"
+        val kindLabel = when (d.source) {
+            GoodsReceiptSource.PO -> "Terima Order ${d.poNumber.ifBlank { "PO" }}"
+            GoodsReceiptSource.DIRECT_RECEIPT_AI -> "Beli Langsung AI"
+            GoodsReceiptSource.DIRECT_MANUAL -> "Pembelian Langsung"
         }
+        val activeCount = d.activeLines.size
         val sup = d.supplier.effectiveName.ifBlank { "Pemasok belum dipilih" }
         return DraftBannerSummary(
             title = "Lanjutkan Draf $kindLabel",
-            subtitle = "$sup • ${d.lines.size} item",
-            itemCount = d.lines.size
+            subtitle = "$sup • $activeCount item",
+            itemCount = activeCount
         )
     }
 

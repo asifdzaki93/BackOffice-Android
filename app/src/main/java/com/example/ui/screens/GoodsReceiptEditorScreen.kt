@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -20,7 +19,6 @@ import com.example.data.ai.GoodsReceiptSource
 import com.example.data.api.MasterLookupStore
 import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
-import com.example.ui.components.GoodsReceiptSheet
 import com.example.ui.components.UnsavedChangesDialog
 
 @Composable
@@ -53,20 +51,14 @@ fun GoodsReceiptEditorScreen(
         }
     }
 
-    if (draft.source != GoodsReceiptSource.DIRECT_RECEIPT_AI) {
-        BackHandler(enabled = !uiState.isBulkBusy) {
-            handleRequestExit()
-        }
-    }
-
     if (showExitDialog) {
         UnsavedChangesDialog(
-            title = if (draft.source == GoodsReceiptSource.DIRECT_RECEIPT_AI) {
-                "Keluar dari Beli Langsung AI?"
-            } else {
-                "Keluar dari Terima Barang?"
+            title = when (draft.source) {
+                GoodsReceiptSource.DIRECT_RECEIPT_AI -> "Keluar dari Beli Langsung AI?"
+                GoodsReceiptSource.DIRECT_MANUAL -> "Keluar dari Pembelian Langsung?"
+                GoodsReceiptSource.PO -> "Keluar dari Terima Order PO?"
             },
-            message = "Anda memiliki ${draft.lines.size} baris barang di dokumen ini. Simpan sebagai draf lokal agar tidak perlu scan/input ulang?",
+            message = "Anda memiliki ${draft.activeLines.size} baris barang aktif di dokumen ini. Simpan sebagai draf lokal agar tidak perlu input ulang?",
             onSaveDraftAndExit = {
                 showExitDialog = false
                 viewModel.closeGoodsReceiptEditor(saveDraft = true)
@@ -85,7 +77,7 @@ fun GoodsReceiptEditorScreen(
             .testTag("goods_receipt_editor_screen"),
         color = MaterialTheme.colorScheme.background
     ) {
-        if (draft.source == GoodsReceiptSource.DIRECT_RECEIPT_AI) {
+        if (draft.source == GoodsReceiptSource.DIRECT_RECEIPT_AI && !uiState.goodsReceiptAiCompletedToForm) {
             DirectReceiptAiWizardScreen(
                 draft = draft,
                 catalogItems = items,
@@ -126,41 +118,35 @@ fun GoodsReceiptEditorScreen(
                 } else {
                     null
                 },
-                onSubmit = { finalized -> viewModel.submitGoodsReceiptDraft(finalized) }
+                onSubmit = { finalized -> viewModel.submitGoodsReceiptDraft(finalized) },
+                onProceedToUnifiedForm = { extracted ->
+                    viewModel.proceedAiDraftToUnifiedForm(extracted)
+                }
             )
         } else {
-            GoodsReceiptSheet(
+            PurchaseCartScreen(
                 draft = draft,
-                catalogItems = items,
                 suppliers = suppliers,
                 warehouseOptions = warehouseOptions,
-                aiBaseUrl = preferences.aiBaseUrl,
-                aiApiKey = preferences.effectiveAiApiKey,
-                aiApiKeyOverride = preferences.aiApiKey,
-                aiKeyFromSecrets = preferences.isAiApiKeyFromSecrets,
-                aiModel = preferences.aiModel,
-                isAiScanning = uiState.isAiScanningReceipt,
-                aiStatusBanner = uiState.aiScanStatusBanner,
-                aiNeedsConfig = uiState.aiScanNeedsConfig,
                 isBusy = uiState.isBulkBusy,
                 submitStepLabel = uiState.goodsReceiptSubmitStep,
                 submitError = uiState.goodsReceiptSubmitError,
                 onDraftChange = { updated -> viewModel.updateActiveGoodsReceiptDraft(updated) },
-                onScanReceiptUri = { uri, currentDraft ->
-                    viewModel.scanReceiptPhotoForDraft(context, uri, currentDraft)
+                onOpenCatalogPicker = { viewModel.openCatalogPickerFromDraft() },
+                onOpenAiScanner = {
+                    if (draft.source == GoodsReceiptSource.DIRECT_RECEIPT_AI) {
+                        viewModel.reopenAiCaptureForActiveDraft()
+                    } else {
+                        viewModel.openDirectReceiptAiDrawer()
+                    }
                 },
-                onSaveAiConfig = { baseUrl, apiKey, model ->
-                    viewModel.saveAiProviderConfig(baseUrl, apiKey, model)
-                },
-                onDismissAiBanner = { viewModel.dismissAiScanBanner() },
-                onCancel = handleRequestExit,
-                onSubmitManual = { finalized -> viewModel.submitGoodsReceiptDraft(finalized) },
-                isFullScreen = true,
                 onSaveDraftAndExit = if (hasWork) {
                     { viewModel.closeGoodsReceiptEditor(saveDraft = true) }
                 } else {
                     null
-                }
+                },
+                onRequestExit = handleRequestExit,
+                onSubmit = { finalized -> viewModel.submitGoodsReceiptDraft(finalized) }
             )
         }
     }

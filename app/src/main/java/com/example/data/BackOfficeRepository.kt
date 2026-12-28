@@ -11,6 +11,7 @@ import com.example.data.ai.GoodsReceiptCommitResult
 import com.example.data.ai.GoodsReceiptDraft
 import com.example.data.ai.GoodsReceiptLineDraft
 import com.example.data.ai.GoodsReceiptSource
+import com.example.data.ai.ItemMatchResult
 import com.example.data.ai.MatchStatus
 import com.example.data.ai.ParsedReceiptResult
 import com.example.data.ai.PurchaseAutoMasterCoordinator
@@ -1378,10 +1379,19 @@ class BackOfficeRepository(
         po: PurchaseOrderEntity,
         catalogItems: List<MasterItemEntity>,
         suppliers: List<SupplierEntity>
-    ): GoodsReceiptDraft {
+    ): GoodsReceiptDraft = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
         val history = dao.getAllPurchasePriceHistory()
         val priceById = history.associate { it.itemId to it.lastUnitPrice }
         val priceByNormName = history.associate { ReceiptMasterMatcher.normalizeEntityName(it.itemName) to it.lastUnitPrice }
+
+        // O(1) fast-path exact lookup map to avoid expensive fuzzy scan on exact PO names
+        val catalogByNormName = HashMap<String, MasterItemEntity>(catalogItems.size * 2)
+        val catalogByUpperId = HashMap<String, MasterItemEntity>(catalogItems.size * 2)
+        catalogItems.forEach { item ->
+            catalogByUpperId.putIfAbsent(item.id.trim().uppercase(), item)
+            val norm = ReceiptMasterMatcher.normalizeEntityName(item.name)
+            if (norm.isNotBlank()) catalogByNormName.putIfAbsent(norm, item)
+        }
 
         val supMatch = ReceiptMasterMatcher.matchSupplier(po.supplier, suppliers)
         val supplierDraft = StagingSupplierDraft(
@@ -1393,56 +1403,85 @@ class BackOfficeRepository(
             createNewMaster = false
         )
 
-        val matchedDraftIds = po.itemsList.mapNotNull { raw ->
+        val parsedLines = TransactionLineItem.parseAll(po.itemsSummary)
+        data class ParsedPoEntry(
+            val idx: Int,
+            val qty: Int,
+            val rawName: String,
+            val unitPrice: Long?,
+            val match: ItemMatchResult
+        )
+        // Single-pass matching: match each PO item only ONCE instead of twice
+        val entries = po.itemsList.mapIndexed { idx, raw ->
             val parsed = parseQtyAndName(raw)
-            val rawName = parsed?.second ?: raw
-            ReceiptMasterMatcher.matchItem(rawName, catalogItems).matchedItem?.id
-        }.distinct()
-        val serverPrices = fetchLastPurchasePrices(codes = matchedDraftIds)
+            val parsedLine = parsedLines.getOrNull(idx)
+            val qty = (parsedLine?.qty ?: parsed?.first ?: 1).coerceAtLeast(1)
+            val rawName = parsedLine?.name?.takeIf { it.isNotBlank() } ?: parsed?.second ?: raw
+            val normKey = ReceiptMasterMatcher.normalizeEntityName(rawName)
+            val exact = catalogByUpperId[rawName.trim().uppercase()] ?: catalogByNormName[normKey]
+            val match = if (exact != null) {
+                ItemMatchResult(
+                    status = MatchStatus.MATCHED,
+                    matchedItem = exact,
+                    candidates = listOf(exact),
+                    reason = "Cocok tepat nama/kode"
+                )
+            } else {
+                ReceiptMasterMatcher.matchItem(rawName, catalogItems)
+            }
+            ParsedPoEntry(idx, qty, rawName, parsedLine?.unitPrice?.takeIf { it > 0L }, match)
+        }
+
+        val matchedDraftIds = entries.mapNotNull { it.match.matchedItem?.id }.distinct()
+        val serverPrices = if (matchedDraftIds.isNotEmpty()) fetchLastPurchasePrices(codes = matchedDraftIds) else emptyMap()
         val mergedPriceById = priceById.toMutableMap().apply {
             serverPrices.forEach { (code, row) ->
                 if (row.effectiveUnitPrice > 0L) put(code, row.effectiveUnitPrice)
             }
         }
 
-        val lines = po.itemsList.mapIndexed { idx, raw ->
-            val parsed = parseQtyAndName(raw)
-            val qty = parsed?.first ?: 1
-            val rawName = parsed?.second ?: raw
-            val match = ReceiptMasterMatcher.matchItem(rawName, catalogItems)
-            val matched = match.matchedItem
+        val lines = entries.map { entry ->
+            val matched = entry.match.matchedItem
             val lastPrice = matched?.let { mergedPriceById[it.id] }
-                ?: priceByNormName[ReceiptMasterMatcher.normalizeEntityName(matched?.name ?: rawName)]
+                ?: priceByNormName[ReceiptMasterMatcher.normalizeEntityName(matched?.name ?: entry.rawName)]
+                ?: matched?.cost?.takeIf { it > 0L }
+            val poUnitPrice = entry.unitPrice ?: lastPrice
             GoodsReceiptLineDraft(
-                lineId = "po_line_${idx}_${System.nanoTime()}",
-                rawName = rawName,
-                matchStatus = if (matched != null && match.status != MatchStatus.AMBIGUOUS) MatchStatus.MATCHED else match.status,
+                lineId = "po_line_${entry.idx}_${System.nanoTime()}",
+                rawName = entry.rawName,
+                matchStatus = if (matched != null && entry.match.status != MatchStatus.AMBIGUOUS) MatchStatus.MATCHED else entry.match.status,
                 matchedItemId = matched?.id,
-                matchedItemName = matched?.name ?: rawName,
-                candidates = match.candidates,
+                matchedItemName = matched?.name ?: entry.rawName,
+                candidates = entry.match.candidates,
                 createNewMaster = false,
-                stagingName = matched?.name ?: rawName,
+                stagingPlu = matched?.id.orEmpty(),
+                stagingName = matched?.name ?: entry.rawName,
                 stagingUnit = matched?.unit?.ifBlank { "pcs" } ?: "pcs",
                 stagingSellPrice = matched?.price ?: 0L,
-                qty = qty.coerceAtLeast(1),
-                estimatedUnitPrice = lastPrice, // Server /api/purchasing/last-prices -> DAO cache -> "—"
-                actualUnitPrice = lastPrice,
+                previousBuyPrice = matched?.cost?.coerceAtLeast(0L) ?: (poUnitPrice ?: 0L),
+                previousSellPrice = matched?.price?.coerceAtLeast(0L) ?: 0L,
+                qty = entry.qty,
+                estimatedUnitPrice = poUnitPrice,
+                actualUnitPrice = lastPrice ?: poUnitPrice,
                 sellPrice = matched?.price ?: 0L,
-                confidence = 1.0
+                confidence = 1.0,
+                orderedQty = entry.qty,
+                orderedUnitPrice = poUnitPrice,
+                isRemovedFromPo = false
             )
         }
 
         val defaultPaid = if (po.paymentMethod.isBlank() || po.paymentMethod.equals("Cash", true) || po.paymentMethod.equals("Tunai", true)) {
-            val estTotal = lines.sumOf { (it.estimatedUnitPrice ?: 0L) * it.qty }.takeIf { it > 0L } ?: po.total
+            val estTotal = lines.sumOf { it.lineTotal(ReceiptMode.ACTUAL) }.takeIf { it > 0L } ?: po.total
             estTotal.toString()
         } else {
             po.paidAmount.takeIf { it > 0L }?.toString() ?: ""
         }
 
-        return GoodsReceiptDraft(
+        GoodsReceiptDraft(
             draftId = "grn_po_${po.poNumber}",
             source = GoodsReceiptSource.PO,
-            initialMode = ReceiptMode.ESTIMATE,
+            initialMode = ReceiptMode.ACTUAL,
             poNumber = po.poNumber,
             warehouse = po.warehouse.ifBlank { MasterLookupStore.current.defaultWarehouseName() },
             invoiceNumber = "",
@@ -1955,6 +1994,91 @@ class BackOfficeRepository(
                 createNewMaster = defaultSup == null
             ),
             lines = emptyList()
+        )
+    }
+
+    suspend fun buildDirectManualReceiptDraft(
+        selectedItems: List<Pair<MasterItemEntity, Int>>,
+        suppliers: List<SupplierEntity>,
+        warehouse: String = MasterLookupStore.current.defaultWarehouseName(),
+        initialSupplierName: String = "",
+        priceOverrides: Map<String, Long> = emptyMap()
+    ): GoodsReceiptDraft = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        val history = dao.getAllPurchasePriceHistory()
+        val priceById = history.associate { it.itemId to it.lastUnitPrice }.toMutableMap()
+        val itemIds = selectedItems.map { it.first.id }.distinct()
+        val serverPrices = if (itemIds.isNotEmpty()) fetchLastPurchasePrices(codes = itemIds) else emptyMap()
+        serverPrices.forEach { (code, row) ->
+            if (row.effectiveUnitPrice > 0L) priceById[code] = row.effectiveUnitPrice
+        }
+
+        val resolvedSupName = initialSupplierName.trim().ifBlank {
+            selectedItems.mapNotNull { it.first.supplier.trim().takeIf { s -> s.isNotBlank() && s != "-" } }
+                .groupingBy { it }
+                .eachCount()
+                .maxByOrNull { it.value }
+                ?.key
+                .orEmpty()
+        }
+        val supMatch = if (resolvedSupName.isNotBlank()) {
+            ReceiptMasterMatcher.matchSupplier(resolvedSupName, suppliers)
+        } else null
+        val defaultSup = supMatch?.matchedSupplier ?: suppliers.firstOrNull()
+        val nextSupCode = nextStagingCode("S", suppliers.map { it.id }.toSet())
+
+        val lines = selectedItems.mapIndexed { idx, (item, qtyRaw) ->
+            val qty = qtyRaw.coerceAtLeast(1)
+            val autoBuy = priceOverrides[item.id]?.takeIf { it > 0L }
+                ?: priceById[item.id]?.takeIf { it > 0L }
+                ?: item.cost.takeIf { it > 0L }
+            GoodsReceiptLineDraft(
+                lineId = "direct_manual_${item.id}_${idx}_${System.nanoTime()}",
+                rawName = item.name,
+                matchStatus = MatchStatus.MATCHED,
+                matchedItemId = item.id,
+                matchedItemName = item.name,
+                createNewMaster = false,
+                stagingPlu = item.id,
+                stagingName = item.name,
+                stagingUnit = item.unit.ifBlank { "pcs" },
+                stagingSellPrice = item.price,
+                stagingDivision = item.category,
+                stagingGroup = item.groupName,
+                stagingRack = item.rack,
+                stagingBarcode = item.factoryBarcode,
+                previousSellPrice = item.price,
+                previousBuyPrice = item.cost,
+                qty = qty,
+                estimatedUnitPrice = autoBuy,
+                actualUnitPrice = autoBuy,
+                sellPrice = item.price,
+                confidence = 1.0,
+                orderedQty = null,
+                orderedUnitPrice = null,
+                isRemovedFromPo = false
+            )
+        }
+
+        val estTotal = lines.sumOf { it.lineTotal(ReceiptMode.ACTUAL) }
+        GoodsReceiptDraft(
+            draftId = "grn_direct_manual_${System.currentTimeMillis()}",
+            source = GoodsReceiptSource.DIRECT_MANUAL,
+            initialMode = ReceiptMode.ACTUAL,
+            warehouse = warehouse.ifBlank { MasterLookupStore.current.defaultWarehouseName() },
+            invoiceDateIso = FilterDateUtils.REFERENCE_TODAY_ISO,
+            paymentMethod = "Tunai",
+            dueDateIso = FilterDateUtils.REFERENCE_TODAY_ISO,
+            paidAmountText = if (estTotal > 0L) estTotal.toString() else "",
+            supplier = StagingSupplierDraft(
+                matchStatus = if (defaultSup != null) MatchStatus.MATCHED else MatchStatus.NEW,
+                matchedSupplierId = defaultSup?.id,
+                matchedSupplierName = defaultSup?.name.orEmpty(),
+                candidates = supMatch?.candidates?.ifEmpty { suppliers.take(8) } ?: suppliers.take(8),
+                stagingCode = defaultSup?.id ?: nextSupCode,
+                stagingName = defaultSup?.name ?: resolvedSupName,
+                createNewMaster = defaultSup == null
+            ),
+            lines = lines
         )
     }
 

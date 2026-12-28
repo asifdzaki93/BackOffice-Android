@@ -40,6 +40,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -86,6 +88,7 @@ import com.example.ui.BulkActionType
 import com.example.ui.FilterDrawerType
 import com.example.ui.MainViewModel
 import com.example.ui.MasterTab
+import com.example.ui.PendingCartReplacement
 import com.example.ui.PurchasingTab
 import com.example.ui.SalesTab
 import com.example.ui.clearAdjustmentDetail
@@ -94,6 +97,7 @@ import com.example.ui.confirmReceiveBranchMutation
 import com.example.ui.deletePromo
 import com.example.ui.deleteVoucher
 import com.example.ui.loadConsignments
+import com.example.ui.loadConsignmentSettlements
 import com.example.ui.loadItemHistoryReport
 import com.example.ui.loadLoyaltyRedemptionsReport
 import com.example.ui.loadSalesmanCommissionReport
@@ -102,11 +106,15 @@ import com.example.ui.loadStockAdjustmentDetail
 import com.example.ui.loadStockAdjustmentHistory
 import com.example.ui.loadWarehouseMutationDetail
 import com.example.ui.loadWarehouseMutationHistory
+import com.example.ui.receiveConsignment
+import com.example.ui.returnConsignment
 import com.example.ui.savePromoBonus
 import com.example.ui.savePromoGroup
 import com.example.ui.settleConsignment
+import com.example.ui.shareConsignmentSalesPdf
 import com.example.ui.updatePromoQty
 import com.example.ui.updateVoucher
+import com.example.ui.components.AddPurchaseActionSheet
 import com.example.ui.components.ConsignmentSheet
 import com.example.ui.components.GiroListAndEditSheet
 import com.example.ui.components.BackOfficeSheetHost
@@ -116,7 +124,10 @@ import com.example.ui.components.FluentIcon
 import com.example.ui.components.FluentIcons
 import com.example.ui.components.FluentLogoBadge
 import com.example.ui.components.FluentPersonaAvatar
+import com.example.ui.components.FluentPrimaryButton
+import com.example.ui.components.FluentSecondaryButton
 import com.example.ui.components.FluentSnackbarHost
+import com.example.ui.components.FluentSubtleButton
 import com.example.ui.components.SupervisorOverrideDialog
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.AdminScreen
@@ -132,6 +143,7 @@ import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.MasterEditorScreen
 import com.example.ui.screens.MasterScreen
 import com.example.ui.screens.MoreScreen
+import com.example.ui.screens.DirectPurchaseCatalogPickerScreen
 import com.example.ui.screens.PdfReportsCenterScreen
 import com.example.ui.screens.PromoVoucherScreen
 import com.example.ui.screens.PurchaseOrderEditorScreen
@@ -236,6 +248,7 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                 uiState.destination == AppDestination.DOCUMENT_PDF_PREVIEW ||
                 uiState.destination == AppDestination.MASTER_EDITOR ||
                 uiState.destination == AppDestination.PURCHASE_EDITOR ||
+                uiState.destination == AppDestination.DIRECT_PURCHASE_PICKER ||
                 uiState.destination == AppDestination.GOODS_RECEIPT_EDITOR ||
                 uiState.destination == AppDestination.STOCK_OPNAME ||
                 uiState.destination == AppDestination.AI_ASSISTANT
@@ -250,7 +263,7 @@ private fun BackOfficeRoot(vm: MainViewModel) {
             val showMasterFab = uiState.destination == AppDestination.MASTER && !showBulkBar && !isPickingDraftItems
             val showPurchasingFab = uiState.destination == AppDestination.PURCHASING &&
                 !showPoBulkBar &&
-                uiState.purchasingTab != PurchasingTab.RETURNS
+                uiState.purchasingTab == PurchasingTab.RECEIPTS_PO
             val showHomeAiFab = uiState.destination == AppDestination.HOME &&
                 !isPickingDraftItems &&
                 !showBulkBar &&
@@ -259,10 +272,14 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                 uiState.activeSheet == null &&
                 uiState.activeFilterDrawer == null
             var showHomeAiPopup by remember { mutableStateOf(false) }
+            var showPurchasingActionMenu by remember { mutableStateOf(false) }
 
             LaunchedEffect(uiState.destination) {
                 if (uiState.destination != AppDestination.HOME) {
                     showHomeAiPopup = false
+                }
+                if (uiState.destination != AppDestination.PURCHASING) {
+                    showPurchasingActionMenu = false
                 }
             }
 
@@ -487,14 +504,29 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 onLoadMorePurchases = { vm.loadMorePurchases() },
                                                 onContinueSearchScan = { vm.continuePoSearchScan() },
                                                 onOpenAiReceipt = { vm.openDirectReceiptAiDrawer() },
-                                                purchaseDraftSummary = purchaseDraftSummary,
-                                                onResumePurchaseDraft = { vm.resumePurchaseDraft() },
-                                                onDiscardPurchaseDraft = { vm.clearPurchaseDraft() },
                                                 goodsReceiptDraftSummary = goodsReceiptDraftSummary,
                                                 onResumeGoodsReceiptDraft = { vm.resumeGoodsReceiptDraft() },
                                                 onDiscardGoodsReceiptDraft = { vm.clearGoodsReceiptDraft() },
-                                                onOpenGiroSheet = { showGiroSheet = true },
-                                                onOpenConsignmentSheet = { showConsignmentSheet = true },
+                                                consignments = opState.p2.consignments,
+                                                isConsignmentsLoading = opState.p2.isConsignmentsLoading,
+                                                consignmentError = opState.p2.consignmentError,
+                                                isConsignmentSubmitting = opState.isSubmitting,
+                                                onLoadConsignments = { supplier -> vm.operational.loadConsignments(supplier) },
+                                                onSettleConsignment = { req, done -> vm.operational.settleConsignment(req, done) },
+                                                catalogItems = items,
+                                                suppliers = suppliers,
+                                                consignmentSettlements = opState.p2.consignmentSettlements,
+                                                isConsignmentSettlementsLoading = opState.p2.isConsignmentSettlementsLoading,
+                                                onLoadConsignmentSettlements = { supplier -> vm.operational.loadConsignmentSettlements(supplier) },
+                                                onReceiveConsignment = { req, done -> vm.operational.receiveConsignment(req, done) },
+                                                onReturnConsignment = { req, done -> vm.operational.returnConsignment(req, done) },
+                                                onOpenConsignmentPdf = { supCode ->
+                                                    vm.operational.shareConsignmentSalesPdf(
+                                                        context = context,
+                                                        supplierCode = supCode,
+                                                        onError = { msg -> vm.showToast(msg, isWarning = true) }
+                                                    )
+                                                },
                                                 isSyncing = (uiState.isSyncing && purchaseOrders.isEmpty()) || uiState.isPurchasingLoading
                                             )
 
@@ -571,8 +603,37 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 onCreatePoDraftFromRestock = { selected ->
                                                     vm.openPurchaseDraftFromRestock(selected)
                                                 },
+                                                onCreateDirectPurchaseFromRestock = { selected ->
+                                                    val itemByCode = items.associateBy { it.id.trim().uppercase() }
+                                                    val pairs = selected.mapNotNull { row ->
+                                                        val existing = itemByCode[row.kodeBarang.trim().uppercase()]
+                                                            ?: com.example.data.MasterItemEntity(
+                                                                id = row.kodeBarang,
+                                                                sku = row.kodeBarang,
+                                                                name = row.namaBarang.ifBlank { row.kodeBarang },
+                                                                unit = row.satuan.ifBlank { "PCS" },
+                                                                category = "",
+                                                                supplier = row.pemasok,
+                                                                price = 0L,
+                                                                cost = 0L,
+                                                                stock = row.stokAkhir
+                                                            )
+                                                        existing to row.suggestedQty.coerceAtLeast(1)
+                                                    }
+                                                    val preferredSup = selected.map { it.pemasok.trim() }
+                                                        .firstOrNull { it.isNotBlank() && it != "-" }
+                                                        .orEmpty()
+                                                    vm.openDirectManualPurchase(
+                                                        selectedItems = pairs,
+                                                        initialSupplierName = preferredSup,
+                                                        originOverride = AppDestination.INVENTORY
+                                                    )
+                                                },
                                                 onCreatePoDraftFromItems = { picked, targetSupplier ->
                                                     vm.openPurchaseDraftFromInventoryItems(picked, targetSupplier)
+                                                },
+                                                onCreateNewPo = {
+                                                    vm.openPurchaseEditor(defaultReceiveImmediately = false)
                                                 },
                                                 onOpenPo = { po ->
                                                     vm.openSheet(ActiveSheet.PoDetail(po))
@@ -602,6 +663,9 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                     vm.operational.loadItemUnitConversions(code)
                                                 },
                                                 onOpenStockOpname = { rack -> vm.openStockOpnameWithRack(rack) },
+                                                purchaseDraftSummary = purchaseDraftSummary,
+                                                onResumePurchaseDraft = { vm.resumePurchaseDraft() },
+                                                onDiscardPurchaseDraft = { vm.clearPurchaseDraft() },
                                                 stockOpnameDraftSummary = stockOpnameDraftSummary,
                                                 onDiscardStockOpnameDraft = { vm.clearStockOpnameDraft() },
                                                 onBack = { vm.navigateBackToMore() }
@@ -779,19 +843,81 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 allowPoMode = uiState.purchaseEditorOriginDestination != AppDestination.PURCHASING
                                             )
 
+                                            AppDestination.DIRECT_PURCHASE_PICKER -> {
+                                                val activeDraft = uiState.activeGoodsReceiptDraft
+                                                val existingSelection = remember(activeDraft?.draftId, activeDraft?.lines) {
+                                                    activeDraft?.lines
+                                                        ?.mapNotNull { line ->
+                                                            val id = line.matchedItemId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                                                            if (line.isRemovedFromPo || line.qty <= 0) null else id to line.qty
+                                                        }
+                                                        ?.toMap()
+                                                        .orEmpty()
+                                                }
+                                                val existingSupplier = activeDraft?.supplier?.effectiveName
+                                                    ?.takeIf { it.isNotBlank() } ?: "Semua"
+                                                val pickerOriginLabel = when {
+                                                    activeDraft?.source == com.example.data.ai.GoodsReceiptSource.PO && activeDraft.poNumber.isNotBlank() ->
+                                                        "Tambah barang susulan ke Keranjang PO ${activeDraft.poNumber}"
+                                                    activeDraft != null && activeDraft.lines.isNotEmpty() ->
+                                                        "${activeDraft.activeLines.size} item aktif di keranjang • ubah/tambah barang"
+                                                    else -> null
+                                                }
+                                                DirectPurchaseCatalogPickerScreen(
+                                                    items = items,
+                                                    suppliers = suppliers,
+                                                    initialSelection = existingSelection,
+                                                    initialSupplierFilter = existingSupplier,
+                                                    isAppendingToDraft = activeDraft != null && activeDraft.lines.isNotEmpty(),
+                                                    originLabel = pickerOriginLabel,
+                                                    onBack = { vm.backFromDirectPurchasePicker() },
+                                                    onProceed = { picked, preferredSupplier ->
+                                                        vm.applyCatalogSelectionToDraft(
+                                                            selectedItems = picked,
+                                                            preferredSupplier = preferredSupplier
+                                                        )
+                                                    }
+                                                )
+                                            }
+
                                             AppDestination.GOODS_RECEIPT_EDITOR -> {
+                                                val committedReceipt = uiState.lastCommittedReceipt
                                                 val draft = uiState.activeGoodsReceiptDraft
-                                                if (draft == null) {
-                                                    LaunchedEffect(Unit) { vm.navigateTo(AppDestination.PURCHASING) }
-                                                } else {
-                                                    GoodsReceiptEditorScreen(
-                                                        draft = draft,
-                                                        uiState = uiState,
-                                                        preferences = prefs,
-                                                        viewModel = vm,
-                                                        items = items,
-                                                        suppliers = suppliers
-                                                    )
+                                                when {
+                                                    committedReceipt != null -> {
+                                                        com.example.ui.screens.PurchaseReceiptSuccessScreen(
+                                                            receipt = committedReceipt,
+                                                            onPrintPdf = {
+                                                                vm.openPurchasePdfPreview(committedReceipt.poSnapshot)
+                                                            },
+                                                            onShareWhatsApp = {
+                                                                com.example.ui.screens.sharePurchaseReceiptToWhatsApp(
+                                                                    context = context,
+                                                                    receipt = committedReceipt,
+                                                                    onError = { msg -> vm.showToast(msg, isWarning = true) }
+                                                                )
+                                                            },
+                                                            onNewTransaction = {
+                                                                vm.startNewPurchaseAfterReceipt()
+                                                            },
+                                                            onClose = {
+                                                                vm.dismissCommittedReceipt()
+                                                            }
+                                                        )
+                                                    }
+                                                    draft == null -> {
+                                                        LaunchedEffect(Unit) { vm.navigateTo(AppDestination.PURCHASING) }
+                                                    }
+                                                    else -> {
+                                                        GoodsReceiptEditorScreen(
+                                                            draft = draft,
+                                                            uiState = uiState,
+                                                            preferences = prefs,
+                                                            viewModel = vm,
+                                                            items = items,
+                                                            suppliers = suppliers
+                                                        )
+                                                    }
                                                 }
                                             }
 
@@ -937,7 +1063,7 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                         }
                                     }
 
-                                    // Purchasing Floating Action Button (+) untuk Buat Pembelian Langsung / Rencana PO
+                                    // Purchasing Floating Action Button: menu cepat (Scan Struk AI / Beli Langsung Manual)
                                     androidx.compose.animation.AnimatedVisibility(
                                         visible = showPurchasingFab,
                                         enter = fadeIn() + slideInVertically { it / 2 },
@@ -948,7 +1074,7 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                             .then(if (useRail) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
                                     ) {
                                         FloatingActionButton(
-                                            onClick = { vm.openPurchaseEditor(defaultReceiveImmediately = true) },
+                                            onClick = { showPurchasingActionMenu = true },
                                             containerColor = FluentBlue,
                                             contentColor = Color.White,
                                             shape = RoundedCornerShape(12.dp),
@@ -956,9 +1082,16 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                         ) {
                                             FluentIcon(
                                                 resId = FluentIcons.Add,
-                                                contentDescription = "Buat Pembelian Baru",
+                                                contentDescription = "Tambah Pembelian",
                                                 tint = Color.White,
                                                 modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                        if (showPurchasingActionMenu) {
+                                            AddPurchaseActionSheet(
+                                                onDismiss = { showPurchasingActionMenu = false },
+                                                onSelectAiReceipt = { vm.openDirectReceiptAiDrawer() },
+                                                onSelectDirectManual = { vm.openDirectManualFormEntry() }
                                             )
                                         }
                                     }
@@ -1239,6 +1372,102 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                     onLoadServiceOrders = { f, t, st -> vm.operational.loadServiceOrdersReport(f, t, st) },
                     onDismiss = { showGranularReportsSheet = false }
                 )
+            }
+
+            uiState.pendingCartReplacement?.let { pending ->
+                val activeCount = uiState.activeGoodsReceiptDraft?.activeLines?.size ?: 0
+                val targetLabel = when (pending) {
+                    is PendingCartReplacement.Po -> "PO ${pending.po.poNumber}"
+                    is PendingCartReplacement.AiReceipt -> "Scan Struk AI"
+                }
+                AlertDialog(
+                    onDismissRequest = { vm.dismissReplaceCart() },
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(16.dp),
+                    title = {
+                        Text(
+                            text = "Ganti Isi Cart Pembelian?",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Cart saat ini masih berisi $activeCount barang aktif. Memuat $targetLabel akan mengganti isi Cart sekarang. Simpan sebagai draf lokal terlebih dahulu?",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    confirmButton = {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FluentPrimaryButton(
+                                text = "Simpan Draf & Ganti",
+                                onClick = { vm.confirmReplaceCart(saveCurrentDraft = true) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("replace_cart_save_btn")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FluentSubtleButton(
+                                    text = "Batal",
+                                    onClick = { vm.dismissReplaceCart() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("replace_cart_cancel_btn")
+                                )
+                                FluentSecondaryButton(
+                                    text = "Ganti Tanpa Simpan",
+                                    onClick = { vm.confirmReplaceCart(saveCurrentDraft = false) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("replace_cart_discard_btn")
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("replace_cart_dialog")
+                )
+            }
+
+            if (uiState.isPreparingCart) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.35f))
+                        .clickable(enabled = false, onClick = {})
+                        .testTag("preparing_cart_overlay"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 8.dp,
+                        border = BorderStroke(0.75.dp, FluentTheme.colors.cardBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.5.dp,
+                                color = FluentBlue
+                            )
+                            Text(
+                                text = "Menyiapkan barang ke Cart...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
             }
         }
 

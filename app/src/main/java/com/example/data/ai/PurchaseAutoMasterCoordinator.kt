@@ -189,7 +189,7 @@ class PurchaseAutoMasterCoordinator(
         var createdSuppliers = 0
         var createdItems = 0
 
-        val validLines = draft.lines.filter { it.qty > 0 && it.displayName.isNotBlank() }
+        val validLines = draft.activeLines.filter { it.qty > 0 && it.displayName.isNotBlank() }
         if (validLines.isEmpty()) {
             return GoodsReceiptCommitResult(
                 mutation = MutationResult(
@@ -356,7 +356,7 @@ class PurchaseAutoMasterCoordinator(
 
         for (i in updatedLines.indices) {
             val line = updatedLines[i]
-            if (line.qty <= 0 || line.displayName.isBlank()) continue
+            if (line.isRemovedFromPo || line.qty <= 0 || line.displayName.isBlank()) continue
 
             val unitPrice = (line.actualUnitPrice ?: line.estimatedUnitPrice ?: 0L).coerceAtLeast(0L)
 
@@ -617,23 +617,27 @@ class PurchaseAutoMasterCoordinator(
                     updatedAtIso = cleanDate
                 )
             }
+            val cleanLineDiscount = line.lineDiscount.coerceAtLeast(0L)
             apiPurchaseItems += PurchaseItemRequest(
                 kodeBarang = resolvedId,
                 qty = line.qty.toDouble(),
                 hargaBeli = unitPrice.toDouble(),
-                hargaJual = sellPrice.takeIf { it > 0L }?.toDouble()
+                hargaJual = sellPrice.takeIf { it > 0L }?.toDouble(),
+                diskon = cleanLineDiscount.toDouble()
             )
             apiReceiveItems += ReceiveOrderItemRequest(
                 kodeBarang = resolvedId,
                 qty = line.qty.toDouble(),
                 hargaBeli = unitPrice.toDouble(),
-                hargaJual = sellPrice.takeIf { it > 0L }?.toDouble()
+                hargaJual = sellPrice.takeIf { it > 0L }?.toDouble(),
+                diskon = cleanLineDiscount.toDouble()
             )
+            val netLineTotal = (line.qty.toLong() * unitPrice - cleanLineDiscount).coerceAtLeast(0L)
             summaryParts += TransactionLineItem.encode(
                 qty = line.qty,
                 name = resolvedName,
                 unitPrice = unitPrice.takeIf { it > 0L },
-                lineTotal = (line.qty.toLong() * unitPrice).takeIf { it > 0L }
+                lineTotal = netLineTotal.takeIf { it > 0L }
             )
         }
         workingDraft = workingDraft.copy(lines = updatedLines.toList())
@@ -647,6 +651,9 @@ class PurchaseAutoMasterCoordinator(
             GoodsReceiptSource.PO -> workingDraft.poNumber
             GoodsReceiptSource.DIRECT_RECEIPT_AI -> workingDraft.invoiceNumber.trim().ifBlank {
                 "BL-AI-${System.currentTimeMillis().toString().takeLast(5)}"
+            }
+            GoodsReceiptSource.DIRECT_MANUAL -> workingDraft.invoiceNumber.trim().ifBlank {
+                "BL-${System.currentTimeMillis().toString().takeLast(5)}"
             }
         }
 
@@ -675,7 +682,8 @@ class PurchaseAutoMasterCoordinator(
                         ),
                         idempotencyKey = idemKey
                     )
-                    GoodsReceiptSource.DIRECT_RECEIPT_AI -> apiClient.api.createPurchaseReceipt(
+                    GoodsReceiptSource.DIRECT_RECEIPT_AI,
+                    GoodsReceiptSource.DIRECT_MANUAL -> apiClient.api.createPurchaseReceipt(
                         CreatePurchaseRequest(
                             kodePemasok = finalSupplierCode,
                             noFaktur = cleanNoFaktur,

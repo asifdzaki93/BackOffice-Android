@@ -274,6 +274,7 @@ fun FilterDrawerHost(
                             (uiState.poSupplierFilter == "Semua" || r.partyName == uiState.poSupplierFilter) &&
                             (q.isEmpty() || r.id.lowercase().contains(q) || r.refNumber.lowercase().contains(q) || r.partyName.lowercase().contains(q))
                     }
+                    PurchasingTab.CONSIGNMENT -> 0
                 }
             }
         }

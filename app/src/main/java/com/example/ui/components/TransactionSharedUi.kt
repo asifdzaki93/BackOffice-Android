@@ -7,8 +7,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,7 +41,8 @@ import com.example.ui.theme.FluentTheme
 data class TxSubTabSpec<T>(
     val key: T,
     val label: String,
-    val badgeCount: Int? = null
+    val badgeCount: Int? = null,
+    @DrawableRes val iconRes: Int? = null
 )
 
 data class TxKpiCardSpec(
@@ -98,18 +101,44 @@ fun <T> TransactionSubTabBar(
                 shadowElevation = if (isSelected) 1.dp else 0.dp
             ) {
                 Box(
-                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 2.dp),
+                    modifier = Modifier
+                        .heightIn(min = if (tab.iconRes != null) 48.dp else 40.dp)
+                        .padding(vertical = if (tab.iconRes != null) 6.dp else 10.dp, horizontal = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isSelected) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val fgColor = if (isSelected) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                    if (tab.iconRes != null) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            FluentIcon(
+                                resId = tab.iconRes,
+                                contentDescription = null,
+                                tint = fgColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = fgColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = fgColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

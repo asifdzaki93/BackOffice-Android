@@ -118,7 +118,9 @@ fun InventoryScreen(
     onClearWarehouseMutationDetail: () -> Unit = {},
     onRecalcKartuStok: (() -> Unit) -> Unit = {},
     onCreatePoDraftFromRestock: (List<LowStockSuggestionRow>) -> Unit = {},
+    onCreateDirectPurchaseFromRestock: (List<LowStockSuggestionRow>) -> Unit = {},
     onCreatePoDraftFromItems: (items: List<MasterItemEntity>, targetSupplier: String?) -> Unit = { _, _ -> },
+    onCreateNewPo: () -> Unit = {},
     onOpenPo: (PurchaseOrderEntity) -> Unit = {},
     onSubmitWarehouseMutation: (WarehouseMutationRequest, () -> Unit) -> Unit,
     onSubmitBranchMutation: (BranchMutationRequest, () -> Unit) -> Unit,
@@ -127,6 +129,9 @@ fun InventoryScreen(
     onExportInventory: (format: String) -> Unit = {},
     onLoadItemUnits: (suspend (String) -> List<UnitConversionRow>)? = null,
     onOpenStockOpname: (rackFilter: String?) -> Unit,
+    purchaseDraftSummary: DraftBannerSummary? = null,
+    onResumePurchaseDraft: () -> Unit = {},
+    onDiscardPurchaseDraft: () -> Unit = {},
     stockOpnameDraftSummary: DraftBannerSummary? = null,
     onDiscardStockOpnameDraft: () -> Unit = {},
     onBack: () -> Unit
@@ -409,7 +414,7 @@ fun InventoryScreen(
                     contentPadding = PaddingValues(top = 12.dp, bottom = 140.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Banner draf Stok Opname bila ada
+                    // Banner draf Stok Opname & Draf Pesanan PO (tampil di semua tab Inventori)
                     if (rbac.canOpname && stockOpnameDraftSummary != null) {
                         item(key = "inv_opname_draft_banner") {
                             Box(modifier = Modifier.padding(horizontal = 14.dp)) {
@@ -418,6 +423,18 @@ fun InventoryScreen(
                                     onResume = { onOpenStockOpname(null) },
                                     onDiscard = onDiscardStockOpnameDraft,
                                     tagPrefix = "inv_opname_draft_banner"
+                                )
+                            }
+                        }
+                    }
+                    if (canCreatePo && purchaseDraftSummary != null) {
+                        item(key = "inv_purchase_draft_banner_stock") {
+                            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                DraftResumeBanner(
+                                    summary = purchaseDraftSummary,
+                                    onResume = onResumePurchaseDraft,
+                                    onDiscard = onDiscardPurchaseDraft,
+                                    tagPrefix = "inv_purchase_draft_banner"
                                 )
                             }
                         }
@@ -663,6 +680,16 @@ fun InventoryScreen(
 
             InventorySubTab.RESTOCK_PO -> {
                 Column(modifier = Modifier.fillMaxSize()) {
+                    if (canCreatePo && purchaseDraftSummary != null) {
+                        Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp)) {
+                            DraftResumeBanner(
+                                summary = purchaseDraftSummary,
+                                onResume = onResumePurchaseDraft,
+                                onDiscard = onDiscardPurchaseDraft,
+                                tagPrefix = "inv_purchase_draft_banner"
+                            )
+                        }
+                    }
                     Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp)) {
                         InventoryPivotTabs(
                             activeTab = activeTab,
@@ -672,6 +699,8 @@ fun InventoryScreen(
                     RestockPoTabContent(
                         waitingPos = waitingPos,
                         criticalCount = unreceivedCriticalSuggestions.size,
+                        canCreatePo = canCreatePo,
+                        onCreatePo = onCreateNewPo,
                         onOpenCriticalSuggestions = {
                             if (state.lowStockSuggestions.isEmpty() && !state.isLowStockSuggestionsLoading) {
                                 onLoadLowStockSuggestions()
@@ -690,6 +719,16 @@ fun InventoryScreen(
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 104.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (canCreatePo && purchaseDraftSummary != null) {
+                        item(key = "inv_purchase_draft_banner_branch") {
+                            DraftResumeBanner(
+                                summary = purchaseDraftSummary,
+                                onResume = onResumePurchaseDraft,
+                                onDiscard = onDiscardPurchaseDraft,
+                                tagPrefix = "inv_purchase_draft_banner"
+                            )
+                        }
+                    }
                     item(key = "inv_pivot_tabs_branch") {
                         InventoryPivotTabs(
                             activeTab = activeTab,
@@ -939,6 +978,10 @@ fun InventoryScreen(
                 onCreatePoDraft = { picked ->
                     showRestockSuggestionSheet = false
                     onCreatePoDraftFromRestock(picked)
+                },
+                onCreateDirectPurchase = { picked ->
+                    showRestockSuggestionSheet = false
+                    onCreateDirectPurchaseFromRestock(picked)
                 },
                 onBack = { showRestockSuggestionSheet = false }
             )

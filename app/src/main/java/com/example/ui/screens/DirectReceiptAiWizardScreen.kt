@@ -104,7 +104,8 @@ fun DirectReceiptAiWizardScreen(
     onDismissAiBanner: () -> Unit,
     onRequestExit: () -> Unit,
     onSaveDraftAndExit: (() -> Unit)?,
-    onSubmit: (GoodsReceiptDraft) -> Unit
+    onSubmit: (GoodsReceiptDraft) -> Unit,
+    onProceedToUnifiedForm: ((GoodsReceiptDraft) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val colors = FluentTheme.colors
@@ -144,7 +145,7 @@ fun DirectReceiptAiWizardScreen(
         }
     }
 
-    // Auto-advance cerdas saat ekstraksi AI selesai pada Langkah 1
+    // Auto-advance cerdas saat ekstraksi AI selesai pada Langkah 1 (termasuk pemasok, item, qty & harga)
     LaunchedEffect(isAiScanning, draft.lines.size, draft.supplier.effectiveName) {
         if (isAiScanning) {
             wasScanning = true
@@ -153,8 +154,12 @@ fun DirectReceiptAiWizardScreen(
             if (activeStep == DirectReceiptStep.CAPTURE &&
                 (draft.lines.isNotEmpty() || draft.supplier.effectiveName.isNotBlank())
             ) {
-                activeStep = DirectReceiptStep.SUPPLIER
                 stepValidationError = null
+                if (onProceedToUnifiedForm != null) {
+                    onProceedToUnifiedForm(draft)
+                } else {
+                    activeStep = DirectReceiptStep.SUPPLIER
+                }
             }
         }
     }
@@ -407,7 +412,13 @@ fun DirectReceiptAiWizardScreen(
     val handleNextStep = {
         stepValidationError = null
         when (activeStep) {
-            DirectReceiptStep.CAPTURE -> activeStep = DirectReceiptStep.SUPPLIER
+            DirectReceiptStep.CAPTURE -> {
+                if (onProceedToUnifiedForm != null && (draft.lines.isNotEmpty() || draft.supplier.effectiveName.isNotBlank())) {
+                    onProceedToUnifiedForm(draft)
+                } else {
+                    activeStep = DirectReceiptStep.SUPPLIER
+                }
+            }
             DirectReceiptStep.SUPPLIER -> {
                 if (draft.supplier.effectiveName.isBlank()) {
                     stepValidationError = "Pilih pemasok dari daftar atau isi nama pemasok baru terlebih dahulu."

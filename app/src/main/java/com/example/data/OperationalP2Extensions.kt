@@ -1,8 +1,11 @@
 package com.example.data
 
 import com.example.data.api.ApiResult
+import com.example.data.api.ConsignmentReceiveRequest
+import com.example.data.api.ConsignmentReturnRequest
 import com.example.data.api.ConsignmentRow
 import com.example.data.api.ConsignmentSettleRequest
+import com.example.data.api.ConsignmentSettlementHistoryRow
 import com.example.data.api.FlexibleJson
 import com.example.data.api.ItemHistoryReportRow
 import com.example.data.api.LoyaltyRedemptionRow
@@ -145,16 +148,28 @@ suspend fun OperationalRepository.updateGiroRemote(
 }
 
 suspend fun OperationalRepository.fetchConsignments(
-    supplier: String? = null
+    supplier: String? = null,
+    from: String? = null,
+    to: String? = null
 ): ApiResult<List<ConsignmentRow>> = withContext(Dispatchers.Default) {
-    val clean = supplier?.trim()?.ifBlank { null }
-    val res = safeJsonCall { apiClient.api.getConsignments(clean) }
+    val cleanSup = supplier?.trim()?.ifBlank { null }
+    val cleanFrom = from?.trim()?.ifBlank { null }
+    val cleanTo = to?.trim()?.ifBlank { null }
+    val res = safeJsonCall { apiClient.api.getConsignments(cleanSup, cleanFrom, cleanTo) }
     when (res) {
         is ApiResult.Success -> {
             val rows = FlexibleJson.extractArray(res.data, "items", "consignments", "barang", "data").map { n ->
                 val stok = n.dbl("STOK", "stok", "STOK_AKHIR", "stokAkhir", "qty", default = 0.0)
                 val harga = n.lng("HRG_BELI", "hargaBeli", "hrgBeli", "HARGA_BELI", default = 0L)
                 val nilai = n.lng("NILAI_STOK", "nilaiStok", default = (stok * harga).toLong())
+                val qtyTerjual = n.dbl("QTY_TERJUAL", "qtyTerjual", default = 0.0)
+                val nilaiTerjual = n.lng("NILAI_TERJUAL", "nilaiTerjual", default = 0L)
+                val hakPemasok = n.lng(
+                    "HAK_PEMASOK",
+                    "hakPemasok",
+                    default = (qtyTerjual.coerceAtLeast(0.0) * harga).toLong()
+                )
+                val sudahDibayar = n.lng("SUDAH_DIBAYAR", "sudahDibayar", default = 0L)
                 ConsignmentRow(
                     kodeBarang = n.str("KODE_BARANG", "kodeBarang", "kode", default = "-"),
                     namaBarang = n.str("NAMA_BARANG", "namaBarang", "nama", default = "-"),
@@ -163,7 +178,13 @@ suspend fun OperationalRepository.fetchConsignments(
                     stok = stok,
                     satuan = n.str("SATUAN", "satuan", default = "PCS"),
                     hargaBeli = harga,
-                    nilaiStok = nilai
+                    nilaiStok = nilai,
+                    qtyTerjual = qtyTerjual,
+                    nilaiTerjual = nilaiTerjual,
+                    hakPemasok = hakPemasok,
+                    sudahDibayar = sudahDibayar,
+                    periodeFrom = n.isoDate("PERIODE_FROM", "periodeFrom", default = cleanFrom.orEmpty()),
+                    periodeTo = n.isoDate("PERIODE_TO", "periodeTo", default = cleanTo.orEmpty())
                 )
             }
             ApiResult.Success(rows)
@@ -174,10 +195,89 @@ suspend fun OperationalRepository.fetchConsignments(
     }
 }
 
+suspend fun OperationalRepository.fetchConsignmentSettlements(
+    supplier: String? = null,
+    from: String? = null,
+    to: String? = null
+): ApiResult<List<ConsignmentSettlementHistoryRow>> = withContext(Dispatchers.Default) {
+    val res = safeJsonCall {
+        apiClient.api.getConsignmentSettlements(
+            supplier = supplier?.trim()?.ifBlank { null },
+            from = from?.trim()?.ifBlank { null },
+            to = to?.trim()?.ifBlank { null }
+        )
+    }
+    when (res) {
+        is ApiResult.Success -> {
+            val rows = FlexibleJson.extractArray(res.data, "items", "settlements", "rows", "data").map { n ->
+                ConsignmentSettlementHistoryRow(
+                    notrans = n.str("NOTRANS", "noTrans", "notrans", default = "-"),
+                    tgl = n.isoDate("TGL", "tgl", "tanggal", default = "-"),
+                    kodePemasok = n.str("KODE_PEMASOK", "kodePemasok", default = ""),
+                    namaPemasok = n.str("NAMA_PEMASOK", "namaPemasok", default = "-"),
+                    kelompokKas = n.str("KELOMPOK_KAS", "kelompokKas", "kelompok", default = "-"),
+                    keterangan = n.str("KETERANGAN", "keterangan", default = ""),
+                    nominal = n.lng("NOMINAL", "nominal", default = 0L),
+                    namaKaryawan = n.str("NAMA_KARYAWAN", "namaKaryawan", "operator", default = "-")
+                )
+            }
+            ApiResult.Success(rows)
+        }
+        is ApiResult.Unauthorized -> res
+        is ApiResult.HttpError -> res
+        is ApiResult.NetworkError -> res
+    }
+}
+
+suspend fun OperationalRepository.receiveConsignment(
+    req: ConsignmentReceiveRequest
+): ApiResult<String> = safeJsonCall {
+    apiClient.api.receiveConsignment(req)
+}
+
+suspend fun OperationalRepository.returnConsignment(
+    req: ConsignmentReturnRequest
+): ApiResult<String> = safeJsonCall {
+    apiClient.api.returnConsignment(req)
+}
+
 suspend fun OperationalRepository.settleConsignment(
     req: ConsignmentSettleRequest
 ): ApiResult<String> = safeJsonCall {
     apiClient.api.settleConsignment(req)
+}
+
+suspend fun OperationalRepository.downloadConsignmentSalesPdf(
+    cacheDir: java.io.File,
+    from: String? = null,
+    to: String? = null,
+    supplierCode: String? = null,
+    query: String? = null
+): ApiResult<java.io.File> = withContext(Dispatchers.IO) {
+    try {
+        val resp = apiClient.api.getConsignmentSalesPdf(
+            from = from?.trim()?.ifBlank { null },
+            to = to?.trim()?.ifBlank { null },
+            divisi = supplierCode?.trim()?.ifBlank { null },
+            q = query?.trim()?.ifBlank { null },
+            download = false
+        )
+        if (resp.code() == 401) {
+            return@withContext ApiResult.Unauthorized("Sesi berakhir. Silakan login ulang.")
+        }
+        if (!resp.isSuccessful) {
+            return@withContext ApiResult.HttpError(resp.code(), "Gagal mengunduh PDF konsinyasi (HTTP ${resp.code()}).")
+        }
+        val body = resp.body() ?: return@withContext ApiResult.HttpError(500, "Respons PDF kosong.")
+        val reportsDir = java.io.File(cacheDir, "reports").apply { mkdirs() }
+        val outFile = java.io.File(reportsDir, "laporan_konsinyasi_${System.currentTimeMillis()}.pdf")
+        body.byteStream().use { input ->
+            outFile.outputStream().use { output -> input.copyTo(output) }
+        }
+        ApiResult.Success(outFile)
+    } catch (e: Exception) {
+        ApiResult.NetworkError(e.message ?: "Gagal terhubung ke server PDF.")
+    }
 }
 
 // ─── Inventory History & Branch Mutation Receive (P2) ────────────────────────

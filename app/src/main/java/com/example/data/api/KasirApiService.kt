@@ -469,7 +469,26 @@ interface KasirApiService {
 
     @GET("api/purchasing/consignments")
     suspend fun getConsignments(
-        @Query("supplier") supplier: String? = null
+        @Query("supplier") supplier: String? = null,
+        @Query("from") from: String? = null,
+        @Query("to") to: String? = null
+    ): Response<ResponseBody>
+
+    @GET("api/purchasing/consignments/settlements")
+    suspend fun getConsignmentSettlements(
+        @Query("supplier") supplier: String? = null,
+        @Query("from") from: String? = null,
+        @Query("to") to: String? = null
+    ): Response<ResponseBody>
+
+    @POST("api/purchasing/consignments/receive")
+    suspend fun receiveConsignment(
+        @Body request: ConsignmentReceiveRequest
+    ): Response<ResponseBody>
+
+    @POST("api/purchasing/consignments/return")
+    suspend fun returnConsignment(
+        @Body request: ConsignmentReturnRequest
     ): Response<ResponseBody>
 
     @POST("api/purchasing/consignments/settle")
@@ -812,6 +831,16 @@ interface KasirApiService {
         @Query("sortBy") sortBy: String? = null,
         @Query("sortDir") sortDir: String? = null,
         @Query("refresh") refresh: Boolean = false,
+        @Query("download") download: Boolean = false
+    ): Response<ResponseBody>
+
+    @Streaming
+    @GET("api/reports/pdf/consignment-sales")
+    suspend fun getConsignmentSalesPdf(
+        @Query("from") from: String? = null,
+        @Query("to") to: String? = null,
+        @Query("divisi") divisi: String? = null,
+        @Query("q") q: String? = null,
         @Query("download") download: Boolean = false
     ): Response<ResponseBody>
 }

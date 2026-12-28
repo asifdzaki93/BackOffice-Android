@@ -15,37 +15,105 @@ import com.example.data.ai.ReceiptMultiPageMerger
 import com.example.data.ai.ReceiptPageEntry
 import com.example.data.ai.ReceiptPageStatus
 import com.example.data.ai.ReceiptParseOutcome
+import com.example.data.ai.mergeCatalogSelectionIntoDraft
+import com.example.ui.screens.CommittedPurchaseReceipt
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-internal fun MainViewModel.openPoGoodsReceiptImpl(po: PurchaseOrderEntity) {
-    viewModelScope.launch {
-        val draft = repository.buildGoodsReceiptDraftFromPo(po, items.value, suppliers.value)
-        val origin = currentUiState.destination.takeIf { it != AppDestination.GOODS_RECEIPT_EDITOR } ?: AppDestination.PURCHASING
-        prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(draft))
+sealed interface PendingCartReplacement {
+    data class Po(val po: PurchaseOrderEntity) : PendingCartReplacement
+    data object AiReceipt : PendingCartReplacement
+}
+
+internal fun MainViewModel.openPoGoodsReceiptImpl(po: PurchaseOrderEntity, forceReplace: Boolean = false) {
+    val existing = currentUiState.activeGoodsReceiptDraft
+    val hasDifferentActiveCart = !forceReplace &&
+        existing != null &&
+        existing.activeLines.isNotEmpty() &&
+        existing.poNumber != po.poNumber
+    if (hasDifferentActiveCart) {
         updateUiState {
             it.copy(
-                isAiScanningReceipt = false,
-                aiScanStatusBanner = null,
-                aiScanNeedsConfig = false,
-                goodsReceiptSubmitStep = null,
-                goodsReceiptSubmitError = null,
                 activeSheet = null,
-                activeFilterDrawer = null,
-                activeGoodsReceiptDraft = draft,
-                goodsReceiptOriginDestination = origin,
-                destination = AppDestination.GOODS_RECEIPT_EDITOR
+                pendingCartReplacement = PendingCartReplacement.Po(po)
             )
+        }
+        return
+    }
+    val origin = currentUiState.destination.takeIf {
+        it != AppDestination.GOODS_RECEIPT_EDITOR && it != AppDestination.DIRECT_PURCHASE_PICKER
+    } ?: AppDestination.PURCHASING
+    // Tutup sheet & tampilkan loading instan agar klik Terima Barang bebas ANR
+    updateUiState {
+        it.copy(
+            activeSheet = null,
+            activeFilterDrawer = null,
+            pendingCartReplacement = null,
+            lastCommittedReceipt = null,
+            isPreparingCart = true,
+            goodsReceiptSubmitStep = null,
+            goodsReceiptSubmitError = null
+        )
+    }
+    viewModelScope.launch {
+        try {
+            val draft = repository.buildGoodsReceiptDraftFromPo(po, items.value, suppliers.value)
+            val encoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                LocalDraftCodec.encodeGoodsReceiptDraft(draft)
+            }
+            prefsStore.saveGoodsReceiptDraftJson(encoded)
+            updateUiState {
+                it.copy(
+                    isPreparingCart = false,
+                    isAiScanningReceipt = false,
+                    aiScanStatusBanner = null,
+                    aiScanNeedsConfig = false,
+                    goodsReceiptSubmitStep = null,
+                    goodsReceiptSubmitError = null,
+                    activeSheet = null,
+                    activeFilterDrawer = null,
+                    activeGoodsReceiptDraft = draft,
+                    goodsReceiptOriginDestination = origin,
+                    directPickerAutoLaunchedFromEmptyForm = false,
+                    goodsReceiptAiCompletedToForm = false,
+                    destination = AppDestination.GOODS_RECEIPT_EDITOR
+                )
+            }
+        } catch (e: Exception) {
+            updateUiState { it.copy(isPreparingCart = false) }
+            showToast(e.message ?: "Gagal menyiapkan item PO ke Cart.", isWarning = true)
         }
     }
 }
 
-internal fun MainViewModel.openDirectReceiptAiDrawerImpl() {
+internal fun MainViewModel.openDirectReceiptAiDrawerImpl(forceReplace: Boolean = false) {
+    val existing = currentUiState.activeGoodsReceiptDraft
+    val hasActiveCart = !forceReplace &&
+        existing != null &&
+        existing.activeLines.isNotEmpty() &&
+        existing.source != GoodsReceiptSource.DIRECT_RECEIPT_AI
+    if (hasActiveCart) {
+        updateUiState {
+            it.copy(
+                activeSheet = null,
+                pendingCartReplacement = PendingCartReplacement.AiReceipt
+            )
+        }
+        return
+    }
     val draft = repository.buildEmptyDirectReceiptDraft(suppliers.value)
-    val origin = currentUiState.destination.takeIf { it != AppDestination.GOODS_RECEIPT_EDITOR } ?: AppDestination.PURCHASING
+    val origin = currentUiState.destination.takeIf {
+        it != AppDestination.GOODS_RECEIPT_EDITOR && it != AppDestination.DIRECT_PURCHASE_PICKER
+    } ?: AppDestination.PURCHASING
     updateUiState {
         it.copy(
+            isPreparingCart = false,
+            pendingCartReplacement = null,
+            lastCommittedReceipt = null,
             isAiScanningReceipt = false,
             aiScanStatusBanner = null,
             aiScanNeedsConfig = false,
@@ -55,6 +123,230 @@ internal fun MainViewModel.openDirectReceiptAiDrawerImpl() {
             activeFilterDrawer = null,
             activeGoodsReceiptDraft = draft,
             goodsReceiptOriginDestination = origin,
+            directPickerAutoLaunchedFromEmptyForm = false,
+            goodsReceiptAiCompletedToForm = false,
+            destination = AppDestination.GOODS_RECEIPT_EDITOR
+        )
+    }
+}
+
+internal fun MainViewModel.confirmReplaceCartImpl(saveCurrentDraft: Boolean) {
+    val pending = currentUiState.pendingCartReplacement ?: return
+    val currentDraft = currentUiState.activeGoodsReceiptDraft
+    viewModelScope.launch {
+        if (saveCurrentDraft && currentDraft != null) {
+            val encoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                LocalDraftCodec.encodeGoodsReceiptDraft(currentDraft)
+            }
+            prefsStore.saveGoodsReceiptDraftJson(encoded)
+            showToast("Draf Cart sebelumnya disimpan.")
+        }
+        updateUiState { it.copy(pendingCartReplacement = null) }
+        when (pending) {
+            is PendingCartReplacement.Po -> openPoGoodsReceiptImpl(pending.po, forceReplace = true)
+            is PendingCartReplacement.AiReceipt -> openDirectReceiptAiDrawerImpl(forceReplace = true)
+        }
+    }
+}
+
+internal fun MainViewModel.dismissReplaceCartImpl() {
+    updateUiState { it.copy(pendingCartReplacement = null) }
+}
+
+internal fun MainViewModel.openDirectManualPurchaseImpl(
+    selectedItems: List<Pair<com.example.data.MasterItemEntity, Int>>,
+    initialSupplierName: String = "",
+    priceOverrides: Map<String, Long> = emptyMap(),
+    originOverride: AppDestination? = null
+) {
+    updateUiState { it.copy(isPreparingCart = true) }
+    viewModelScope.launch {
+        try {
+            val draft = repository.buildDirectManualReceiptDraft(
+                selectedItems = selectedItems,
+                suppliers = suppliers.value,
+                initialSupplierName = initialSupplierName,
+                priceOverrides = priceOverrides
+            )
+            val origin = originOverride ?: currentUiState.destination.takeIf {
+                it != AppDestination.GOODS_RECEIPT_EDITOR && it != AppDestination.DIRECT_PURCHASE_PICKER
+            } ?: AppDestination.PURCHASING
+            val encoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                LocalDraftCodec.encodeGoodsReceiptDraft(draft)
+            }
+            prefsStore.saveGoodsReceiptDraftJson(encoded)
+            updateUiState {
+                it.copy(
+                    isPreparingCart = false,
+                    isAiScanningReceipt = false,
+                    aiScanStatusBanner = null,
+                    aiScanNeedsConfig = false,
+                    goodsReceiptSubmitStep = null,
+                    goodsReceiptSubmitError = null,
+                    activeSheet = null,
+                    activeFilterDrawer = null,
+                    activeGoodsReceiptDraft = draft,
+                    goodsReceiptOriginDestination = origin,
+                    directPickerAutoLaunchedFromEmptyForm = false,
+                    goodsReceiptAiCompletedToForm = false,
+                    destination = AppDestination.GOODS_RECEIPT_EDITOR
+                )
+            }
+        } catch (e: Exception) {
+            updateUiState { it.copy(isPreparingCart = false) }
+            showToast(e.message ?: "Gagal menyiapkan Cart pembelian.", isWarning = true)
+        }
+    }
+}
+
+internal fun MainViewModel.openDirectManualFormEntryImpl() {
+    viewModelScope.launch {
+        val emptyDraft = repository.buildDirectManualReceiptDraft(
+            selectedItems = emptyList(),
+            suppliers = suppliers.value,
+            initialSupplierName = ""
+        )
+        val origin = currentUiState.destination.takeIf {
+            it != AppDestination.GOODS_RECEIPT_EDITOR && it != AppDestination.DIRECT_PURCHASE_PICKER
+        } ?: AppDestination.PURCHASING
+        updateUiState {
+            it.copy(
+                isPreparingCart = false,
+                lastCommittedReceipt = null,
+                isAiScanningReceipt = false,
+                aiScanStatusBanner = null,
+                aiScanNeedsConfig = false,
+                goodsReceiptSubmitStep = null,
+                goodsReceiptSubmitError = null,
+                activeSheet = null,
+                activeFilterDrawer = null,
+                activeGoodsReceiptDraft = emptyDraft,
+                goodsReceiptOriginDestination = origin,
+                goodsReceiptAiCompletedToForm = false,
+                directPickerAutoLaunchedFromEmptyForm = true,
+                destination = AppDestination.DIRECT_PURCHASE_PICKER
+            )
+        }
+    }
+}
+
+internal fun MainViewModel.openCatalogPickerFromDraftImpl() {
+    updateUiState {
+        it.copy(
+            directPickerAutoLaunchedFromEmptyForm = false,
+            destination = AppDestination.DIRECT_PURCHASE_PICKER
+        )
+    }
+}
+
+internal fun MainViewModel.applyCatalogSelectionToDraftImpl(
+    selectedItems: List<Pair<com.example.data.MasterItemEntity, Int>>,
+    preferredSupplier: String = ""
+) {
+    updateUiState { it.copy(isPreparingCart = true) }
+    viewModelScope.launch {
+        try {
+            val current = currentUiState.activeGoodsReceiptDraft
+            val existingIds = current?.lines?.mapNotNull { it.matchedItemId }?.toSet().orEmpty()
+            val newlyAddedIds = selectedItems.map { it.first.id }.filterNot { it in existingIds }.distinct()
+            val priceOverrides = if (newlyAddedIds.isNotEmpty()) {
+                val serverPrices = runCatching { repository.fetchLastPurchasePrices(codes = newlyAddedIds) }
+                    .getOrDefault(emptyMap())
+                serverPrices.mapNotNull { (code, row) ->
+                    row.effectiveUnitPrice.takeIf { it > 0L }?.let { code to it }
+                }.toMap()
+            } else {
+                emptyMap()
+            }
+
+            val updatedDraft = if (current == null) {
+                repository.buildDirectManualReceiptDraft(
+                    selectedItems = selectedItems,
+                    suppliers = suppliers.value,
+                    initialSupplierName = preferredSupplier,
+                    priceOverrides = priceOverrides
+                )
+            } else {
+                mergeCatalogSelectionIntoDraft(
+                    draft = current,
+                    selectedItems = selectedItems,
+                    preferredSupplier = preferredSupplier,
+                    suppliers = suppliers.value,
+                    priceOverrides = priceOverrides
+                )
+            }
+
+            val encoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                LocalDraftCodec.encodeGoodsReceiptDraft(updatedDraft)
+            }
+            prefsStore.saveGoodsReceiptDraftJson(encoded)
+            updateUiState {
+                it.copy(
+                    isPreparingCart = false,
+                    activeGoodsReceiptDraft = updatedDraft,
+                    directPickerAutoLaunchedFromEmptyForm = false,
+                    goodsReceiptSubmitError = null,
+                    destination = AppDestination.GOODS_RECEIPT_EDITOR
+                )
+            }
+        } catch (e: Exception) {
+            updateUiState { it.copy(isPreparingCart = false) }
+            showToast(e.message ?: "Gagal memperbarui Cart.", isWarning = true)
+        }
+    }
+}
+
+internal fun MainViewModel.backFromDirectPurchasePickerImpl() {
+    val draft = currentUiState.activeGoodsReceiptDraft
+    val autoEmpty = currentUiState.directPickerAutoLaunchedFromEmptyForm &&
+        (draft == null || draft.lines.isEmpty())
+    if (autoEmpty) {
+        updateUiState {
+            it.copy(
+                activeGoodsReceiptDraft = null,
+                directPickerAutoLaunchedFromEmptyForm = false,
+                goodsReceiptAiCompletedToForm = false,
+                destination = it.goodsReceiptOriginDestination
+            )
+        }
+    } else if (draft != null) {
+        updateUiState {
+            it.copy(
+                directPickerAutoLaunchedFromEmptyForm = false,
+                destination = AppDestination.GOODS_RECEIPT_EDITOR
+            )
+        }
+    } else {
+        updateUiState {
+            it.copy(
+                directPickerAutoLaunchedFromEmptyForm = false,
+                destination = AppDestination.PURCHASING
+            )
+        }
+    }
+}
+
+internal fun MainViewModel.proceedAiDraftToUnifiedFormImpl(draft: GoodsReceiptDraft) {
+    viewModelScope.launch {
+        val encoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            LocalDraftCodec.encodeGoodsReceiptDraft(draft)
+        }
+        prefsStore.saveGoodsReceiptDraftJson(encoded)
+    }
+    updateUiState {
+        it.copy(
+            activeGoodsReceiptDraft = draft,
+            goodsReceiptAiCompletedToForm = true,
+            goodsReceiptSubmitError = null,
+            destination = AppDestination.GOODS_RECEIPT_EDITOR
+        )
+    }
+}
+
+internal fun MainViewModel.reopenAiCaptureForActiveDraftImpl() {
+    updateUiState {
+        it.copy(
+            goodsReceiptAiCompletedToForm = false,
             destination = AppDestination.GOODS_RECEIPT_EDITOR
         )
     }
@@ -74,6 +366,8 @@ internal fun MainViewModel.resumeGoodsReceiptDraftImpl() {
             activeFilterDrawer = null,
             activeGoodsReceiptDraft = draft,
             goodsReceiptOriginDestination = origin,
+            directPickerAutoLaunchedFromEmptyForm = false,
+            goodsReceiptAiCompletedToForm = false,
             destination = AppDestination.GOODS_RECEIPT_EDITOR
         )
     }
@@ -83,7 +377,13 @@ internal fun MainViewModel.clearGoodsReceiptDraftImpl() {
     viewModelScope.launch {
         prefsStore.saveGoodsReceiptDraftJson("")
     }
-    updateUiState { it.copy(activeGoodsReceiptDraft = null) }
+    updateUiState {
+        it.copy(
+            activeGoodsReceiptDraft = null,
+            directPickerAutoLaunchedFromEmptyForm = false,
+            goodsReceiptAiCompletedToForm = false
+        )
+    }
 }
 
 internal fun MainViewModel.closeGoodsReceiptEditorImpl(saveDraft: Boolean) {
@@ -102,6 +402,8 @@ internal fun MainViewModel.closeGoodsReceiptEditorImpl(saveDraft: Boolean) {
             activeSheet = null,
             goodsReceiptSubmitError = null,
             goodsReceiptSubmitStep = null,
+            directPickerAutoLaunchedFromEmptyForm = false,
+            goodsReceiptAiCompletedToForm = false,
             activeGoodsReceiptDraft = if (saveDraft) currentDraft else null,
             destination = origin
         )
@@ -527,19 +829,83 @@ internal fun MainViewModel.submitGoodsReceiptDraftImpl(draft: GoodsReceiptDraft)
             return@launch
         }
         prefsStore.saveGoodsReceiptDraftJson("")
-        val origin = currentUiState.goodsReceiptOriginDestination
+        val activeLines = detailed.updatedDraft.activeLines
+        val subtotal = detailed.updatedDraft.grossSubtotalFor(ReceiptMode.ACTUAL)
+        val totalDiscount = detailed.updatedDraft.discount + detailed.updatedDraft.totalLineDiscount
+        val grandTotal = detailed.updatedDraft.grandTotalFor(ReceiptMode.ACTUAL)
+        val isTempo = !PurchaseOrderEntity.isImmediateCashOrNonDebtMethod(detailed.updatedDraft.paymentMethod)
+        val paidAmount = detailed.updatedDraft.paidAmountText.toLongOrNull()
+            ?: if (!isTempo) grandTotal else 0L
+        val changeOrDebt = if (isTempo) {
+            (grandTotal - paidAmount).coerceAtLeast(0L)
+        } else {
+            (paidAmount - grandTotal).coerceAtLeast(0L)
+        }
+        val docLabel = detailed.committedPoNumber.ifBlank {
+            draft.poNumber.ifBlank { draft.invoiceNumber.ifBlank { "BL-${System.currentTimeMillis() % 100000}" } }
+        }
+        val matchedSup = suppliers.value.firstOrNull { sup ->
+            sup.id == detailed.updatedDraft.supplier.matchedSupplierId ||
+                sup.name.equals(detailed.updatedDraft.supplier.effectiveName, ignoreCase = true)
+        }
+        val nowLabel = SimpleDateFormat("dd MMM yyyy • HH:mm", Locale("id", "ID")).format(Date())
+        val itemsSummaryEncoded = activeLines.joinToString("||") { line ->
+            val unitPrice = line.actualUnitPrice ?: line.estimatedUnitPrice ?: 0L
+            com.example.data.TransactionLineItem.encode(
+                qty = line.qty,
+                name = line.displayName,
+                unitPrice = unitPrice,
+                lineTotal = line.lineTotal(ReceiptMode.ACTUAL)
+            )
+        }
+        val previewNames = activeLines.take(4).joinToString(", ") { it.displayName }.let { base ->
+            if (activeLines.size > 4) "$base, +${activeLines.size - 4} lainnya" else base
+        }
+        val poSnapshot = PurchaseOrderEntity(
+            poNumber = docLabel,
+            supplier = detailed.updatedDraft.supplier.effectiveName.ifBlank { "-" },
+            warehouse = detailed.updatedDraft.warehouse.ifBlank { "Gudang Utama" },
+            eta = "Diterima",
+            dateIso = detailed.updatedDraft.invoiceDateIso.ifBlank {
+                SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            },
+            dueDateIso = detailed.updatedDraft.dueDateIso,
+            paymentMethod = detailed.updatedDraft.paymentMethod.ifBlank { "Tunai" },
+            notes = detailed.updatedDraft.notes,
+            total = grandTotal,
+            paidAmount = paidAmount.coerceAtMost(grandTotal),
+            status = "Diterima",
+            itemsSummary = itemsSummaryEncoded
+        )
+        val receiptSnapshot = CommittedPurchaseReceipt(
+            documentNumber = docLabel,
+            timestampLabel = nowLabel,
+            supplierName = poSnapshot.supplier,
+            supplierWhatsapp = matchedSup?.whatsapp.orEmpty(),
+            warehouse = poSnapshot.warehouse,
+            paymentMethod = poSnapshot.paymentMethod,
+            isTempo = isTempo,
+            subtotal = subtotal,
+            discount = totalDiscount,
+            otherCost = detailed.updatedDraft.otherCost,
+            totalAmount = grandTotal,
+            paidAmount = paidAmount,
+            changeOrDebtAmount = changeOrDebt,
+            itemCount = activeLines.size,
+            totalQty = activeLines.sumOf { it.qty.coerceAtLeast(0) },
+            itemNamesPreview = previewNames,
+            poSnapshot = poSnapshot
+        )
         updateUiState {
             it.copy(
                 isBulkBusy = false,
                 goodsReceiptSubmitStep = null,
                 goodsReceiptSubmitError = null,
                 activeGoodsReceiptDraft = null,
+                lastCommittedReceipt = receiptSnapshot,
                 activeSheet = null,
-                destination = if (it.destination == AppDestination.GOODS_RECEIPT_EDITOR) origin else it.destination
+                destination = AppDestination.GOODS_RECEIPT_EDITOR
             )
-        }
-        val docLabel = detailed.committedPoNumber.ifBlank {
-            draft.poNumber.ifBlank { draft.invoiceNumber.ifBlank { "Beli Langsung" } }
         }
         val extras = buildList {
             if (detailed.createdSupplierCount > 0) add("+${detailed.createdSupplierCount} pemasok")
@@ -554,4 +920,30 @@ internal fun MainViewModel.submitGoodsReceiptDraftImpl(draft: GoodsReceiptDraft)
             triggerSync(silent = true)
         }
     }
+}
+
+internal fun MainViewModel.dismissCommittedReceiptImpl() {
+    val origin = currentUiState.goodsReceiptOriginDestination
+    updateUiState {
+        it.copy(
+            lastCommittedReceipt = null,
+            activeGoodsReceiptDraft = null,
+            goodsReceiptAiCompletedToForm = false,
+            directPickerAutoLaunchedFromEmptyForm = false,
+            destination = origin
+        )
+    }
+}
+
+internal fun MainViewModel.startNewPurchaseAfterReceiptImpl() {
+    updateUiState {
+        it.copy(
+            lastCommittedReceipt = null,
+            activeGoodsReceiptDraft = null,
+            goodsReceiptAiCompletedToForm = false,
+            directPickerAutoLaunchedFromEmptyForm = false,
+            goodsReceiptOriginDestination = AppDestination.PURCHASING
+        )
+    }
+    openDirectManualFormEntryImpl()
 }

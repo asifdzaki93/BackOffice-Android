@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,14 +21,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
@@ -44,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.DraftBannerSummary
 import com.example.data.PurchaseOrderEntity
 import com.example.data.TransactionReturnEntity
+import com.example.data.api.ConsignmentRow
+import com.example.data.api.ConsignmentSettleRequest
 import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
 import com.example.ui.MainUiState
@@ -67,6 +74,29 @@ import com.example.ui.components.fluentSelectableCardBorder
 import com.example.ui.components.selectableGroupedItems
 import com.example.ui.theme.FluentTheme
 
+enum class PurchaseDocFilter(val label: String) {
+    ALL("Semua"),
+    ORDER("Order"),
+    PURCHASE("Pembelian")
+}
+
+internal fun isAiDirectPurchaseDoc(po: PurchaseOrderEntity): Boolean =
+    po.poNumber.startsWith("BL-AI", ignoreCase = true) ||
+        po.notes.contains("[AI]", ignoreCase = true)
+
+internal fun matchesPurchaseDocFilter(po: PurchaseOrderEntity, filter: PurchaseDocFilter): Boolean = when (filter) {
+    PurchaseDocFilter.ALL -> true
+    PurchaseDocFilter.ORDER -> po.status != "Diterima"
+    PurchaseDocFilter.PURCHASE -> po.status == "Diterima"
+}
+
+internal fun purchaseDocBadgeLabel(po: PurchaseOrderEntity): String = when {
+    po.status != "Diterima" -> "Order • ${po.status}"
+    po.poNumber.startsWith("PO", ignoreCase = true) -> "Order → Pembelian"
+    isAiDirectPurchaseDoc(po) -> "Pembelian • AI"
+    else -> "Pembelian"
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PurchasingScreen(
@@ -86,19 +116,53 @@ fun PurchasingScreen(
     onLoadMorePurchases: () -> Unit = {},
     onContinueSearchScan: () -> Unit = {},
     onOpenAiReceipt: () -> Unit = {},
-    purchaseDraftSummary: DraftBannerSummary? = null,
-    onResumePurchaseDraft: () -> Unit = {},
-    onDiscardPurchaseDraft: () -> Unit = {},
     goodsReceiptDraftSummary: DraftBannerSummary? = null,
     onResumeGoodsReceiptDraft: () -> Unit = {},
     onDiscardGoodsReceiptDraft: () -> Unit = {},
-    onOpenGiroSheet: (() -> Unit)? = null,
-    onOpenConsignmentSheet: (() -> Unit)? = null,
+    consignments: List<ConsignmentRow> = emptyList(),
+    isConsignmentsLoading: Boolean = false,
+    consignmentError: String? = null,
+    isConsignmentSubmitting: Boolean = false,
+    onLoadConsignments: (supplier: String?) -> Unit = {},
+    onSettleConsignment: (ConsignmentSettleRequest, () -> Unit) -> Unit = { _, done -> done() },
+    catalogItems: List<com.example.data.MasterItemEntity> = emptyList(),
+    suppliers: List<com.example.data.SupplierEntity> = emptyList(),
+    consignmentSettlements: List<com.example.data.api.ConsignmentSettlementHistoryRow> = emptyList(),
+    isConsignmentSettlementsLoading: Boolean = false,
+    onLoadConsignmentSettlements: (supplier: String?) -> Unit = {},
+    onReceiveConsignment: ((com.example.data.api.ConsignmentReceiveRequest, () -> Unit) -> Unit)? = null,
+    onReturnConsignment: ((com.example.data.api.ConsignmentReturnRequest, () -> Unit) -> Unit)? = null,
+    onOpenConsignmentPdf: ((supplierCode: String?) -> Unit)? = null,
     isSyncing: Boolean = false
 ) {
-    BackHandler(enabled = uiState.isPoSelectionMode) {
-        onClearSelection()
+    var consignmentSearch by remember { mutableStateOf("") }
+    var consignmentFilter by remember { mutableStateOf(ConsignmentFilterState()) }
+    var showConsignmentFilterSheet by remember { mutableStateOf(false) }
+    var selectedConsignmentKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var settleTarget by remember { mutableStateOf<ConsignmentSettleTarget?>(null) }
+    var showConsignmentReceiveSheet by remember { mutableStateOf(false) }
+    var showConsignmentReturnSheet by remember { mutableStateOf(false) }
+    var showConsignmentHistorySheet by remember { mutableStateOf(false) }
+    var hasAutoLoadedConsignments by remember { mutableStateOf(false) }
+    var docFilter by remember { mutableStateOf(PurchaseDocFilter.ALL) }
+
+    val isConsignmentTab = uiState.purchasingTab == PurchasingTab.CONSIGNMENT
+
+    BackHandler(enabled = uiState.isPoSelectionMode || (isConsignmentTab && selectedConsignmentKeys.isNotEmpty())) {
+        if (isConsignmentTab && selectedConsignmentKeys.isNotEmpty()) {
+            selectedConsignmentKeys = emptySet()
+        } else {
+            onClearSelection()
+        }
     }
+
+    LaunchedEffect(uiState.purchasingTab) {
+        if (uiState.purchasingTab == PurchasingTab.CONSIGNMENT && !hasAutoLoadedConsignments && consignments.isEmpty() && !isConsignmentsLoading) {
+            hasAutoLoadedConsignments = true
+            onLoadConsignments(null)
+        }
+    }
+
     val colors = FluentTheme.colors
     val q = uiState.poSearch.trim().lowercase()
 
@@ -112,10 +176,11 @@ fun PurchasingScreen(
 
     // Filter Tab 1: Pembelian & PO (PO Menunggu tetap tampil lintas periode)
     val filteredPos = remember(
-        purchaseOrders, q, uiState.poPeriodFilter, uiState.poCustomFromIso, uiState.poCustomToIso,
+        purchaseOrders, q, docFilter, uiState.poPeriodFilter, uiState.poCustomFromIso, uiState.poCustomToIso,
         uiState.poSupplierFilter, uiState.poStatusFilter, uiState.poPaymentMethodFilter, uiState.poSortOption
     ) {
         val base = purchaseOrders.filter { p ->
+            matchesPurchaseDocFilter(p, docFilter) &&
             (p.status != "Diterima" || FilterDateUtils.matchesPeriod(
                 p.dateIso,
                 uiState.poPeriodFilter,
@@ -240,12 +305,135 @@ fun PurchasingScreen(
         )
     }
 
-    val openDebtBadge = remember(purchaseOrders) { purchaseOrders.count { it.remainingDebt > 0L } }
-    val subTabs = remember(totalPurchaseDocs, openDebtBadge, purchaseReturns.size) {
+    val consignmentQ = consignmentSearch.trim().lowercase()
+    val consignmentSupplierOptions = remember(consignments) {
+        listOf("Semua") + consignments
+            .map { it.namaPemasok.ifBlank { it.kodePemasok } }
+            .filter { it.isNotBlank() && it != "-" }
+            .distinct()
+            .sorted()
+    }
+    val filteredConsignments = remember(consignments, consignmentQ, consignmentFilter) {
+        val base = consignments.filter { r ->
+            val supName = r.namaPemasok.ifBlank { r.kodePemasok }
+            val supOk = consignmentFilter.supplier == "Semua" || supName.equals(consignmentFilter.supplier, ignoreCase = true)
+            val stockOk = when (consignmentFilter.stockFilter) {
+                ConsignmentStockFilter.ALL -> true
+                ConsignmentStockFilter.IN_STOCK -> r.stok > 0.0
+                ConsignmentStockFilter.OUT_OF_STOCK -> r.stok <= 0.0
+            }
+            val queryOk = consignmentQ.isEmpty() ||
+                r.kodeBarang.lowercase().contains(consignmentQ) ||
+                r.namaBarang.lowercase().contains(consignmentQ) ||
+                r.kodePemasok.lowercase().contains(consignmentQ) ||
+                r.namaPemasok.lowercase().contains(consignmentQ)
+            supOk && stockOk && queryOk
+        }
+        when (consignmentFilter.sort) {
+            ConsignmentSortOption.VALUE_DESC -> base.sortedWith(compareByDescending<ConsignmentRow> { it.nilaiStok }.thenBy { it.namaBarang.lowercase() })
+            ConsignmentSortOption.STOCK_DESC -> base.sortedWith(compareByDescending<ConsignmentRow> { it.stok }.thenBy { it.namaBarang.lowercase() })
+            ConsignmentSortOption.NAME_ASC -> base.sortedBy { it.namaBarang.lowercase() }
+            ConsignmentSortOption.SUPPLIER_ASC -> base.sortedWith(compareBy<ConsignmentRow> { it.namaPemasok.lowercase() }.thenBy { it.namaBarang.lowercase() })
+        }
+    }
+    val selectedConsignmentRows = remember(filteredConsignments, selectedConsignmentKeys) {
+        if (selectedConsignmentKeys.isEmpty()) emptyList()
+        else filteredConsignments.filter { consignmentRowKey(it) in selectedConsignmentKeys }
+    }
+
+    // 4 Kartu KPI khusus Konsinyasi (dihitung dari seluruh data konsinyasi, bukan hasil filter)
+    val consignmentKpiCards = remember(consignments, consignmentFilter, colors) {
+        val totalValue = consignments.sumOf { it.nilaiStok.coerceAtLeast(0L) }
+        val totalHak = consignments.sumOf { it.hakPemasok.coerceAtLeast(0L) }
+        val totalSisaHak = consignments.sumOf { it.sisaHak }.coerceAtLeast(0L)
+        val inStockRows = consignments.filter { it.stok > 0.0 }
+        val inStockValue = inStockRows.sumOf { it.nilaiStok.coerceAtLeast(0L) }
+        val outOfStockCount = consignments.count { it.stok <= 0.0 }
+        val distinctSuppliers = consignments
+            .map { it.namaPemasok.ifBlank { it.kodePemasok } }
+            .filter { it.isNotBlank() && it != "-" }
+            .distinct()
+            .size
+
         listOf(
-            TxSubTabSpec(PurchasingTab.RECEIPTS_PO, "Pembelian", totalPurchaseDocs),
+            TxKpiCardSpec(
+                title = "Nilai Titipan",
+                value = FormatUtils.formatRupiahCompact(totalValue),
+                subtitle = if (totalHak > 0L) {
+                    "Sisa hak ${FormatUtils.formatRupiahCompact(totalSisaHak)}"
+                } else {
+                    "${FormatUtils.formatNumber(consignments.size)} SKU • Titipan aktif"
+                },
+                iconRes = FluentIcons.BoxRegular,
+                iconTint = colors.accentBlue,
+                iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
+                subtitleDotColor = colors.accentBlue,
+                isActive = consignmentFilter.stockFilter == ConsignmentStockFilter.ALL,
+                testTag = "kpi_consign_value",
+                onClick = {
+                    consignmentFilter = consignmentFilter.copy(stockFilter = ConsignmentStockFilter.ALL)
+                }
+            ),
+            TxKpiCardSpec(
+                title = "Ada Stok",
+                value = "${FormatUtils.formatNumber(inStockRows.size)} SKU",
+                subtitle = "${FormatUtils.formatRupiahCompact(inStockValue)} tersedia",
+                iconRes = FluentIcons.CheckmarkCircleFilled,
+                iconTint = colors.emeraldText,
+                iconBg = colors.emeraldBg,
+                subtitleDotColor = colors.emeraldText,
+                isActive = consignmentFilter.stockFilter == ConsignmentStockFilter.IN_STOCK,
+                testTag = "kpi_consign_in_stock",
+                onClick = {
+                    val next = if (consignmentFilter.stockFilter == ConsignmentStockFilter.IN_STOCK) {
+                        ConsignmentStockFilter.ALL
+                    } else {
+                        ConsignmentStockFilter.IN_STOCK
+                    }
+                    consignmentFilter = consignmentFilter.copy(stockFilter = next)
+                }
+            ),
+            TxKpiCardSpec(
+                title = "Habis",
+                value = "${FormatUtils.formatNumber(outOfStockCount)} SKU",
+                subtitle = if (outOfStockCount == 0) "Stok aman semua" else "Perlu tarik / restok",
+                iconRes = FluentIcons.ErrorCircleFilled,
+                iconTint = if (outOfStockCount > 0) colors.roseText else colors.emeraldText,
+                iconBg = if (outOfStockCount > 0) colors.roseBg else colors.emeraldBg,
+                subtitleDotColor = if (outOfStockCount > 0) colors.roseText else colors.emeraldText,
+                isActive = consignmentFilter.stockFilter == ConsignmentStockFilter.OUT_OF_STOCK,
+                testTag = "kpi_consign_out_of_stock",
+                onClick = {
+                    val next = if (consignmentFilter.stockFilter == ConsignmentStockFilter.OUT_OF_STOCK) {
+                        ConsignmentStockFilter.ALL
+                    } else {
+                        ConsignmentStockFilter.OUT_OF_STOCK
+                    }
+                    consignmentFilter = consignmentFilter.copy(stockFilter = next)
+                }
+            ),
+            TxKpiCardSpec(
+                title = "Pemasok",
+                value = FormatUtils.formatNumber(distinctSuppliers),
+                subtitle = "${FormatUtils.formatNumber(consignments.size)} total SKU • Ketuk filter",
+                iconRes = FluentIcons.People,
+                iconTint = colors.purpleText,
+                iconBg = colors.purpleBg,
+                subtitleDotColor = colors.purpleText,
+                isActive = consignmentFilter.supplier != "Semua",
+                testTag = "kpi_consign_supplier",
+                onClick = { showConsignmentFilterSheet = true }
+            )
+        )
+    }
+
+    val openDebtBadge = remember(purchaseOrders) { purchaseOrders.count { it.remainingDebt > 0L } }
+    val subTabs = remember(totalPurchaseDocs, openDebtBadge, purchaseReturns.size, consignments.size) {
+        listOf(
+            TxSubTabSpec(PurchasingTab.RECEIPTS_PO, "Beli", totalPurchaseDocs),
             TxSubTabSpec(PurchasingTab.PAYABLES, "Hutang", openDebtBadge),
-            TxSubTabSpec(PurchasingTab.RETURNS, "Retur", purchaseReturns.size)
+            TxSubTabSpec(PurchasingTab.RETURNS, "Retur", purchaseReturns.size),
+            TxSubTabSpec(PurchasingTab.CONSIGNMENT, "Konsinyasi", consignments.size)
         )
     }
 
@@ -254,6 +442,7 @@ fun PurchasingScreen(
         PurchasingTab.RECEIPTS_PO -> filteredPos.map { it.poNumber }
         PurchasingTab.PAYABLES -> filteredPayables.map { it.poNumber }
         PurchasingTab.RETURNS -> filteredReturns.map { it.id }
+        PurchasingTab.CONSIGNMENT -> emptyList()
     }
     val allVisibleSelected = visibleSelectableIds.isNotEmpty() && visibleSelectableIds.all { it in uiState.selectedPoIds }
 
@@ -301,20 +490,8 @@ fun PurchasingScreen(
             }
         }
 
-        if (purchaseDraftSummary != null) {
-            item(key = "purchase_draft_resume_banner") {
-                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
-                    DraftResumeBanner(
-                        summary = purchaseDraftSummary,
-                        onResume = onResumePurchaseDraft,
-                        onDiscard = onDiscardPurchaseDraft,
-                        tagPrefix = "purchase_draft_banner"
-                    )
-                }
-            }
-        }
-
-        if (goodsReceiptDraftSummary != null) {
+        // Banner draf penerimaan barang (GRN) hanya tampil pada tab transaksi pembelian terkait
+        if (goodsReceiptDraftSummary != null && !isConsignmentTab) {
             item(key = "grn_draft_resume_banner") {
                 Box(modifier = Modifier.padding(horizontal = 14.dp)) {
                     DraftResumeBanner(
@@ -327,75 +504,238 @@ fun PurchasingScreen(
             }
         }
 
-        // KPI Strip Pembelian (ikut scroll hilang ke atas saat scroll daftar)
+        // KPI Strip sesuai tab aktif (ikut scroll hilang ke atas saat daftar digulir)
         item(key = "po_kpi_actions") {
             Box(modifier = Modifier.padding(horizontal = 14.dp)) {
-                HorizontalKpiStrip(cards = kpiCards)
+                HorizontalKpiStrip(
+                    cards = if (isConsignmentTab) consignmentKpiCards else kpiCards
+                )
             }
         }
 
-        // Sticky Search + Filter + Ikon Sparkling AI Struk + Bilah Mode Pilih
+        // Sticky Search + Filter segaris + Chip filter aktif / bilah pilih batch
         stickyHeader(key = "po_sticky_search") {
-            val alias = FluentTheme.alias
             val placeholder = when (uiState.purchasingTab) {
                 PurchasingTab.RECEIPTS_PO -> "Cari no. PO, pemasok, gudang..."
                 PurchasingTab.PAYABLES -> "Cari no. faktur / pemasok hutang..."
                 PurchasingTab.RETURNS -> "Cari no. retur / PO asal..."
+                PurchasingTab.CONSIGNMENT -> "Cari SKU, barang, atau pemasok..."
             }
             val totalKnownPo = maxOf(totalPurchaseDocs, purchaseOrders.size, uiState.poTotalCount)
             val countText = when (uiState.purchasingTab) {
                 PurchasingTab.RECEIPTS_PO -> "Menampilkan ${FormatUtils.formatNumber(filteredPos.size)} dari ${FormatUtils.formatNumber(totalKnownPo)} trx belanja ($periodLabel) • Tahan untuk GRN/CSV"
                 PurchasingTab.PAYABLES -> "Menampilkan ${FormatUtils.formatNumber(filteredPayables.size)} transaksi hutang • Ketuk faktur untuk bayar / lunasi hutang"
                 PurchasingTab.RETURNS -> "Menampilkan ${FormatUtils.formatNumber(filteredReturns.size)} retur pembelian • Tahan untuk ekspor CSV"
+                PurchasingTab.CONSIGNMENT -> {
+                    if (selectedConsignmentRows.isNotEmpty()) null
+                    else "Menampilkan ${FormatUtils.formatNumber(filteredConsignments.size)} dari ${FormatUtils.formatNumber(consignments.size)} barang konsinyasi"
+                }
             }
-            Column {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
                 FluentStickySearchHeader(
-                    searchValue = uiState.poSearch,
-                    onSearchChange = onSearchChange,
+                    searchValue = if (isConsignmentTab) consignmentSearch else uiState.poSearch,
+                    onSearchChange = if (isConsignmentTab) {
+                        { consignmentSearch = it }
+                    } else {
+                        onSearchChange
+                    },
                     searchPlaceholder = placeholder,
-                    activeFilterCount = uiState.activePoFilterCount,
-                    onOpenFilterDrawer = onOpenFilterDrawer,
-                    isSelectionMode = uiState.isPoSelectionMode,
+                    activeFilterCount = if (isConsignmentTab) consignmentFilter.activeCount else uiState.activePoFilterCount,
+                    onOpenFilterDrawer = if (isConsignmentTab) {
+                        { showConsignmentFilterSheet = true }
+                    } else {
+                        onOpenFilterDrawer
+                    },
+                    isSelectionMode = !isConsignmentTab && uiState.isPoSelectionMode,
                     selectedCount = uiState.selectedPoIds.size,
                     allVisibleSelected = allVisibleSelected,
                     onToggleSelectAll = { onSelectAllVisible(visibleSelectableIds) },
                     onClearSelection = onClearSelection,
                     onViewSelected = onViewSelected,
                     countSubtitle = countText,
-                    filterButtonTestTag = "po_filter_drawer_button",
+                    searchTestTag = if (isConsignmentTab) "consignment_search_input" else "po_search_input",
+                    filterButtonTestTag = if (isConsignmentTab) "consignment_filter_button" else "po_filter_drawer_button",
                     selectionHeaderTestTag = "po_selection_header",
-                    trailingAction = if (uiState.purchasingTab == PurchasingTab.RECEIPTS_PO && !uiState.isPoSelectionMode) {
-                        {
+                    trailingAction = null
+                )
+                if (uiState.purchasingTab == PurchasingTab.RECEIPTS_PO && !uiState.isPoSelectionMode) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .testTag("po_doc_filter_row"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PurchaseDocFilter.entries.forEach { option ->
+                            val active = docFilter == option
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = colors.navPillActiveBg.copy(alpha = if (alias.isHighContrast) 1f else 0.72f),
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (active) colors.navPillActiveBg else colors.inputBackground,
                                 border = BorderStroke(
-                                    width = if (alias.isHighContrast) 1.5.dp else 1.dp,
-                                    color = alias.brandForeground1.copy(alpha = if (alias.isHighContrast) 1f else 0.45f)
+                                    0.75.dp,
+                                    if (active) colors.accentBlue else colors.cardBorder
                                 ),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .size(FluentTheme.controls.button.height)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(role = Role.Button, onClick = onOpenAiReceipt)
-                                    .semantics {
-                                        contentDescription = "Beli langsung via foto struk AI"
-                                    }
-                                    .testTag("purchasing_ai_receipt_button")
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { docFilter = option }
+                                    .testTag("po_doc_filter_${option.name.lowercase()}")
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    FluentIcon(
-                                        resId = FluentIcons.Sparkle,
-                                        contentDescription = null,
-                                        tint = alias.brandForeground1,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
                             }
                         }
-                    } else null
-                )
-                AnimatedVisibility(visible = uiState.isPurchasingRefreshing || uiState.isPoExhaustingSearch) {
+                    }
+                }
+                if (isConsignmentTab && (onReceiveConsignment != null || onReturnConsignment != null || onOpenConsignmentPdf != null)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .testTag("consignment_quick_actions_row"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (onReceiveConsignment != null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = colors.navPillActiveBg,
+                                border = BorderStroke(0.75.dp, colors.accentBlue.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showConsignmentReceiveSheet = true }
+                                    .testTag("consignment_open_receive_btn")
+                            ) {
+                                Text(
+                                    text = "+ Terima",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.accentBlue,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        if (onReturnConsignment != null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = colors.inputBackground,
+                                border = BorderStroke(0.75.dp, colors.cardBorder),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showConsignmentReturnSheet = true }
+                                    .testTag("consignment_open_return_btn")
+                            ) {
+                                Text(
+                                    text = "Retur Sisa",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.inputBackground,
+                            border = BorderStroke(0.75.dp, colors.cardBorder),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onLoadConsignmentSettlements(consignmentFilter.supplier.takeIf { it != "Semua" })
+                                    showConsignmentHistorySheet = true
+                                }
+                                .testTag("consignment_open_history_btn")
+                        ) {
+                            Text(
+                                text = "Riwayat",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                        if (onOpenConsignmentPdf != null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = colors.inputBackground,
+                                border = BorderStroke(0.75.dp, colors.cardBorder),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        val supCode = consignments.firstOrNull {
+                                            it.namaPemasok.equals(consignmentFilter.supplier, ignoreCase = true)
+                                        }?.kodePemasok
+                                        onOpenConsignmentPdf(supCode)
+                                    }
+                                    .testTag("consignment_open_pdf_btn")
+                            ) {
+                                Text(
+                                    text = "PDF",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (isConsignmentTab && consignmentFilter.activeCount > 0) {
+                    ConsignmentActiveFilterChips(
+                        filter = consignmentFilter,
+                        onChange = { next ->
+                            if (next.supplier != consignmentFilter.supplier) {
+                                selectedConsignmentKeys = emptySet()
+                            }
+                            consignmentFilter = next
+                        },
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                    )
+                }
+                if (isConsignmentTab && selectedConsignmentRows.isNotEmpty()) {
+                    val selectedSuppliers = selectedConsignmentRows.map { it.kodePemasok.ifBlank { it.namaPemasok } }.distinct()
+                    val mixedSuppliers = selectedSuppliers.size > 1
+                    val totalSelectedValue = selectedConsignmentRows.sumOf { it.nilaiStok.coerceAtLeast(0L) }
+                    ConsignmentSelectionBar(
+                        selectedCount = selectedConsignmentRows.size,
+                        totalValue = totalSelectedValue,
+                        mixedSuppliers = mixedSuppliers,
+                        onClear = { selectedConsignmentKeys = emptySet() },
+                        onSettle = {
+                            val first = selectedConsignmentRows.firstOrNull()
+                            if (first != null && !mixedSuppliers) {
+                                val supName = first.namaPemasok.ifBlank { first.kodePemasok.ifBlank { "Pemasok" } }
+                                settleTarget = ConsignmentSettleTarget(
+                                    supplierCode = first.kodePemasok.ifBlank { supName },
+                                    supplierName = supName,
+                                    items = selectedConsignmentRows
+                                )
+                            }
+                        },
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+                if (isConsignmentTab && (consignmentFilter.activeCount > 0 || selectedConsignmentRows.isNotEmpty())) {
+                    HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = colors.dividerColor.copy(alpha = 0.75f)
+                    )
+                }
+                AnimatedVisibility(visible = !isConsignmentTab && (uiState.isPurchasingRefreshing || uiState.isPoExhaustingSearch)) {
                     val statusMsg = if (uiState.isPoExhaustingSearch) {
                         "Memindai halaman berikutnya (${FormatUtils.formatNumber(purchaseOrders.size)}/${FormatUtils.formatNumber(totalKnownPo)}) untuk pencarian menyeluruh..."
                     } else {
@@ -421,35 +761,31 @@ fun PurchasingScreen(
                         )
                     }
                 }
-                if (!uiState.isPoSelectionMode && (onOpenGiroSheet != null || onOpenConsignmentSheet != null)) {
+                AnimatedVisibility(visible = isConsignmentTab && isConsignmentsLoading && consignments.isNotEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (onOpenGiroSheet != null) {
-                            FluentSecondaryButton(
-                                text = "Edit Giro",
-                                leadingIcon = FluentIcons.Edit,
-                                onClick = onOpenGiroSheet,
-                                modifier = Modifier.weight(1f).testTag("purchasing_open_giro_button")
-                            )
-                        }
-                        if (onOpenConsignmentSheet != null) {
-                            FluentSecondaryButton(
-                                text = "Konsinyasi",
-                                leadingIcon = FluentIcons.BoxRegular,
-                                onClick = onOpenConsignmentSheet,
-                                modifier = Modifier.weight(1f).testTag("purchasing_open_consignment_button")
-                            )
-                        }
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = "Menyegarkan barang konsinyasi...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accentBlue,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
         }
 
-        if (isSyncing) {
+        if (isSyncing && !isConsignmentTab) {
             item(key = "po_shimmer") {
                 Box(modifier = Modifier.padding(horizontal = 14.dp)) {
                     FluentListShimmer(count = 4)
@@ -607,8 +943,134 @@ fun PurchasingScreen(
                         )
                     }
                 }
+
+                PurchasingTab.CONSIGNMENT -> {
+                    consignmentTabContent(
+                        rows = consignments,
+                        filteredRows = filteredConsignments,
+                        selectedKeys = selectedConsignmentKeys,
+                        hasActiveFilterOrSearch = consignmentFilter.activeCount > 0 || consignmentSearch.isNotBlank(),
+                        isLoading = isConsignmentsLoading && consignments.isEmpty(),
+                        error = consignmentError,
+                        onResetFilters = {
+                            consignmentFilter = ConsignmentFilterState()
+                            consignmentSearch = ""
+                            selectedConsignmentKeys = emptySet()
+                        },
+                        onRefresh = {
+                            selectedConsignmentKeys = emptySet()
+                            val querySup = consignmentFilter.supplier.takeIf { it != "Semua" }
+                            onLoadConsignments(querySup)
+                        },
+                        onToggleSelect = { row ->
+                            val key = consignmentRowKey(row)
+                            selectedConsignmentKeys = if (key in selectedConsignmentKeys) {
+                                selectedConsignmentKeys - key
+                            } else {
+                                selectedConsignmentKeys + key
+                            }
+                        },
+                        onSelectSupplierBatch = { groupRows ->
+                            val groupKeys = groupRows.map { consignmentRowKey(it) }.toSet()
+                            selectedConsignmentKeys = if (groupKeys.all { it in selectedConsignmentKeys }) {
+                                selectedConsignmentKeys - groupKeys
+                            } else {
+                                selectedConsignmentKeys + groupKeys
+                            }
+                        },
+                        onSettleSingle = { row ->
+                            val supName = row.namaPemasok.ifBlank { row.kodePemasok.ifBlank { "Pemasok" } }
+                            settleTarget = ConsignmentSettleTarget(
+                                supplierCode = row.kodePemasok.ifBlank { supName },
+                                supplierName = supName,
+                                items = listOf(row)
+                            )
+                        },
+                        onSettleSupplierGroup = { groupRows ->
+                            val first = groupRows.firstOrNull() ?: return@consignmentTabContent
+                            val supName = first.namaPemasok.ifBlank { first.kodePemasok.ifBlank { "Pemasok" } }
+                            settleTarget = ConsignmentSettleTarget(
+                                supplierCode = first.kodePemasok.ifBlank { supName },
+                                supplierName = supName,
+                                items = groupRows
+                            )
+                        }
+                    )
+                }
             }
         }
+    }
+
+    if (showConsignmentFilterSheet) {
+        ConsignmentFilterSheet(
+            filter = consignmentFilter,
+            supplierOptions = consignmentSupplierOptions,
+            isLoading = isConsignmentsLoading,
+            onDismiss = { showConsignmentFilterSheet = false },
+            onRefresh = { supplier ->
+                selectedConsignmentKeys = emptySet()
+                onLoadConsignments(supplier.takeIf { it != "Semua" })
+            },
+            onApply = { applied ->
+                if (applied.supplier != consignmentFilter.supplier) {
+                    selectedConsignmentKeys = emptySet()
+                }
+                consignmentFilter = applied
+                showConsignmentFilterSheet = false
+            }
+        )
+    }
+
+    settleTarget?.let { target ->
+        ConsignmentSettlementModal(
+            target = target,
+            isSubmitting = isConsignmentSubmitting,
+            onDismiss = { settleTarget = null },
+            onSubmit = { req ->
+                onSettleConsignment(req) {
+                    settleTarget = null
+                    selectedConsignmentKeys = emptySet()
+                }
+            }
+        )
+    }
+
+    if (showConsignmentReceiveSheet && onReceiveConsignment != null) {
+        ConsignmentReceiveSheet(
+            catalogItems = catalogItems,
+            suppliers = suppliers,
+            isSubmitting = isConsignmentSubmitting,
+            onDismiss = { showConsignmentReceiveSheet = false },
+            onSubmit = { req ->
+                onReceiveConsignment(req) {
+                    showConsignmentReceiveSheet = false
+                }
+            }
+        )
+    }
+
+    if (showConsignmentReturnSheet && onReturnConsignment != null) {
+        ConsignmentReturnSheet(
+            consignments = consignments,
+            isSubmitting = isConsignmentSubmitting,
+            onDismiss = { showConsignmentReturnSheet = false },
+            onSubmit = { req ->
+                onReturnConsignment(req) {
+                    showConsignmentReturnSheet = false
+                }
+            }
+        )
+    }
+
+    if (showConsignmentHistorySheet) {
+        ConsignmentSettlementHistorySheet(
+            history = consignmentSettlements,
+            isLoading = isConsignmentSettlementsLoading,
+            onRefresh = {
+                onLoadConsignmentSettlements(consignmentFilter.supplier.takeIf { it != "Semua" })
+            },
+            onDismiss = { showConsignmentHistorySheet = false }
+        )
     }
 }
 
@@ -628,12 +1090,13 @@ private fun PurchaseOrderCard(
     val badgeLabel = when {
         showDebtFocus && isOverdue -> "Jatuh Tempo"
         showDebtFocus -> po.paymentStatus
-        else -> po.status
+        else -> purchaseDocBadgeLabel(po)
     }
-    val (badgeText, badgeBg) = when (badgeLabel) {
-        "Diterima", "Lunas" -> colors.emeraldText to colors.emeraldBg
-        "Dikirim" -> colors.accentBlue to colors.navPillActiveBg.copy(alpha = 0.7f)
-        "Jatuh Tempo" -> colors.roseText to colors.roseBg
+    val (badgeText, badgeBg) = when {
+        badgeLabel == "Lunas" || badgeLabel.startsWith("Order →") || badgeLabel == "Pembelian" -> colors.emeraldText to colors.emeraldBg
+        badgeLabel == "Pembelian • AI" -> colors.purpleText to colors.purpleBg
+        badgeLabel == "Order • Dikirim" -> colors.accentBlue to colors.navPillActiveBg.copy(alpha = 0.7f)
+        badgeLabel == "Jatuh Tempo" -> colors.roseText to colors.roseBg
         else -> colors.amberText to colors.amberBg
     }
     val displayAmount = if (showDebtFocus && po.remainingDebt > 0L) po.remainingDebt else po.total

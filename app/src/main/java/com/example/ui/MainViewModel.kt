@@ -140,6 +140,7 @@ enum class AppDestination(
     DOCUMENT_PDF_PREVIEW("Pratinjau Dokumen PDF", "Cetak & Bagikan Dokumen A4", isSubView = true),
     MASTER_EDITOR("Editor Master", "Barang, Pelanggan, Pemasok & Karyawan", isSubView = true),
     PURCHASE_EDITOR("Editor Pembelian", "Pesanan PO & Pembelian Langsung", isSubView = true),
+    DIRECT_PURCHASE_PICKER("Pilih Barang Pembelian", "Multi-select katalog untuk Beli Langsung", isSubView = true),
     GOODS_RECEIPT_EDITOR("Terima Barang & Struk AI", "GRN & Rekonsiliasi Struk", isSubView = true),
     ADMIN("Admin", "User, Hak Akses, Toko, Log & Backup", isSubView = true),
     SETTINGS("Pengaturan", "Tampilan, Printer & Loyalitas", isSubView = true),
@@ -162,7 +163,8 @@ enum class SalesTab(val label: String) {
 enum class PurchasingTab(val label: String) {
     RECEIPTS_PO("Pembelian & PO"),
     PAYABLES("Hutang & Cicilan"),
-    RETURNS("Retur Beli")
+    RETURNS("Retur Beli"),
+    CONSIGNMENT("Konsinyasi")
 }
 
 enum class ItemSortOption(val label: String) {
@@ -469,6 +471,11 @@ data class MainUiState(
     val activeMasterEditor: MasterEditorSession? = null,
     val activeGoodsReceiptDraft: GoodsReceiptDraft? = null,
     val goodsReceiptOriginDestination: AppDestination = AppDestination.PURCHASING,
+    val directPickerAutoLaunchedFromEmptyForm: Boolean = false,
+    val goodsReceiptAiCompletedToForm: Boolean = false,
+    val isPreparingCart: Boolean = false,
+    val pendingCartReplacement: PendingCartReplacement? = null,
+    val lastCommittedReceipt: com.example.ui.screens.CommittedPurchaseReceipt? = null,
     val purchaseDraftSession: ActivePurchaseDraftSession? = null,
     val purchaseEditorLineNotes: Map<String, String> = emptyMap(),
     val purchaseEditorOriginDestination: AppDestination = AppDestination.PURCHASING,
@@ -4107,12 +4114,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         val origin = _uiState.value.destination.takeIf {
             it != AppDestination.PURCHASE_EDITOR && it != AppDestination.MASTER_EDITOR && it != AppDestination.GOODS_RECEIPT_EDITOR
-        } ?: AppDestination.PURCHASING
+        } ?: if (session.receiveImmediately) AppDestination.PURCHASING else AppDestination.INVENTORY
         _uiState.update {
             it.copy(
                 activeSheet = null,
                 activeFilterDrawer = null,
-                purchasingTab = PurchasingTab.RECEIPTS_PO,
+                purchasingTab = if (origin == AppDestination.PURCHASING) PurchasingTab.RECEIPTS_PO else it.purchasingTab,
                 purchaseDraftSession = session,
                 purchaseEditorLineNotes = initialLineNotes,
                 purchaseEditorOriginDestination = origin,
@@ -4606,6 +4613,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ─── Goods Receipt Editor & AI Receipt Scanner (delegated to MainViewModelReceiptAiDelegate.kt) ───
     fun openPoGoodsReceipt(po: PurchaseOrderEntity) = openPoGoodsReceiptImpl(po)
     fun openDirectReceiptAiDrawer() = openDirectReceiptAiDrawerImpl()
+    fun openDirectManualPurchase(
+        selectedItems: List<Pair<MasterItemEntity, Int>>,
+        initialSupplierName: String = "",
+        priceOverrides: Map<String, Long> = emptyMap(),
+        originOverride: AppDestination? = null
+    ) = openDirectManualPurchaseImpl(selectedItems, initialSupplierName, priceOverrides, originOverride)
+    fun openDirectPurchaseCatalogPicker() = navigateTo(AppDestination.DIRECT_PURCHASE_PICKER)
+    fun openDirectManualFormEntry() = openDirectManualFormEntryImpl()
+    fun openCatalogPickerFromDraft() = openCatalogPickerFromDraftImpl()
+    fun applyCatalogSelectionToDraft(
+        selectedItems: List<Pair<MasterItemEntity, Int>>,
+        preferredSupplier: String = ""
+    ) = applyCatalogSelectionToDraftImpl(selectedItems, preferredSupplier)
+    fun backFromDirectPurchasePicker() = backFromDirectPurchasePickerImpl()
+    fun proceedAiDraftToUnifiedForm(draft: GoodsReceiptDraft) = proceedAiDraftToUnifiedFormImpl(draft)
+    fun reopenAiCaptureForActiveDraft() = reopenAiCaptureForActiveDraftImpl()
+    fun confirmReplaceCart(saveCurrentDraft: Boolean) = confirmReplaceCartImpl(saveCurrentDraft)
+    fun dismissReplaceCart() = dismissReplaceCartImpl()
     fun resumeGoodsReceiptDraft() = resumeGoodsReceiptDraftImpl()
     fun clearGoodsReceiptDraft() = clearGoodsReceiptDraftImpl()
     fun closeGoodsReceiptEditor(saveDraft: Boolean) = closeGoodsReceiptEditorImpl(saveDraft)
@@ -4620,6 +4645,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun retryReceiptPageForDraft(context: Context, pageIndex: Int, currentDraft: GoodsReceiptDraft) =
         retryReceiptPageForDraftImpl(context, pageIndex, currentDraft)
     fun submitGoodsReceiptDraft(draft: GoodsReceiptDraft) = submitGoodsReceiptDraftImpl(draft)
+    fun dismissCommittedReceipt() = dismissCommittedReceiptImpl()
+    fun startNewPurchaseAfterReceipt() = startNewPurchaseAfterReceiptImpl()
 
 
     fun settleServerPayables(

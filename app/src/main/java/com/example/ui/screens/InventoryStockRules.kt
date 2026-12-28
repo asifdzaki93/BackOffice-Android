@@ -22,6 +22,8 @@ internal data class InventoryStockFilterState(
     val gudang: String = "Semua",
     val sort: InventoryStockSort = InventoryStockSort.NAME_ASC,
     val status: InventoryStockStatusFilter = InventoryStockStatusFilter.ALL,
+    val stockLessThan: Int? = null,
+    val stockGreaterThan: Int? = null,
     val category: String = "Semua",
     val groupName: String = "Semua",
     val unit: String = "Semua",
@@ -36,6 +38,8 @@ internal data class InventoryStockFilterState(
             gudang != "Semua",
             sort != InventoryStockSort.NAME_ASC,
             status != InventoryStockStatusFilter.ALL,
+            stockLessThan != null,
+            stockGreaterThan != null,
             category != "Semua",
             groupName != "Semua",
             unit != "Semua",
@@ -48,6 +52,8 @@ internal data class InventoryStockFilterState(
 
     val hasLocalOnlyFilter: Boolean
         get() = status != InventoryStockStatusFilter.ALL ||
+            stockLessThan != null ||
+            stockGreaterThan != null ||
             category != "Semua" ||
             groupName != "Semua" ||
             unit != "Semua" ||
@@ -258,6 +264,12 @@ internal object InventoryStockRules {
             }
             if (!statusOk) return@filter false
 
+            val lessThan = filter.stockLessThan
+            if (lessThan != null && (isService || row.stokAkhir >= lessThan)) return@filter false
+
+            val greaterThan = filter.stockGreaterThan
+            if (greaterThan != null && (isService || row.stokAkhir <= greaterThan)) return@filter false
+
             if (item != null) {
                 if (filter.category != "Semua" && !item.category.equals(filter.category, ignoreCase = true)) return@filter false
                 if (filter.groupName != "Semua" && !item.groupName.equals(filter.groupName, ignoreCase = true)) return@filter false
@@ -429,14 +441,19 @@ internal object InventoryStockRules {
         (overrideQtyByCode[row.kodeBarang] ?: row.suggestedQty).coerceAtLeast(1)
 
     /**
-     * Menyaring dan mengurutkan saran restok secara ringan di memori dengan 4 opsi urut.
+     * Menyaring dan mengurutkan saran restok secara ringan di memori dengan filter pemasok,
+     * kelompok, rentang stok (< / >), pencarian, dan opsi urut lengkap.
      */
     fun filterAndSortRestockSuggestions(
         suggestions: List<LowStockSuggestionRow>,
         supplierFilter: String,
         query: String,
         sortOption: RestockSortOption,
-        overrideQtyByCode: Map<String, Int> = emptyMap()
+        overrideQtyByCode: Map<String, Int> = emptyMap(),
+        groupFilter: String = "Semua",
+        stockLessThan: Int? = null,
+        stockGreaterThan: Int? = null,
+        catalogByCode: Map<String, MasterItemEntity> = emptyMap()
     ): List<LowStockSuggestionRow> {
         val q = query.trim().lowercase()
         val filtered = suggestions.filter { row ->
@@ -445,10 +462,25 @@ internal object InventoryStockRules {
                 else -> row.pemasok.equals(supplierFilter, ignoreCase = true)
             }
             if (!supplierOk) return@filter false
+
+            val item = catalogByCode[row.kodeBarang.trim().uppercase()]
+            if (groupFilter != "Semua") {
+                val rowGroup = item?.groupName?.trim().orEmpty()
+                val groupOk = when (groupFilter) {
+                    "Tanpa Kelompok" -> rowGroup.isBlank() || rowGroup == "-"
+                    else -> rowGroup.equals(groupFilter, ignoreCase = true)
+                }
+                if (!groupOk) return@filter false
+            }
+
+            if (stockLessThan != null && row.stokAkhir >= stockLessThan) return@filter false
+            if (stockGreaterThan != null && row.stokAkhir <= stockGreaterThan) return@filter false
+
             if (q.isEmpty()) return@filter true
             row.kodeBarang.lowercase().contains(q) ||
                 row.namaBarang.lowercase().contains(q) ||
-                row.pemasok.lowercase().contains(q)
+                row.pemasok.lowercase().contains(q) ||
+                (item != null && item.groupName.lowercase().contains(q))
         }
         return when (sortOption) {
             RestockSortOption.CRITICAL -> filtered.sortedWith(
@@ -464,6 +496,13 @@ internal object InventoryStockRules {
                     .thenBy { it.namaBarang.lowercase() }
             )
             RestockSortOption.NAME_ASC -> filtered.sortedBy { it.namaBarang.lowercase() }
+            RestockSortOption.NAME_DESC -> filtered.sortedByDescending { it.namaBarang.lowercase() }
+            RestockSortOption.STOCK_ASC -> filtered.sortedWith(
+                compareBy<LowStockSuggestionRow> { it.stokAkhir }.thenBy { it.namaBarang.lowercase() }
+            )
+            RestockSortOption.STOCK_DESC -> filtered.sortedWith(
+                compareByDescending<LowStockSuggestionRow> { it.stokAkhir }.thenBy { it.namaBarang.lowercase() }
+            )
             RestockSortOption.ORDER_QTY_DESC -> filtered.sortedWith(
                 compareByDescending<LowStockSuggestionRow> { effectiveOrderQty(it, overrideQtyByCode) }
                     .thenBy { it.namaBarang.lowercase() }
@@ -478,9 +517,29 @@ internal object InventoryStockRules {
     }
 }
 
+internal data class RestockFilterState(
+    val supplier: String = "Semua",
+    val groupName: String = "Semua",
+    val stockLessThan: Int? = null,
+    val stockGreaterThan: Int? = null,
+    val sort: RestockSortOption = RestockSortOption.CRITICAL
+) {
+    val activeCount: Int
+        get() = listOf(
+            supplier != "Semua",
+            groupName != "Semua",
+            stockLessThan != null,
+            stockGreaterThan != null,
+            sort != RestockSortOption.CRITICAL
+        ).count { it }
+}
+
 internal enum class RestockSortOption(val label: String) {
     CRITICAL("Paling kritis"),
     NAME_ASC("Nama A-Z"),
+    NAME_DESC("Nama Z-A"),
+    STOCK_ASC("Stok terkecil"),
+    STOCK_DESC("Stok terbesar"),
     ORDER_QTY_DESC("Qty order terbanyak"),
     SUPPLIER_ASC("Pemasok")
 }

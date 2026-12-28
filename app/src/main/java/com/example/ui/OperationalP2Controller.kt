@@ -37,6 +37,13 @@ import com.example.data.fetchWarehouseMutations
 import com.example.data.receiveBranchMutation
 import com.example.data.settleConsignment
 import com.example.data.updateGiroRemote
+import com.example.data.api.ConsignmentReceiveRequest
+import com.example.data.api.ConsignmentReturnRequest
+import com.example.data.api.ConsignmentSettlementHistoryRow
+import com.example.data.downloadConsignmentSalesPdf
+import com.example.data.fetchConsignmentSettlements
+import com.example.data.receiveConsignment
+import com.example.data.returnConsignment
 import com.example.data.updatePromoBonus
 import com.example.data.updatePromoGroup
 import com.example.data.updatePromoQty
@@ -50,6 +57,10 @@ data class OperationalP2State(
     val isConsignmentsLoading: Boolean = false,
     val consignmentError: String? = null,
     val consignmentSupplierFilter: String = "",
+    val consignmentFromIso: String = "",
+    val consignmentToIso: String = "",
+    val consignmentSettlements: List<ConsignmentSettlementHistoryRow> = emptyList(),
+    val isConsignmentSettlementsLoading: Boolean = false,
 
     // Stock Adjustment History
     val adjustmentHistory: List<StockAdjustmentHistoryRow> = emptyList(),
@@ -164,19 +175,27 @@ fun OperationalController.updateGiro(
     }
 }
 
-fun OperationalController.loadConsignments(supplier: String? = null) {
+fun OperationalController.loadConsignments(
+    supplier: String? = null,
+    from: String? = null,
+    to: String? = null
+) {
     val filter = supplier ?: state.value.p2.consignmentSupplierFilter
+    val fromVal = from ?: state.value.p2.consignmentFromIso
+    val toVal = to ?: state.value.p2.consignmentToIso
     scope.launch {
         updateState {
             it.copy(
                 p2 = it.p2.copy(
                     isConsignmentsLoading = true,
                     consignmentError = null,
-                    consignmentSupplierFilter = filter
+                    consignmentSupplierFilter = filter,
+                    consignmentFromIso = fromVal,
+                    consignmentToIso = toVal
                 )
             )
         }
-        when (val res = repo.fetchConsignments(filter.ifBlank { null })) {
+        when (val res = repo.fetchConsignments(filter.ifBlank { null }, fromVal.ifBlank { null }, toVal.ifBlank { null })) {
             is ApiResult.Success -> updateState {
                 it.copy(p2 = it.p2.copy(consignments = res.data, isConsignmentsLoading = false))
             }
@@ -194,13 +213,108 @@ fun OperationalController.loadConsignments(supplier: String? = null) {
     }
 }
 
+fun OperationalController.loadConsignmentSettlements(
+    supplier: String? = null,
+    from: String? = null,
+    to: String? = null
+) {
+    val filter = supplier ?: state.value.p2.consignmentSupplierFilter
+    val fromVal = from ?: state.value.p2.consignmentFromIso
+    val toVal = to ?: state.value.p2.consignmentToIso
+    scope.launch {
+        updateState { it.copy(p2 = it.p2.copy(isConsignmentSettlementsLoading = true)) }
+        when (val res = repo.fetchConsignmentSettlements(filter.ifBlank { null }, fromVal.ifBlank { null }, toVal.ifBlank { null })) {
+            is ApiResult.Success -> updateState {
+                it.copy(p2 = it.p2.copy(consignmentSettlements = res.data, isConsignmentSettlementsLoading = false))
+            }
+            is ApiResult.Unauthorized -> {
+                updateState { it.copy(p2 = it.p2.copy(isConsignmentSettlementsLoading = false)) }
+                onUnauthorized()
+            }
+            is ApiResult.HttpError -> updateState {
+                it.copy(p2 = it.p2.copy(isConsignmentSettlementsLoading = false))
+            }
+            is ApiResult.NetworkError -> updateState {
+                it.copy(p2 = it.p2.copy(isConsignmentSettlementsLoading = false))
+            }
+        }
+    }
+}
+
+fun OperationalController.receiveConsignment(
+    req: ConsignmentReceiveRequest,
+    onSuccess: () -> Unit
+) {
+    runP2Mutation("Penerimaan konsinyasi (KN) berhasil disimpan.", { repo.receiveConsignment(req) }) {
+        loadConsignments()
+        onSuccess()
+    }
+}
+
+fun OperationalController.returnConsignment(
+    req: ConsignmentReturnRequest,
+    onSuccess: () -> Unit
+) {
+    runP2Mutation("Retur konsinyasi (KR) berhasil disimpan.", { repo.returnConsignment(req) }) {
+        loadConsignments()
+        onSuccess()
+    }
+}
+
 fun OperationalController.settleConsignment(
     req: ConsignmentSettleRequest,
     onSuccess: () -> Unit
 ) {
     runP2Mutation("Settlement konsinyasi berhasil dicatat.", { repo.settleConsignment(req) }) {
         loadConsignments()
+        loadConsignmentSettlements()
         onSuccess()
+    }
+}
+
+fun OperationalController.shareConsignmentSalesPdf(
+    context: android.content.Context,
+    supplierCode: String? = null,
+    onError: (String) -> Unit = {}
+) {
+    val fromVal = state.value.p2.consignmentFromIso.ifBlank { null }
+    val toVal = state.value.p2.consignmentToIso.ifBlank { null }
+    scope.launch {
+        updateState { it.copy(isSubmitting = true) }
+        when (val res = repo.downloadConsignmentSalesPdf(
+            cacheDir = context.cacheDir,
+            from = fromVal,
+            to = toVal,
+            supplierCode = supplierCode
+        )) {
+            is ApiResult.Success -> {
+                updateState { it.copy(isSubmitting = false) }
+                try {
+                    com.example.data.ReportExporter.shareFile(
+                        context = context,
+                        file = res.data,
+                        mimeType = "application/pdf",
+                        chooserTitle = "Bagikan Laporan Konsinyasi"
+                    )
+                } catch (e: android.content.ActivityNotFoundException) {
+                    onError("Tidak ada aplikasi untuk membuka atau membagikan PDF.")
+                } catch (e: IllegalArgumentException) {
+                    onError(e.message ?: "Gagal menyiapkan berkas PDF untuk dibagikan.")
+                }
+            }
+            is ApiResult.Unauthorized -> {
+                updateState { it.copy(isSubmitting = false) }
+                onUnauthorized()
+            }
+            is ApiResult.HttpError -> {
+                updateState { it.copy(isSubmitting = false) }
+                onError(res.message)
+            }
+            is ApiResult.NetworkError -> {
+                updateState { it.copy(isSubmitting = false) }
+                onError(res.message)
+            }
+        }
     }
 }
 

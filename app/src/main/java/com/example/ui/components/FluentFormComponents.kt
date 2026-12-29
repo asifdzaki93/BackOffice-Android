@@ -758,6 +758,11 @@ fun FluentStickySearchHeader(
                         .weight(1f)
                         .then(if (searchTestTag != null) Modifier.testTag(searchTestTag) else Modifier)
                 )
+                FluentAdvancedFilterButton(
+                    activeCount = activeFilterCount,
+                    onClick = onOpenFilterDrawer,
+                    modifier = if (filterButtonTestTag != null) Modifier.testTag(filterButtonTestTag) else Modifier
+                )
                 if (onScanBarcode != null) {
                     FluentCompactIconButton(
                         iconRes = FluentIcons.BarcodeScanner,
@@ -766,11 +771,6 @@ fun FluentStickySearchHeader(
                         modifier = if (scanButtonTestTag != null) Modifier.testTag(scanButtonTestTag) else Modifier
                     )
                 }
-                FluentAdvancedFilterButton(
-                    activeCount = activeFilterCount,
-                    onClick = onOpenFilterDrawer,
-                    modifier = if (filterButtonTestTag != null) Modifier.testTag(filterButtonTestTag) else Modifier
-                )
                 trailingAction?.invoke()
             }
 

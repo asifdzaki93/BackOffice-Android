@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.animation.AnimatedVisibility
@@ -97,6 +100,15 @@ internal fun purchaseDocBadgeLabel(po: PurchaseOrderEntity): String = when {
     else -> "Pembelian"
 }
 
+/**
+ * Menyelaraskan chip filter dokumen (Semua / Order / Pembelian) dengan filter status PO dari kartu KPI.
+ */
+internal fun resolveDocFilterForPoStatus(poStatusFilter: String): PurchaseDocFilter = when (poStatusFilter) {
+    "Menunggu", "Dikirim" -> PurchaseDocFilter.ORDER
+    "Diterima" -> PurchaseDocFilter.PURCHASE
+    else -> PurchaseDocFilter.ALL
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PurchasingScreen(
@@ -154,6 +166,10 @@ fun PurchasingScreen(
         } else {
             onClearSelection()
         }
+    }
+
+    LaunchedEffect(uiState.poStatusFilter) {
+        docFilter = resolveDocFilterForPoStatus(uiState.poStatusFilter)
     }
 
     LaunchedEffect(uiState.purchasingTab) {
@@ -472,12 +488,18 @@ fun PurchasingScreen(
             }
     }
 
-    LazyColumn(
-        state = listState,
+    Box(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 14.dp, bottom = 140.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentAlignment = Alignment.TopCenter
     ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 840.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 140.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
         // Fluent 2 Pivot / Segmented Control (ikut scroll hilang bersama KPI)
         item(key = "po_tabs") {
             Box(modifier = Modifier.padding(horizontal = 14.dp)) {
@@ -523,12 +545,12 @@ fun PurchasingScreen(
             }
             val totalKnownPo = maxOf(totalPurchaseDocs, purchaseOrders.size, uiState.poTotalCount)
             val countText = when (uiState.purchasingTab) {
-                PurchasingTab.RECEIPTS_PO -> "Menampilkan ${FormatUtils.formatNumber(filteredPos.size)} dari ${FormatUtils.formatNumber(totalKnownPo)} trx belanja ($periodLabel) • Tahan untuk GRN/CSV"
-                PurchasingTab.PAYABLES -> "Menampilkan ${FormatUtils.formatNumber(filteredPayables.size)} transaksi hutang • Ketuk faktur untuk bayar / lunasi hutang"
-                PurchasingTab.RETURNS -> "Menampilkan ${FormatUtils.formatNumber(filteredReturns.size)} retur pembelian • Tahan untuk ekspor CSV"
+                PurchasingTab.RECEIPTS_PO -> "${FormatUtils.formatNumber(filteredPos.size)}/${FormatUtils.formatNumber(totalKnownPo)} transaksi ($periodLabel)"
+                PurchasingTab.PAYABLES -> "${FormatUtils.formatNumber(filteredPayables.size)} hutang • Ketuk untuk pelunasan"
+                PurchasingTab.RETURNS -> "${FormatUtils.formatNumber(filteredReturns.size)} retur pembelian ($periodLabel)"
                 PurchasingTab.CONSIGNMENT -> {
                     if (selectedConsignmentRows.isNotEmpty()) null
-                    else "Menampilkan ${FormatUtils.formatNumber(filteredConsignments.size)} dari ${FormatUtils.formatNumber(consignments.size)} barang konsinyasi"
+                    else "${FormatUtils.formatNumber(filteredConsignments.size)}/${FormatUtils.formatNumber(consignments.size)} barang titipan"
                 }
             }
             Column(
@@ -566,7 +588,8 @@ fun PurchasingScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 2.dp)
                             .testTag("po_doc_filter_row"),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -583,7 +606,18 @@ fun PurchasingScreen(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { docFilter = option }
+                                    .clickable {
+                                        docFilter = option
+                                        when (option) {
+                                            PurchaseDocFilter.ALL -> if (uiState.poStatusFilter != "Semua") onQuickFilterPoStatus("Semua")
+                                            PurchaseDocFilter.ORDER -> if (uiState.poStatusFilter != "Menunggu" && uiState.poStatusFilter != "Dikirim") {
+                                                onQuickFilterPoStatus("Menunggu")
+                                            }
+                                            PurchaseDocFilter.PURCHASE -> if (uiState.poStatusFilter != "Diterima") {
+                                                onQuickFilterPoStatus("Diterima")
+                                            }
+                                        }
+                                    }
                                     .testTag("po_doc_filter_${option.name.lowercase()}")
                             ) {
                                 Text(
@@ -591,6 +625,7 @@ fun PurchasingScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                     color = if (active) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                 )
                             }
@@ -601,6 +636,7 @@ fun PurchasingScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 14.dp, vertical = 4.dp)
                             .testTag("consignment_quick_actions_row"),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -999,6 +1035,7 @@ fun PurchasingScreen(
                 }
             }
         }
+        }
     }
 
     if (showConsignmentFilterSheet) {
@@ -1134,6 +1171,12 @@ private fun PurchaseOrderCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val compactBadge = when {
+                        showDebtFocus -> badgeLabel
+                        badgeLabel == "Order → Pembelian" -> "PO → Beli"
+                        badgeLabel == "Pembelian • AI" -> "Nota AI"
+                        else -> badgeLabel
+                    }
                     Text(
                         text = po.supplier,
                         style = MaterialTheme.typography.titleSmall,
@@ -1142,7 +1185,7 @@ private fun PurchaseOrderCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
-                    StatusBadge(text = badgeLabel, textColor = badgeText, backgroundColor = badgeBg)
+                    StatusBadge(text = compactBadge, textColor = badgeText, backgroundColor = badgeBg)
                 }
                 Spacer(modifier = Modifier.height(3.dp))
                 Row(
@@ -1174,7 +1217,7 @@ private fun PurchaseOrderCard(
                     )
                     Text(
                         text = FormatUtils.formatRupiah(displayAmount),
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
                         color = amountColor
                     )

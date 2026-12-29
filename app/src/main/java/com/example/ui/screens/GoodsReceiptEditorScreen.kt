@@ -128,11 +128,13 @@ fun GoodsReceiptEditorScreen(
                 draft = draft,
                 suppliers = suppliers,
                 warehouseOptions = warehouseOptions,
+                catalogItems = items,
                 isBusy = uiState.isBulkBusy,
                 submitStepLabel = uiState.goodsReceiptSubmitStep,
                 submitError = uiState.goodsReceiptSubmitError,
                 onDraftChange = { updated -> viewModel.updateActiveGoodsReceiptDraft(updated) },
                 onOpenCatalogPicker = { viewModel.openCatalogPickerFromDraft() },
+                onAddSupplier = { viewModel.openAddSupplierForPurchaseCart() },
                 onOpenAiScanner = {
                     if (draft.source == GoodsReceiptSource.DIRECT_RECEIPT_AI) {
                         viewModel.reopenAiCaptureForActiveDraft()

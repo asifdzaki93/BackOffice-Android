@@ -403,7 +403,9 @@ object LocalDraftCodec {
                 warehouse = o.optString("warehouse", ""),
                 invoiceNumber = o.optString("invoiceNumber", ""),
                 invoiceDateIso = o.optString("invoiceDateIso", ""),
-                paymentMethod = o.optString("paymentMethod", "Tunai"),
+                paymentMethod = com.example.data.PurchaseOrderEntity.sanitizeInputPaymentMethod(
+                    o.optString("paymentMethod", "Tunai")
+                ),
                 dueDateIso = o.optString("dueDateIso", ""),
                 paidAmountText = o.optString("paidAmountText", ""),
                 discount = o.optLong("discount", 0L),

@@ -705,4 +705,121 @@ class AutoMasterPurchasePipelineTest {
         assertEquals("BL-RETRY-01", res.committedPoNumber)
         assertEquals(1, res.createdItemCount)
     }
+
+    @Test
+    fun poReceive_sanitizesBelumGrn_fillsFullPaidAmount_andClearsIdempotencyOnHttpError() = runBlocking {
+        assertEquals("Cash", PurchaseAutoMasterCoordinator.normalizePaymentMethod("Belum GRN"))
+        assertEquals("Cash", PurchaseAutoMasterCoordinator.normalizePaymentMethod("-"))
+        assertEquals("Cash", PurchaseAutoMasterCoordinator.normalizePaymentMethod("Kontan"))
+        assertEquals("Kredit", PurchaseAutoMasterCoordinator.normalizePaymentMethod("Hutang 30 Hari"))
+
+        MasterLookupStore.update(
+            MasterLookupRegistry(
+                warehouses = LookupTable.fromPairs(listOf("01" to "Gudang Utama")),
+                divisions = LookupTable.fromPairs(listOf("01" to "Sembako")),
+                groups = LookupTable.fromPairs(listOf("001" to "Umum")),
+                groupToDivision = mapOf("001" to "01"),
+                units = LookupTable.fromPairs(listOf("PCS" to "Pcs"))
+            )
+        )
+        val item = MasterItemEntity(
+            id = "B100",
+            sku = "B100",
+            name = "1 PCS BONCABE NORI LV2",
+            category = "Sembako",
+            unit = "PCS",
+            price = 1500L,
+            cost = 2428L,
+            stock = 5
+        )
+        val sup = SupplierEntity(id = "S0010", name = "KOBE", contact = "0811", terms = "Tunai")
+        db.backOfficeDao().upsertItems(listOf(item))
+        db.backOfficeDao().upsertSuppliers(listOf(sup))
+
+        var receiveAttempt = 0
+        val capturedBodies = mutableListOf<String>()
+        val capturedIdemKeys = mutableListOf<String>()
+        val mockInterceptor = Interceptor { chain ->
+            val req = chain.request()
+            val path = req.url.encodedPath
+            val (code, body) = when {
+                req.method == "POST" && path.endsWith("/purchasing/orders/PO261229003408/receive") -> {
+                    receiveAttempt++
+                    val buf = Buffer()
+                    req.body?.writeTo(buf)
+                    capturedBodies += buf.readUtf8()
+                    capturedIdemKeys += req.header("Idempotency-Key").orEmpty()
+                    if (receiveAttempt == 1) {
+                        500 to ""
+                    } else {
+                        200 to """{"data":{"notrans":"PO261229003408"}}"""
+                    }
+                }
+                else -> 200 to """{}"""
+            }
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(code)
+                .message(if (code == 200) "OK" else "Internal Server Error")
+                .body(body.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+        val apiClient = KasirApiClient(
+            defaultBaseUrl = "https://example.test",
+            extraInterceptor = mockInterceptor
+        ).apply { updateToken("test-token") }
+
+        val repo = com.example.data.BackOfficeRepository(dao = db.backOfficeDao(), apiClient = apiClient)
+        val pendingPoFromServer = com.example.data.PurchaseOrderEntity(
+            poNumber = "PO261229003408",
+            supplier = "KOBE",
+            warehouse = "Gudang Utama",
+            eta = "Menunggu GRN",
+            dateIso = "2026-12-29",
+            paymentMethod = "Belum GRN",
+            total = 24_280L,
+            paidAmount = 0L,
+            status = "Menunggu",
+            itemsSummary = "10x 1 PCS BONCABE NORI LV2"
+        )
+        val builtDraft = repo.buildGoodsReceiptDraftFromPo(pendingPoFromServer, listOf(item), listOf(sup))
+        assertEquals("Tunai", builtDraft.paymentMethod)
+        assertEquals("24280", builtDraft.paidAmountText)
+
+        // Simulasikan draft legacy yang terlanjur tersimpan dengan "Belum GRN" & paidAmountText kosong
+        val legacyRawJson = com.example.data.LocalDraftCodec.encodeGoodsReceiptDraft(
+            builtDraft.copy(paymentMethod = "Belum GRN", paidAmountText = "")
+        )
+        val decodedLegacy = com.example.data.LocalDraftCodec.decodeGoodsReceiptDraft(legacyRawJson)!!
+        assertEquals("Tunai", decodedLegacy.paymentMethod)
+
+        val coordinator = PurchaseAutoMasterCoordinator(db.backOfficeDao(), apiClient)
+        val dirtyDraft = builtDraft.copy(paymentMethod = "Belum GRN", paidAmountText = "")
+
+        val failedRes = coordinator.commitDraft(
+            draft = dirtyDraft,
+            catalogItems = listOf(item),
+            suppliersList = listOf(sup)
+        )
+        assertTrue(failedRes.mutation.rejected)
+        assertEquals("Tunai", failedRes.updatedDraft.paymentMethod)
+
+        val retryRes = coordinator.commitDraft(
+            draft = failedRes.updatedDraft.copy(paidAmountText = ""),
+            catalogItems = listOf(item),
+            suppliersList = listOf(sup)
+        )
+        assertFalse("Retry harus berhasil: ${retryRes.mutation.message}", retryRes.mutation.rejected)
+        assertEquals(2, capturedBodies.size)
+        assertTrue(
+            "Idempotency-Key harus di-reset setelah HttpError agar retry bersih",
+            capturedIdemKeys[0].isNotBlank() && capturedIdemKeys[1].isNotBlank() && capturedIdemKeys[0] != capturedIdemKeys[1]
+        )
+
+        val sentJson = org.json.JSONObject(capturedBodies[1])
+        assertEquals("Cash", sentJson.getString("caraBayar"))
+        assertEquals(24_280.0, sentJson.getDouble("jmlBayar"), 0.01)
+    }
 }
+

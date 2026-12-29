@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -54,12 +55,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.MasterItemEntity
+import com.example.data.StockPolicy
 import com.example.data.SupplierEntity
 import com.example.ui.FormatUtils
+import com.example.ui.ItemSortOption
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.FluentDropdownChip
 import com.example.ui.components.FluentEmptyState
 import com.example.ui.components.FluentFieldLabel
+import com.example.ui.components.FluentFilterChip
 import com.example.ui.components.FluentIcon
 import com.example.ui.components.FluentIcons
 import com.example.ui.components.FluentInfoBar
@@ -101,6 +105,8 @@ fun DirectPurchaseCatalogPickerScreen(
         mutableStateOf(initialSupplierFilter.ifBlank { "Semua" })
     }
     var selectedGroup by remember { mutableStateOf("Semua") }
+    var selectedStockFilter by remember { mutableStateOf("Semua") }
+    var selectedSortOption by remember { mutableStateOf(ItemSortOption.NEWEST) }
     var isGridMode by remember { mutableStateOf(false) } // Default: List vertikal ringkas
     var showFilterSheet by remember { mutableStateOf(false) }
     var showBarcodeScanner by remember { mutableStateOf(false) }
@@ -143,9 +149,16 @@ fun DirectPurchaseCatalogPickerScreen(
             .sortedBy { it.lowercase() }
     }
 
-    val filteredItems = remember(items, searchQuery, selectedSupplier, selectedGroup) {
+    val filteredItems = remember(
+        items,
+        searchQuery,
+        selectedSupplier,
+        selectedGroup,
+        selectedStockFilter,
+        selectedSortOption
+    ) {
         val q = searchQuery.trim().lowercase()
-        items.filter { item ->
+        val base = items.filter { item ->
             val matchSupplier = selectedSupplier == "Semua" ||
                 item.supplier.equals(selectedSupplier, ignoreCase = true)
             val catLabel = item.groupName.ifBlank { item.category }.trim()
@@ -153,18 +166,38 @@ fun DirectPurchaseCatalogPickerScreen(
                 catLabel.equals(selectedGroup, ignoreCase = true) ||
                 item.groupName.equals(selectedGroup, ignoreCase = true) ||
                 item.category.equals(selectedGroup, ignoreCase = true)
+            val matchStock = StockPolicy.matchesStockFilter(item, selectedStockFilter)
             val matchQuery = q.isEmpty() ||
                 item.name.lowercase().contains(q) ||
                 item.id.lowercase().contains(q) ||
                 item.sku.lowercase().contains(q) ||
                 item.factoryBarcode.lowercase().contains(q) ||
                 item.supplier.lowercase().contains(q)
-            matchSupplier && matchGroup && matchQuery
+            matchSupplier && matchGroup && matchStock && matchQuery
+        }
+        when (selectedSortOption) {
+            ItemSortOption.NEWEST -> base.sortedWith(MasterItemEntity.newestComparator)
+            ItemSortOption.NAME_ASC -> base.sortedBy { it.name.lowercase() }
+            ItemSortOption.NAME_DESC -> base.sortedByDescending { it.name.lowercase() }
+            ItemSortOption.CODE_ASC -> base.sortedBy { it.id.lowercase() }
+            ItemSortOption.PRICE_DESC -> base.sortedByDescending { it.price }
+            ItemSortOption.PRICE_ASC -> base.sortedBy { it.price }
+            ItemSortOption.STOCK_ASC -> base.sortedBy { it.stock }
+            ItemSortOption.MAX_STOCK_DESC -> base.sortedWith(
+                compareByDescending<MasterItemEntity> { it.maxStock }.thenBy { it.name.lowercase() }
+            )
+            ItemSortOption.MAX_STOCK_ASC -> base.sortedWith(
+                compareBy<MasterItemEntity> { if (it.maxStock > 0) 0 else 1 }
+                    .thenBy { it.maxStock }
+                    .thenBy { it.name.lowercase() }
+            )
         }
     }
 
     val activeFilterCount = (if (selectedSupplier != "Semua") 1 else 0) +
-        (if (selectedGroup != "Semua") 1 else 0)
+        (if (selectedGroup != "Semua") 1 else 0) +
+        (if (selectedStockFilter != "Semua") 1 else 0) +
+        (if (selectedSortOption != ItemSortOption.NEWEST) 1 else 0)
 
     if (showBarcodeScanner) {
         BarcodeScannerDialog(
@@ -223,6 +256,8 @@ fun DirectPurchaseCatalogPickerScreen(
                         onClick = {
                             selectedSupplier = "Semua"
                             selectedGroup = "Semua"
+                            selectedStockFilter = "Semua"
+                            selectedSortOption = ItemSortOption.NEWEST
                         },
                         contentColor = colors.accentBlue,
                         modifier = Modifier.testTag("direct_picker_filter_reset")
@@ -250,6 +285,41 @@ fun DirectPurchaseCatalogPickerScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("direct_picker_group_dropdown")
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FluentFieldLabel("Status Stok")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("Semua", "Tersedia", "Menipis", "Habis", "Perlu Restok", "Over Stok").forEach { status ->
+                            FluentFilterChip(
+                                label = status,
+                                selected = selectedStockFilter == status,
+                                onClick = { selectedStockFilter = status },
+                                modifier = Modifier.testTag("direct_picker_stock_${status.lowercase().replace(" ", "_")}")
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FluentFieldLabel("Urutkan Berdasarkan")
+                    FluentDropdownChip(
+                        selectedLabel = selectedSortOption.label,
+                        options = ItemSortOption.entries.map { it.label },
+                        onSelect = { label ->
+                            ItemSortOption.entries.firstOrNull { it.label == label }?.let {
+                                selectedSortOption = it
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("direct_picker_sort_dropdown")
                     )
                 }
 
@@ -303,10 +373,16 @@ fun DirectPurchaseCatalogPickerScreen(
                 )
 
                 // Search + Barcode Scanner + Horizontal Category Pills + Filter Pemasok
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface),
+                    contentAlignment = Alignment.Center
+                ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
+                        .widthIn(max = 840.dp)
                         .padding(top = 8.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -325,6 +401,46 @@ fun DirectPurchaseCatalogPickerScreen(
                                 .weight(1f)
                                 .testTag("direct_picker_search_input")
                         )
+                        // Filter button dipindah ke antara Search dan Scan
+                        Box {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (activeFilterCount > 0) colors.navPillActiveBg else colors.inputBackground,
+                                border = BorderStroke(
+                                    0.75.dp,
+                                    if (activeFilterCount > 0) colors.accentBlue else colors.cardBorder
+                                ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(role = Role.Button) { showFilterSheet = true }
+                                    .testTag("direct_picker_filter_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    FluentIcon(
+                                        resId = FluentIcons.Filter,
+                                        contentDescription = "Filter & urutkan katalog",
+                                        tint = if (activeFilterCount > 0) colors.accentBlue else alias.neutralForeground1,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            if (activeFilterCount > 0) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.accentBlue,
+                                    modifier = Modifier.align(Alignment.TopEnd)
+                                ) {
+                                    Text(
+                                        text = "$activeFilterCount",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = colors.accentBlue,
@@ -382,7 +498,7 @@ fun DirectPurchaseCatalogPickerScreen(
                         }
                     }
 
-                    // Supplier Filter + Product Count (tanpa Pilih Semua / multi-select)
+                    // Ringkasan filter aktif & jumlah produk
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -390,41 +506,24 @@ fun DirectPurchaseCatalogPickerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (activeFilterCount > 0) colors.navPillActiveBg else colors.inputBackground,
-                            border = BorderStroke(
-                                0.75.dp,
-                                if (activeFilterCount > 0) colors.accentBlue else colors.cardBorder
-                            ),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(role = Role.Button) { showFilterSheet = true }
-                                .testTag("direct_picker_filter_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                FluentIcon(
-                                    resId = FluentIcons.Filter,
-                                    contentDescription = "Filter pemasok",
-                                    tint = if (activeFilterCount > 0) colors.accentBlue else alias.neutralForeground2,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = if (selectedSupplier != "Semua") selectedSupplier else "Filter Pemasok",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (activeFilterCount > 0) colors.accentBlue else alias.neutralForeground1,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
+                        Text(
+                            text = buildString {
+                                if (selectedSupplier != "Semua") append(selectedSupplier)
+                                if (selectedStockFilter != "Semua") {
+                                    if (isNotEmpty()) append(" • ")
+                                    append("Stok $selectedStockFilter")
+                                }
+                                if (selectedSortOption != ItemSortOption.NEWEST) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append(selectedSortOption.label)
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accentBlue,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
                         Text(
                             text = "${filteredItems.size} produk",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -441,6 +540,7 @@ fun DirectPurchaseCatalogPickerScreen(
                             )
                         }
                     }
+                }
                 }
 
                 HorizontalDivider(color = colors.dividerColor)
@@ -460,63 +560,77 @@ fun DirectPurchaseCatalogPickerScreen(
                         )
                     }
                 } else if (isGridMode) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth()
-                            .testTag("direct_picker_grid"),
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 12.dp,
-                            bottom = bottomSpacer
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.TopCenter
                     ) {
-                        items(filteredItems, key = { it.id }) { item ->
-                            val qty = selectedQtyMap[item.id] ?: 0
-                            CatalogGridProductCard(
-                                item = item,
-                                qty = qty,
-                                onAddOne = {
-                                    selectedQtyMap[item.id] = (selectedQtyMap[item.id] ?: 0) + 1
-                                },
-                                onQtyChange = { next ->
-                                    if (next <= 0) selectedQtyMap.remove(item.id)
-                                    else selectedQtyMap[item.id] = next
-                                }
-                            )
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = 840.dp)
+                                .testTag("direct_picker_grid"),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 12.dp,
+                                bottom = bottomSpacer
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(filteredItems, key = { it.id }) { item ->
+                                val qty = selectedQtyMap[item.id] ?: 0
+                                CatalogGridProductCard(
+                                    item = item,
+                                    qty = qty,
+                                    onAddOne = {
+                                        selectedQtyMap[item.id] = (selectedQtyMap[item.id] ?: 0) + 1
+                                    },
+                                    onQtyChange = { next ->
+                                        if (next <= 0) selectedQtyMap.remove(item.id)
+                                        else selectedQtyMap[item.id] = next
+                                    }
+                                )
+                            }
                         }
                     }
                 } else {
-                    LazyColumn(
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth()
-                            .testTag("direct_picker_list"),
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 10.dp,
-                            bottom = bottomSpacer
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.TopCenter
                     ) {
-                        items(filteredItems, key = { it.id }) { item ->
-                            val qty = selectedQtyMap[item.id] ?: 0
-                            CatalogListProductCard(
-                                item = item,
-                                qty = qty,
-                                onAddOne = {
-                                    selectedQtyMap[item.id] = (selectedQtyMap[item.id] ?: 0) + 1
-                                },
-                                onQtyChange = { next ->
-                                    if (next <= 0) selectedQtyMap.remove(item.id)
-                                    else selectedQtyMap[item.id] = next
-                                }
-                            )
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = 840.dp)
+                                .testTag("direct_picker_list"),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 10.dp,
+                                bottom = bottomSpacer
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(filteredItems, key = { it.id }) { item ->
+                                val qty = selectedQtyMap[item.id] ?: 0
+                                CatalogListProductCard(
+                                    item = item,
+                                    qty = qty,
+                                    onAddOne = {
+                                        selectedQtyMap[item.id] = (selectedQtyMap[item.id] ?: 0) + 1
+                                    },
+                                    onQtyChange = { next ->
+                                        if (next <= 0) selectedQtyMap.remove(item.id)
+                                        else selectedQtyMap[item.id] = next
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -530,6 +644,7 @@ fun DirectPurchaseCatalogPickerScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .widthIn(max = 840.dp)
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
@@ -805,6 +920,17 @@ private fun CatalogGridProductCard(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            val stockBg = when {
+                isOutOfStock -> colors.roseBg
+                isLowStock -> colors.amberBg
+                else -> colors.inputBackground
+            }
+            val stockFg = when {
+                isOutOfStock -> colors.roseText
+                isLowStock -> colors.amberText
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -819,13 +945,29 @@ private fun CatalogGridProductCard(
                 )
                 if (inCart) {
                     Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = stockBg,
+                        modifier = Modifier.align(Alignment.TopStart)
+                    ) {
+                        Text(
+                            text = "Stok: ${item.stock}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Medium,
+                            color = stockFg,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (inCart) {
+                    Surface(
                         shape = CircleShape,
                         color = colors.accentBlue,
                         modifier = Modifier.align(Alignment.TopEnd)
                     ) {
                         Text(
                             text = "$qty",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -862,33 +1004,24 @@ private fun CatalogGridProductCard(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val stockBg = when {
-                    isOutOfStock -> colors.roseBg
-                    isLowStock -> colors.amberBg
-                    else -> colors.inputBackground
-                }
-                val stockFg = when {
-                    isOutOfStock -> colors.roseText
-                    isLowStock -> colors.amberText
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                Surface(shape = RoundedCornerShape(6.dp), color = stockBg) {
-                    Text(
-                        text = "Stok: ${item.stock}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.Medium,
-                        color = stockFg,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                    )
-                }
-
-                if (!inCart) {
+            if (!inCart) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(shape = RoundedCornerShape(6.dp), color = stockBg) {
+                        Text(
+                            text = "Stok: ${item.stock}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Medium,
+                            color = stockFg,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -913,55 +1046,67 @@ private fun CatalogGridProductCard(
                             }
                         }
                     }
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable(role = Role.Button) { onQtyChange(qty - 1) }
-                                .testTag("direct_picker_dec_${item.id}"),
-                            contentAlignment = Alignment.Center
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { onQtyChange(qty - 1) }
+                            .testTag("direct_picker_dec_${item.id}"),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.inputBackground,
+                            border = BorderStroke(0.75.dp, colors.cardBorder),
+                            modifier = Modifier.size(30.dp)
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = colors.inputBackground,
-                                border = BorderStroke(0.75.dp, colors.cardBorder),
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    FluentIcon(
-                                        resId = FluentIcons.SubtractSmall,
-                                        contentDescription = "Kurangi ${item.name}",
-                                        tint = alias.neutralForeground1,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
+                            Box(contentAlignment = Alignment.Center) {
+                                FluentIcon(
+                                    resId = FluentIcons.SubtractSmall,
+                                    contentDescription = "Kurangi ${item.name}",
+                                    tint = alias.neutralForeground1,
+                                    modifier = Modifier.size(14.dp)
+                                )
                             }
                         }
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable(role = Role.Button) { onQtyChange(qty + 1) }
-                                .testTag("direct_picker_inc_${item.id}"),
-                            contentAlignment = Alignment.Center
+                    }
+                    Text(
+                        text = "$qty",
+                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = colors.accentBlue
+                    )
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { onQtyChange(qty + 1) }
+                            .testTag("direct_picker_inc_${item.id}"),
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.accentBlue,
+                            modifier = Modifier.size(30.dp)
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = colors.accentBlue,
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    FluentIcon(
-                                        resId = FluentIcons.AddSmall,
-                                        contentDescription = "Tambah ${item.name}",
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
+                            Box(contentAlignment = Alignment.Center) {
+                                FluentIcon(
+                                    resId = FluentIcons.AddSmall,
+                                    contentDescription = "Tambah ${item.name}",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
                             }
                         }
                     }

@@ -207,7 +207,9 @@ internal fun MainViewModel.openDirectManualFormEntryImpl() {
             initialSupplierName = ""
         )
         val origin = currentUiState.destination.takeIf {
-            it != AppDestination.GOODS_RECEIPT_EDITOR && it != AppDestination.DIRECT_PURCHASE_PICKER
+            it != AppDestination.GOODS_RECEIPT_EDITOR &&
+                it != AppDestination.DIRECT_PURCHASE_PICKER &&
+                it != AppDestination.MASTER
         } ?: AppDestination.PURCHASING
         updateUiState {
             it.copy(
@@ -224,9 +226,22 @@ internal fun MainViewModel.openDirectManualFormEntryImpl() {
                 goodsReceiptOriginDestination = origin,
                 goodsReceiptAiCompletedToForm = false,
                 directPickerAutoLaunchedFromEmptyForm = true,
-                destination = AppDestination.DIRECT_PURCHASE_PICKER
+                isPickingItemsForPurchaseDraft = false,
+                isPickingItemsForPurchaseCart = true,
+                selectedItemIds = emptySet(),
+                masterTab = MasterTab.ITEMS,
+                destination = AppDestination.MASTER
             )
         }
+    }
+}
+
+internal fun MainViewModel.openMainCatalogForPurchaseCartImpl() {
+    val draft = currentUiState.activeGoodsReceiptDraft
+    if (draft == null) {
+        openDirectManualFormEntryImpl()
+    } else {
+        openCatalogPickerFromDraftImpl()
     }
 }
 
@@ -234,8 +249,89 @@ internal fun MainViewModel.openCatalogPickerFromDraftImpl() {
     updateUiState {
         it.copy(
             directPickerAutoLaunchedFromEmptyForm = false,
-            destination = AppDestination.DIRECT_PURCHASE_PICKER
+            isPickingItemsForPurchaseDraft = false,
+            isPickingItemsForPurchaseCart = true,
+            selectedItemIds = emptySet(),
+            activeSheet = null,
+            activeFilterDrawer = null,
+            masterTab = MasterTab.ITEMS,
+            destination = AppDestination.MASTER
         )
+    }
+}
+
+internal fun MainViewModel.addSingleItemToPurchaseCartImpl(item: com.example.data.MasterItemEntity) {
+    val current = currentUiState.activeGoodsReceiptDraft ?: return
+    val existingIdx = current.lines.indexOfFirst { line ->
+        line.matchedItemId != null && line.matchedItemId.equals(item.id, ignoreCase = true)
+    }
+    val updatedLines = if (existingIdx >= 0) {
+        current.lines.toMutableList().apply {
+            val line = get(existingIdx)
+            val nextQty = if (line.isRemovedFromPo) 1 else (line.qty.coerceAtLeast(0) + 1)
+            set(existingIdx, line.copy(qty = nextQty, isRemovedFromPo = false))
+        }
+    } else {
+        val nextBuy = item.cost.coerceAtLeast(0L)
+        val nextSell = item.price.coerceAtLeast(0L)
+        current.lines + com.example.data.ai.GoodsReceiptLineDraft(
+            lineId = "cart_${item.id}_${System.currentTimeMillis()}",
+            rawName = item.name,
+            matchStatus = com.example.data.ai.MatchStatus.MATCHED,
+            matchedItemId = item.id,
+            matchedItemName = item.name,
+            stagingPlu = item.sku,
+            stagingName = item.name,
+            stagingUnit = item.unit.ifBlank { "pcs" },
+            stagingSellPrice = nextSell,
+            stagingBarcode = item.factoryBarcode,
+            qty = 1,
+            orderedQty = null,
+            previousBuyPrice = nextBuy,
+            previousSellPrice = nextSell,
+            actualUnitPrice = nextBuy,
+            sellPrice = nextSell
+        )
+    }
+    val updatedDraft = current.copy(lines = updatedLines)
+    updateUiState {
+        it.copy(activeGoodsReceiptDraft = updatedDraft)
+    }
+    viewModelScope.launch {
+        prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(updatedDraft))
+    }
+}
+
+internal fun MainViewModel.returnFromMainCatalogToPurchaseCartImpl() {
+    val draft = currentUiState.activeGoodsReceiptDraft
+    val autoEmpty = currentUiState.directPickerAutoLaunchedFromEmptyForm &&
+        (draft == null || draft.activeLines.isEmpty())
+    if (autoEmpty) {
+        updateUiState {
+            it.copy(
+                activeGoodsReceiptDraft = null,
+                directPickerAutoLaunchedFromEmptyForm = false,
+                goodsReceiptAiCompletedToForm = false,
+                isPickingItemsForPurchaseCart = false,
+                destination = it.goodsReceiptOriginDestination
+            )
+        }
+    } else if (draft != null) {
+        updateUiState {
+            it.copy(
+                directPickerAutoLaunchedFromEmptyForm = false,
+                isPickingItemsForPurchaseCart = false,
+                destination = AppDestination.GOODS_RECEIPT_EDITOR
+            )
+        }
+    } else {
+        updateUiState {
+            it.copy(
+                directPickerAutoLaunchedFromEmptyForm = false,
+                isPickingItemsForPurchaseCart = false,
+                destination = AppDestination.PURCHASING
+            )
+        }
     }
 }
 
@@ -404,6 +500,7 @@ internal fun MainViewModel.closeGoodsReceiptEditorImpl(saveDraft: Boolean) {
             goodsReceiptSubmitStep = null,
             directPickerAutoLaunchedFromEmptyForm = false,
             goodsReceiptAiCompletedToForm = false,
+            isPickingItemsForPurchaseCart = false,
             activeGoodsReceiptDraft = if (saveDraft) currentDraft else null,
             destination = origin
         )
@@ -802,8 +899,11 @@ internal fun MainViewModel.submitGoodsReceiptDraftImpl(draft: GoodsReceiptDraft)
                 goodsReceiptSubmitError = null
             )
         }
+        val cleanSubmitDraft = draft.copy(
+            paymentMethod = PurchaseOrderEntity.sanitizeInputPaymentMethod(draft.paymentMethod)
+        )
         val detailed = repository.commitGoodsReceiptDraftDetailed(
-            draft = draft,
+            draft = cleanSubmitDraft,
             catalogItems = items.value,
             suppliersList = suppliers.value,
             onProgress = { stepLabel ->
@@ -870,7 +970,7 @@ internal fun MainViewModel.submitGoodsReceiptDraftImpl(draft: GoodsReceiptDraft)
                 SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
             },
             dueDateIso = detailed.updatedDraft.dueDateIso,
-            paymentMethod = detailed.updatedDraft.paymentMethod.ifBlank { "Tunai" },
+            paymentMethod = PurchaseOrderEntity.sanitizeInputPaymentMethod(detailed.updatedDraft.paymentMethod),
             notes = detailed.updatedDraft.notes,
             total = grandTotal,
             paidAmount = paidAmount.coerceAtMost(grandTotal),
@@ -894,7 +994,8 @@ internal fun MainViewModel.submitGoodsReceiptDraftImpl(draft: GoodsReceiptDraft)
             itemCount = activeLines.size,
             totalQty = activeLines.sumOf { it.qty.coerceAtLeast(0) },
             itemNamesPreview = previewNames,
-            poSnapshot = poSnapshot
+            poSnapshot = poSnapshot,
+            isSyncedRemote = res.syncedRemote
         )
         updateUiState {
             it.copy(

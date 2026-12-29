@@ -341,6 +341,25 @@ data class PurchaseOrderEntity(
                 m.contains("e-wallet") ||
                 m.contains("belum grn")
         }
+
+        /**
+         * Membersihkan placeholder status tampilan ("Belum GRN", "-", "N/A", atau kosong)
+         * sebelum dipakai di form pembayaran / payload API agar tidak ditolak server.
+         */
+        fun sanitizeInputPaymentMethod(rawMethod: String, defaultMethod: String = "Tunai"): String {
+            val cleaned = rawMethod.trim()
+            val lower = cleaned.lowercase(java.util.Locale.US)
+            return if (
+                cleaned.isEmpty() ||
+                cleaned == "-" ||
+                lower == "n/a" ||
+                lower.contains("belum grn")
+            ) {
+                defaultMethod
+            } else {
+                cleaned
+            }
+        }
     }
 }
 

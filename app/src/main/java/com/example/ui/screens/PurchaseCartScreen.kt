@@ -20,10 +20,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -32,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,14 +51,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.MasterItemEntity
 import com.example.data.SupplierEntity
 import com.example.data.ai.GoodsReceiptDraft
 import com.example.data.ai.GoodsReceiptLineDraft
@@ -65,6 +74,8 @@ import com.example.data.ai.ReceiptMode
 import com.example.data.api.MasterLookupStore
 import com.example.ui.FilterDateUtils
 import com.example.ui.FormatUtils
+import com.example.ui.components.DirectReceiptLineReconcileDrawer
+import com.example.ui.components.FluentDatePickerSheet
 import com.example.ui.components.FluentDropdownChip
 import com.example.ui.components.FluentEmptyState
 import com.example.ui.components.FluentFieldLabel
@@ -81,6 +92,7 @@ import com.example.ui.components.FluentSubtleButton
 import com.example.ui.components.FluentTextBox
 import com.example.ui.components.FullScreenEditorTopBar
 import com.example.ui.components.InfoBarSeverity
+import com.example.ui.components.PricingBulkScope
 import com.example.ui.components.computeRoundedSellPrice
 import com.example.ui.theme.FluentEmerald
 import com.example.ui.theme.FluentTheme
@@ -89,16 +101,13 @@ import kotlin.math.abs
 
 enum class PurchaseCartTab(val stepNumber: Int, val label: String) {
     CART(1, "Keranjang"),
-    GRN_PAYMENT(2, "Pembayaran"),
+    GRN_PAYMENT(2, "Faktur & Bayar"),
     SELL_PRICE(3, "Harga Jual")
 }
 
 /**
- * Layar utama Pembelian ala sistem POS dengan 3 tab berurutan yang jelas dan
- * seluruh daftar tervirtualisasi (LazyColumn) agar tetap mulus & bebas ANR
- * meski PO/struk berisi puluhan item.
- *
- * Katalog Reusable, PO, dan Scan AI seluruhnya hanyalah alat bantu yang memasukkan item ke Cart ini.
+ * Layar utama Pembelian ala sistem POS dengan 3 langkah berurutan yang jelas dan
+ * seluruh daftar tervirtualisasi (LazyColumn) agar tetap mulus & bebas ANR.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,12 +116,14 @@ fun PurchaseCartScreen(
     suppliers: List<SupplierEntity>,
     warehouseOptions: List<String>,
     isBusy: Boolean,
+    catalogItems: List<MasterItemEntity> = emptyList(),
     submitStepLabel: String? = null,
     submitError: String? = null,
     initialTab: PurchaseCartTab = PurchaseCartTab.CART,
     onDraftChange: (GoodsReceiptDraft) -> Unit,
     onOpenCatalogPicker: () -> Unit,
     onOpenAiScanner: () -> Unit,
+    onAddSupplier: (() -> Unit)? = null,
     onSaveDraftAndExit: (() -> Unit)? = null,
     onRequestExit: () -> Unit,
     onSubmit: (GoodsReceiptDraft) -> Unit
@@ -124,6 +135,7 @@ fun PurchaseCartScreen(
     var formError by remember(draft.draftId) { mutableStateOf<String?>(null) }
     var showSupplierSheet by remember { mutableStateOf(false) }
     var editingLineId by remember(draft.draftId) { mutableStateOf<String?>(null) }
+    var reconcilingLineId by remember(draft.draftId) { mutableStateOf<String?>(null) }
     var showClearCartDialog by remember { mutableStateOf(false) }
 
     val activeLines = remember(draft.lines) { draft.activeLines }
@@ -218,7 +230,12 @@ fun PurchaseCartScreen(
         CartItemQuickEditSheet(
             line = editingLine,
             canSoftRemove = isPoLine,
+            canReconcileCatalog = catalogItems.isNotEmpty(),
             onDismiss = { editingLineId = null },
+            onOpenReconcile = {
+                editingLineId = null
+                reconcilingLineId = editingLine.lineId
+            },
             onSave = { updated ->
                 val next = draft.lines.map { if (it.lineId == updated.lineId) updated else it }
                 onDraftChange(draft.copy(lines = next))
@@ -235,6 +252,35 @@ fun PurchaseCartScreen(
                 }
                 editingLineId = null
             }
+        )
+    }
+
+    val reconcilingLine = remember(draft.lines, reconcilingLineId) {
+        draft.lines.firstOrNull { it.lineId == reconcilingLineId }
+    }
+    if (reconcilingLine != null && catalogItems.isNotEmpty()) {
+        val availableUnits = remember {
+            MasterLookupStore.current.units.allNames().filter { it.isNotBlank() }.distinct()
+        }
+        DirectReceiptLineReconcileDrawer(
+            line = reconcilingLine,
+            catalogItems = catalogItems,
+            availableUnits = availableUnits,
+            onApply = { updatedLine ->
+                onDraftChange(
+                    draft.copy(
+                        lines = draft.lines.map {
+                            if (it.lineId == updatedLine.lineId) updatedLine else it
+                        }
+                    )
+                )
+                reconcilingLineId = null
+            },
+            onDelete = {
+                onDraftChange(draft.copy(lines = draft.lines.filterNot { it.lineId == reconcilingLine.lineId }))
+                reconcilingLineId = null
+            },
+            onDismiss = { reconcilingLineId = null }
         )
     }
 
@@ -287,9 +333,51 @@ fun PurchaseCartScreen(
         )
     }
 
+    val isTempoPayment = !com.example.data.PurchaseOrderEntity.isImmediateCashOrNonDebtMethod(draft.paymentMethod)
+    val isUnderpaidNonTempo = isNonTempoUnderpaid(isTempoPayment, draft.paidAmountText, grandTotal)
+
+    val validatePaymentStep: () -> Boolean = {
+        val cleanDue = draft.dueDateIso.trim()
+        val cleanDate = draft.invoiceDateIso.trim()
+        when {
+            !validateBeforeAdvance() -> false
+            cleanDue.isNotBlank() && !FilterDateUtils.isValidIsoDate(cleanDue) -> {
+                formError = "Format Jatuh Tempo tidak valid (YYYY-MM-DD)."
+                activeTab = PurchaseCartTab.GRN_PAYMENT
+                false
+            }
+            cleanDate.isNotBlank() && !FilterDateUtils.isValidIsoDate(cleanDate) -> {
+                formError = "Format Tanggal Faktur tidak valid (YYYY-MM-DD)."
+                activeTab = PurchaseCartTab.GRN_PAYMENT
+                false
+            }
+            isUnderpaidNonTempo -> {
+                formError = "Nominal pembayaran ${draft.paymentMethod} masih kurang dari total tagihan. Pilih 'Uang Pas' atau ubah ke 'Tempo'."
+                activeTab = PurchaseCartTab.GRN_PAYMENT
+                false
+            }
+            else -> {
+                formError = null
+                true
+            }
+        }
+    }
+
+    val completedSteps = remember(draft.lines, draft.supplier.effectiveName, activeTab, isUnderpaidNonTempo) {
+        buildSet {
+            if (draft.activeLines.any { it.qty > 0 } && draft.supplier.effectiveName.isNotBlank()) {
+                add(PurchaseCartTab.CART)
+            }
+            if (activeTab == PurchaseCartTab.SELL_PRICE && !isUnderpaidNonTempo) {
+                add(PurchaseCartTab.GRN_PAYMENT)
+            }
+        }
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .testTag("purchase_cart_screen"),
         color = MaterialTheme.colorScheme.background
     ) {
@@ -325,95 +413,110 @@ fun PurchaseCartScreen(
                 }
             )
 
-            // 3-Step POS Tab Strip
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surface
-            ) {
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        PurchaseCartTab.entries.forEach { tab ->
-                            val tag = when (tab) {
-                                PurchaseCartTab.CART -> "pos_cart_tab_cart"
-                                PurchaseCartTab.GRN_PAYMENT -> "pos_cart_tab_grn"
-                                PurchaseCartTab.SELL_PRICE -> "pos_cart_tab_pricing"
-                            }
-                            FluentFilterChip(
-                                label = "${tab.stepNumber}. ${tab.label}",
-                                selected = activeTab == tab,
-                                onClick = {
-                                    if (tab == PurchaseCartTab.CART) {
-                                        formError = null
-                                        activeTab = tab
-                                    } else if (validateBeforeAdvance()) {
-                                        activeTab = tab
-                                    }
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag(tag)
-                            )
-                        }
+            // 3-Step Visual Progress Stepper
+            PurchaseCartStepperBar(
+                activeTab = activeTab,
+                completedTabs = completedSteps,
+                onSelectTab = { tab ->
+                    if (tab == PurchaseCartTab.CART) {
+                        formError = null
+                        activeTab = tab
+                    } else if (tab == PurchaseCartTab.GRN_PAYMENT) {
+                        if (validateBeforeAdvance()) activeTab = tab
+                    } else if (validatePaymentStep()) {
+                        activeTab = tab
                     }
-                    HorizontalDivider(color = colors.dividerColor)
                 }
-            }
+            )
 
             // Inline error banners
             val combinedError = submitError ?: formError
             if (!combinedError.isNullOrBlank()) {
-                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     FluentInfoBar(
                         message = combinedError,
                         severity = InfoBarSeverity.ERROR,
                         onDismiss = { formError = null },
-                        modifier = Modifier.testTag("goods_receipt_submit_error_banner")
+                        modifier = Modifier
+                            .widthIn(max = 760.dp)
+                            .testTag("goods_receipt_submit_error_banner")
                     )
                 }
             }
 
-            // Tab Content (each tab is a virtualized LazyColumn!)
-            AnimatedContent(
-                targetState = activeTab,
-                transitionSpec = {
-                    val forward = targetState.ordinal >= initialState.ordinal
-                    if (forward) {
-                        (slideInHorizontally { it / 6 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { -it / 6 } + fadeOut())
-                    } else {
-                        (slideInHorizontally { -it / 6 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { it / 6 } + fadeOut())
+            // Tab Content (each tab is a virtualized LazyColumn, centered for tablets)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = {
+                        val forward = targetState.ordinal >= initialState.ordinal
+                        if (forward) {
+                            (slideInHorizontally { it / 6 } + fadeIn()) togetherWith
+                                (slideOutHorizontally { -it / 6 } + fadeOut())
+                        } else {
+                            (slideInHorizontally { -it / 6 } + fadeIn()) togetherWith
+                                (slideOutHorizontally { it / 6 } + fadeOut())
+                        }
+                    },
+                    label = "pos_purchase_cart_tab",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 760.dp)
+                ) { tab ->
+                    when (tab) {
+                        PurchaseCartTab.CART -> PosCartTabBody(
+                            draft = draft,
+                            onOpenSupplierPicker = { showSupplierSheet = true },
+                            onAddSupplier = onAddSupplier ?: { showSupplierSheet = true },
+                            onOpenAiScanner = onOpenAiScanner,
+                            onEditLine = { editingLineId = it.lineId },
+                            onDraftChange = onDraftChange
+                        )
+
+                        PurchaseCartTab.GRN_PAYMENT -> PosGrnPaymentTabBody(
+                            draft = draft,
+                            resolvedWarehouses = resolvedWarehouses,
+                            onDraftChange = { updated ->
+                                formError = null
+                                onDraftChange(updated)
+                            }
+                        )
+
+                        PurchaseCartTab.SELL_PRICE -> PosSellPriceTabBody(
+                            draft = draft,
+                            onDraftChange = onDraftChange
+                        )
                     }
-                },
-                label = "pos_purchase_cart_tab",
-                modifier = Modifier.weight(1f).fillMaxWidth()
-            ) { tab ->
-                when (tab) {
-                    PurchaseCartTab.CART -> PosCartTabBody(
-                        draft = draft,
-                        resolvedWarehouses = resolvedWarehouses,
-                        onOpenSupplierPicker = { showSupplierSheet = true },
-                        onOpenCatalogPicker = onOpenCatalogPicker,
-                        onOpenAiScanner = onOpenAiScanner,
-                        onEditLine = { editingLineId = it.lineId },
-                        onDraftChange = onDraftChange
-                    )
+                }
 
-                    PurchaseCartTab.GRN_PAYMENT -> PosGrnPaymentTabBody(
-                        draft = draft,
-                        resolvedWarehouses = resolvedWarehouses,
-                        onDraftChange = onDraftChange
-                    )
-
-                    PurchaseCartTab.SELL_PRICE -> PosSellPriceTabBody(
-                        draft = draft,
-                        onDraftChange = onDraftChange
-                    )
+                if (activeTab == PurchaseCartTab.CART) {
+                    FloatingActionButton(
+                        onClick = onOpenCatalogPicker,
+                        containerColor = colors.accentBlue,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = 16.dp)
+                            .testTag("pos_cart_open_catalog_btn")
+                    ) {
+                        FluentIcon(
+                            resId = FluentIcons.Add,
+                            contentDescription = "Tambah barang dari katalog utama",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
 
@@ -454,7 +557,7 @@ fun PurchaseCartScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         when (activeTab) {
                             PurchaseCartTab.CART -> FluentPrimaryButton(
-                                text = "Lanjut Pembayaran",
+                                text = "Lanjut Faktur",
                                 leadingIcon = FluentIcons.ChevronRight,
                                 enabled = !isBusy,
                                 onClick = {
@@ -470,18 +573,8 @@ fun PurchaseCartScreen(
                                 leadingIcon = FluentIcons.ChevronRight,
                                 enabled = !isBusy,
                                 onClick = {
-                                    val cleanDue = draft.dueDateIso.trim()
-                                    val cleanDate = draft.invoiceDateIso.trim()
-                                    when {
-                                        !validateBeforeAdvance() -> Unit
-                                        cleanDue.isNotBlank() && !FilterDateUtils.isValidIsoDate(cleanDue) ->
-                                            formError = "Format Jatuh Tempo tidak valid (YYYY-MM-DD)."
-                                        cleanDate.isNotBlank() && !FilterDateUtils.isValidIsoDate(cleanDate) ->
-                                            formError = "Format Tanggal Faktur tidak valid (YYYY-MM-DD)."
-                                        else -> {
-                                            formError = null
-                                            activeTab = PurchaseCartTab.SELL_PRICE
-                                        }
+                                    if (validatePaymentStep()) {
+                                        activeTab = PurchaseCartTab.SELL_PRICE
                                     }
                                 },
                                 modifier = Modifier
@@ -499,7 +592,7 @@ fun PurchaseCartScreen(
                                 enabled = !isBusy,
                                 containerColor = FluentEmerald,
                                 onClick = {
-                                    if (validateBeforeAdvance()) {
+                                    if (validatePaymentStep()) {
                                         onSubmit(draft)
                                     }
                                 },
@@ -516,11 +609,123 @@ fun PurchaseCartScreen(
 }
 
 @Composable
+private fun PurchaseCartStepperBar(
+    activeTab: PurchaseCartTab,
+    completedTabs: Set<PurchaseCartTab>,
+    onSelectTab: (PurchaseCartTab) -> Unit
+) {
+    val colors = FluentTheme.colors
+    val alias = FluentTheme.alias
+    val tabs = PurchaseCartTab.entries
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("purchase_cart_stepper_bar"),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 760.dp)
+                    .align(Alignment.CenterHorizontally)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEachIndexed { index, tab ->
+                    val isActive = tab == activeTab
+                    val isDone = tab in completedTabs && !isActive
+                    val circleBg = when {
+                        isActive -> colors.accentBlue
+                        isDone -> FluentEmerald
+                        else -> colors.inputBackground
+                    }
+                    val circleFg = when {
+                        isActive || isDone -> MaterialTheme.colorScheme.onPrimary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    val tag = when (tab) {
+                        PurchaseCartTab.CART -> "pos_cart_tab_cart"
+                        PurchaseCartTab.GRN_PAYMENT -> "pos_cart_tab_grn"
+                        PurchaseCartTab.SELL_PRICE -> "pos_cart_tab_pricing"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectTab(tab) }
+                            .semantics {
+                                this.role = Role.Tab
+                                this.selected = isActive
+                            }
+                            .padding(horizontal = 4.dp, vertical = 8.dp)
+                            .testTag(tag),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(circleBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isDone) {
+                                FluentIcon(
+                                    resId = FluentIcons.Checkmark,
+                                    contentDescription = "Selesai",
+                                    tint = circleFg,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = tab.stepNumber.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = circleFg
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                            color = when {
+                                isActive -> colors.accentBlue
+                                isDone -> alias.neutralForeground1
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (index < tabs.lastIndex) {
+                        Box(
+                            modifier = Modifier
+                                .width(14.dp)
+                                .height(2.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isDone) FluentEmerald.copy(alpha = 0.65f)
+                                    else colors.dividerColor
+                                )
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = colors.dividerColor)
+        }
+    }
+}
+
+@Composable
 private fun PosCartTabBody(
     draft: GoodsReceiptDraft,
-    resolvedWarehouses: List<String>,
     onOpenSupplierPicker: () -> Unit,
-    onOpenCatalogPicker: () -> Unit,
+    onAddSupplier: () -> Unit,
     onOpenAiScanner: () -> Unit,
     onEditLine: (GoodsReceiptLineDraft) -> Unit,
     onDraftChange: (GoodsReceiptDraft) -> Unit
@@ -532,18 +737,15 @@ private fun PosCartTabBody(
         modifier = Modifier
             .fillMaxSize()
             .testTag("pos_cart_list"),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        // Pemasok bar ala referensi 02: Pemasok: ... v | + Tambah
+        // Pemasok bar: [Pemasok v] | [+] [Spark AI]
         item(key = "supplier_card") {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 10.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(role = Role.Button, onClick = onOpenSupplierPicker)
-                    .testTag("pos_cart_supplier_card"),
+                    .padding(bottom = 10.dp),
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(
@@ -554,70 +756,71 @@ private fun PosCartTabBody(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FluentIcon(
-                        resId = FluentIcons.People,
-                        contentDescription = null,
-                        tint = colors.accentBlue,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = draft.supplier.effectiveName.ifBlank { "Pilih Pemasok" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = alias.neutralForeground1,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    FluentIcon(
-                        resId = FluentIcons.ChevronDown,
-                        contentDescription = "Ubah pemasok",
-                        tint = alias.neutralForeground2,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button, onClick = onOpenSupplierPicker)
+                            .padding(end = 6.dp)
+                            .testTag("pos_cart_supplier_card"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FluentIcon(
+                            resId = FluentIcons.People,
+                            contentDescription = null,
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = draft.supplier.effectiveName.ifBlank { "Pilih Pemasok" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = alias.neutralForeground1,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FluentIcon(
+                            resId = FluentIcons.ChevronDown,
+                            contentDescription = "Ubah pemasok",
+                            tint = alias.neutralForeground2,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .height(22.dp)
                             .width(1.dp)
                             .background(colors.dividerColor)
                     )
-                    FluentSubtleButton(
-                        text = "+ Tambah",
-                        onClick = onOpenSupplierPicker,
-                        contentColor = colors.accentBlue
-                    )
+                    IconButton(
+                        onClick = onAddSupplier,
+                        modifier = Modifier.testTag("pos_cart_add_supplier_btn")
+                    ) {
+                        FluentIcon(
+                            resId = FluentIcons.AddSmall,
+                            contentDescription = "Tambah pemasok baru",
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenAiScanner,
+                        modifier = Modifier.testTag("pos_cart_open_ai_btn")
+                    ) {
+                        FluentIcon(
+                            resId = FluentIcons.SparkleFilled,
+                            contentDescription = "Scan Nota AI",
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
-            }
-        }
-
-        // Alat bantu pengisi keranjang: + Katalog & Scan AI
-        item(key = "cart_tools") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FluentSecondaryButton(
-                    text = "+ Katalog",
-                    leadingIcon = FluentIcons.BoxRegular,
-                    onClick = onOpenCatalogPicker,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("pos_cart_open_catalog_btn")
-                )
-                FluentSecondaryButton(
-                    text = "Scan AI",
-                    leadingIcon = FluentIcons.SparkleFilled,
-                    onClick = onOpenAiScanner,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("pos_cart_open_ai_btn")
-                )
             }
         }
 
@@ -626,7 +829,7 @@ private fun PosCartTabBody(
             item(key = "cart_empty") {
                 Box(modifier = Modifier.padding(bottom = 10.dp)) {
                     FluentEmptyState(
-                        message = "Keranjang masih kosong. Tekan + Katalog atau Scan AI untuk menambahkan barang."
+                        message = "Keranjang masih kosong. Tekan tombol + untuk memilih dari katalog utama atau ikon Spark untuk Scan AI."
                     )
                 }
             }
@@ -662,112 +865,14 @@ private fun PosCartTabBody(
             }
         }
 
-        // Form Ringkas Checkout Marketplace: Biaya Lain, Diskon Global, Catatan, Gudang & Faktur
-        item(key = "cart_extras_form") {
-            Spacer(modifier = Modifier.height(10.dp))
-            FluentFormSection(title = "Biaya Lain, Diskon & Catatan") {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FluentFieldLabel("Diskon Global (Rp)")
-                        FluentTextBox(
-                            value = if (draft.discount > 0L) draft.discount.toString() else "",
-                            onValueChange = { if (it.all(Char::isDigit)) onDraftChange(draft.copy(discount = it.toLongOrNull() ?: 0L)) },
-                            placeholder = "0",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.testTag("cart_discount_input")
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FluentFieldLabel("Biaya Tambahan (Rp)")
-                        FluentTextBox(
-                            value = if (draft.otherCost > 0L) draft.otherCost.toString() else "",
-                            onValueChange = { if (it.all(Char::isDigit)) onDraftChange(draft.copy(otherCost = it.toLongOrNull() ?: 0L)) },
-                            placeholder = "0",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.testTag("cart_other_cost_input")
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Ongkir", "Kuli", "Bongkar").forEach { tag ->
-                        val active = draft.notes.contains(tag, ignoreCase = true)
-                        FluentFilterChip(
-                            label = tag,
-                            selected = active,
-                            onClick = {
-                                val nextNotes = if (active) {
-                                    draft.notes
-                                        .replace(Regex("(^| • |, )?${Regex.escape(tag)}( • |, |$)", RegexOption.IGNORE_CASE), " ")
-                                        .replace(Regex("\\s{2,}"), " ")
-                                        .trim(' ', ',', '•')
-                                } else {
-                                    listOf(draft.notes.trim(), tag).filter { it.isNotBlank() }.joinToString(" • ")
-                                }
-                                onDraftChange(draft.copy(notes = nextNotes))
-                            }
-                        )
-                    }
-                }
-                FluentFieldLabel("Catatan")
-                FluentTextBox(
-                    value = draft.notes,
-                    onValueChange = { onDraftChange(draft.copy(notes = it)) },
-                    placeholder = "Catatan pengiriman / ongkir / pesan pemasok...",
-                    modifier = Modifier.testTag("cart_notes_input")
-                )
-                HorizontalDivider(color = colors.dividerColor)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FluentFieldLabel("Gudang Tujuan")
-                        if (resolvedWarehouses.isNotEmpty()) {
-                            FluentDropdownChip(
-                                selectedLabel = draft.warehouse.ifBlank { resolvedWarehouses.first() },
-                                options = resolvedWarehouses,
-                                onSelect = { onDraftChange(draft.copy(warehouse = it)) },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        } else {
-                            FluentTextBox(
-                                value = draft.warehouse,
-                                onValueChange = { onDraftChange(draft.copy(warehouse = it)) },
-                                placeholder = "Default server"
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FluentFieldLabel("No. Faktur")
-                        FluentTextBox(
-                            value = draft.invoiceNumber,
-                            onValueChange = { onDraftChange(draft.copy(invoiceNumber = it)) },
-                            placeholder = "Otomatis"
-                        )
-                    }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FluentFieldLabel("Tanggal Faktur")
-                    FluentTextBox(
-                        value = draft.invoiceDateIso,
-                        onValueChange = { onDraftChange(draft.copy(invoiceDateIso = it)) },
-                        placeholder = "YYYY-MM-DD",
-                        leadingIcon = FluentIcons.Calendar
-                    )
-                }
-            }
-        }
-
-        // Ringkasan Total ala Marketplace Cart
+        // Ringkasan Sementara Keranjang (diskon global, biaya tambahan, gudang & faktur dipindahkan ke Langkah 2)
         if (draft.lines.isNotEmpty()) {
             item(key = "cart_summary_card") {
                 Spacer(modifier = Modifier.height(10.dp))
                 val subtotal = draft.grossSubtotalFor(ReceiptMode.ACTUAL)
                 val totalDisc = draft.totalLineDiscount + draft.discount
                 val grand = draft.grandTotalFor(ReceiptMode.ACTUAL)
+                val newItemCount = draft.activeLines.count { it.createNewMaster && it.matchedItemId == null }
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -780,15 +885,28 @@ private fun PosCartTabBody(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        if (newItemCount > 0) {
+                            FluentInfoBar(
+                                message = "$newItemCount barang baru belum dicocokkan ke katalog. Ketuk baris barang untuk memilih atau mencocokkan.",
+                                severity = InfoBarSeverity.INFO
+                            )
+                        }
                         GrnSummaryRow(
-                            "Subtotal",
+                            "Subtotal Barang",
                             FormatUtils.formatRupiah(subtotal),
                             alias.neutralForeground1
                         )
-                        if (totalDisc > 0L) {
+                        if (draft.totalLineDiscount > 0L) {
                             GrnSummaryRow(
-                                "Diskon & Promo",
-                                "-${FormatUtils.formatRupiah(totalDisc)}",
+                                "Diskon Item",
+                                "-${FormatUtils.formatRupiah(draft.totalLineDiscount)}",
+                                colors.roseText
+                            )
+                        }
+                        if (draft.discount > 0L) {
+                            GrnSummaryRow(
+                                "Diskon Global",
+                                "-${FormatUtils.formatRupiah(draft.discount)}",
                                 colors.roseText
                             )
                         }
@@ -799,6 +917,13 @@ private fun PosCartTabBody(
                                 alias.neutralForeground2
                             )
                         }
+                        if (totalDisc == 0L && draft.otherCost == 0L) {
+                            Text(
+                                text = "Gudang, no. faktur, tanggal, diskon global & biaya tambahan diatur di langkah berikutnya.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         HorizontalDivider(color = colors.dividerColor)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -806,7 +931,7 @@ private fun PosCartTabBody(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Total Tagihan",
+                                text = "Estimasi Total",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = alias.neutralForeground1
@@ -898,9 +1023,11 @@ private fun CompactMarketplaceCartRow(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = FormatUtils.formatRupiah(buyPrice),
+                                text = if (line.isBonusFree) "Bonus • ${line.stagingUnit.ifBlank { "pcs" }}"
+                                else "${FormatUtils.formatRupiah(buyPrice)} / ${line.stagingUnit.ifBlank { "pcs" }}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (line.isBonusFree) colors.emeraldText else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (line.isBonusFree) FontWeight.SemiBold else FontWeight.Normal
                             )
                             if (isPoSource && line.orderedQty != null) {
                                 Text(
@@ -918,18 +1045,48 @@ private fun CompactMarketplaceCartRow(
                                 )
                             }
                         }
-                        if (line.lineDiscount > 0L && !line.isRemovedFromPo) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = colors.roseBg
-                            ) {
-                                Text(
-                                    text = "-${FormatUtils.formatRupiah(line.lineDiscount)}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = colors.roseText,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                )
+                        val priceJumpPct = if (!line.isBonusFree && line.previousBuyPrice > 0L && buyPrice > line.previousBuyPrice) {
+                            ((buyPrice - line.previousBuyPrice).toDouble() / line.previousBuyPrice.toDouble()) * 100.0
+                        } else 0.0
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (line.createNewMaster && line.matchedItemId == null && !line.isRemovedFromPo) {
+                                Surface(shape = RoundedCornerShape(4.dp), color = colors.purpleBg) {
+                                    Text(
+                                        text = "Baru",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.purpleText,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            if (priceJumpPct >= 10.0 && !line.isRemovedFromPo) {
+                                Surface(shape = RoundedCornerShape(4.dp), color = colors.amberBg) {
+                                    Text(
+                                        text = String.format(Locale.US, "↑%.0f%%", priceJumpPct),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = colors.amberText,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            if (line.lineDiscount > 0L && !line.isRemovedFromPo) {
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = colors.roseBg
+                                ) {
+                                    Text(
+                                        text = "-${FormatUtils.formatRupiah(line.lineDiscount)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = colors.roseText,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1032,7 +1189,9 @@ private fun CompactMarketplaceCartRow(
 private fun CartItemQuickEditSheet(
     line: GoodsReceiptLineDraft,
     canSoftRemove: Boolean,
+    canReconcileCatalog: Boolean,
     onDismiss: () -> Unit,
+    onOpenReconcile: () -> Unit,
     onSave: (GoodsReceiptLineDraft) -> Unit,
     onDeleteOrToggle: () -> Unit
 ) {
@@ -1040,11 +1199,20 @@ private fun CartItemQuickEditSheet(
     val colors = FluentTheme.colors
     val alias = FluentTheme.alias
     var qtyText by remember(line.lineId) { mutableStateOf(line.qty.coerceAtLeast(1).toString()) }
+    var unitText by remember(line.lineId) { mutableStateOf(line.stagingUnit.ifBlank { "pcs" }) }
+    var isBonusFree by remember(line.lineId) { mutableStateOf(line.isBonusFree) }
     var buyText by remember(line.lineId) {
         mutableStateOf((line.actualUnitPrice ?: line.estimatedUnitPrice ?: 0L).takeIf { it > 0L }?.toString().orEmpty())
     }
     var discText by remember(line.lineId) {
         mutableStateOf(line.lineDiscount.takeIf { it > 0L }?.toString().orEmpty())
+    }
+    val unitPresets = remember(unitText) {
+        (listOf(unitText) + listOf("pcs", "dus", "pack", "sak", "btl", "box"))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .take(6)
     }
 
     ModalBottomSheet(
@@ -1058,10 +1226,11 @@ private fun CartItemQuickEditSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 22.dp)
                 .testTag("cart_item_edit_sheet"),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1097,9 +1266,20 @@ private fun CartItemQuickEditSheet(
                 }
             }
 
+            if (canReconcileCatalog) {
+                FluentSecondaryButton(
+                    text = if (line.matchedItemId == null) "Cocokkan ke Katalog / Barang Baru" else "Ubah Pencocokan Katalog / Detail",
+                    leadingIcon = FluentIcons.BoxRegular,
+                    onClick = onOpenReconcile,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cart_edit_reconcile_btn")
+                )
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.weight(0.55f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FluentFieldLabel("Qty (${line.stagingUnit.ifBlank { "pcs" }})")
+                    FluentFieldLabel("Qty")
                     FluentTextBox(
                         value = qtyText,
                         onValueChange = { if (it.all(Char::isDigit)) qtyText = it },
@@ -1111,30 +1291,85 @@ private fun CartItemQuickEditSheet(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FluentFieldLabel("Harga Beli Aktual (Rp)")
                     FluentTextBox(
-                        value = buyText,
-                        onValueChange = { if (it.all(Char::isDigit)) buyText = it },
+                        value = if (isBonusFree) "0" else buyText,
+                        onValueChange = {
+                            if (!isBonusFree && it.all(Char::isDigit)) buyText = it
+                        },
                         placeholder = "0",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.testTag("cart_edit_buy_price_input")
+                        modifier = Modifier
+                            .alpha(if (isBonusFree) 0.55f else 1f)
+                            .testTag("cart_edit_buy_price_input")
                     )
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                FluentFieldLabel("Diskon Item (Rp)")
-                FluentTextBox(
-                    value = discText,
-                    onValueChange = { if (it.all(Char::isDigit)) discText = it },
-                    placeholder = "0",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.testTag("cart_edit_discount_input")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Satuan:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                unitPresets.forEach { preset ->
+                    FluentFilterChip(
+                        label = preset,
+                        selected = unitText.equals(preset, ignoreCase = true),
+                        onClick = { unitText = preset }
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FluentFieldLabel("Diskon Item (Rp)")
+                    FluentTextBox(
+                        value = if (isBonusFree) "" else discText,
+                        onValueChange = { if (!isBonusFree && it.all(Char::isDigit)) discText = it },
+                        placeholder = "0",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier
+                            .alpha(if (isBonusFree) 0.55f else 1f)
+                            .testTag("cart_edit_discount_input")
+                    )
+                }
+                FluentFilterChip(
+                    label = "Bonus / Gratis",
+                    selected = isBonusFree,
+                    onClick = { isBonusFree = !isBonusFree },
+                    modifier = Modifier.testTag("cart_edit_bonus_toggle")
                 )
             }
 
             val previewQty = (qtyText.toIntOrNull() ?: 1).coerceAtLeast(1)
-            val previewBuy = buyText.toLongOrNull() ?: 0L
-            val previewDisc = discText.toLongOrNull() ?: 0L
+            val previewBuy = if (isBonusFree) 0L else (buyText.toLongOrNull() ?: 0L)
+            val previewDisc = if (isBonusFree) 0L else (discText.toLongOrNull() ?: 0L)
             val previewNet = (previewQty * previewBuy - previewDisc).coerceAtLeast(0L)
+            val jumpPct = if (!isBonusFree && line.previousBuyPrice > 0L && previewBuy > line.previousBuyPrice) {
+                ((previewBuy - line.previousBuyPrice).toDouble() / line.previousBuyPrice.toDouble()) * 100.0
+            } else 0.0
+
+            if (jumpPct >= 10.0) {
+                FluentInfoBar(
+                    message = String.format(
+                        Locale.US,
+                        "Harga beli naik %.1f%% dibanding sebelumnya (%s).",
+                        jumpPct,
+                        FormatUtils.formatRupiah(line.previousBuyPrice)
+                    ),
+                    severity = InfoBarSeverity.WARNING
+                )
+            }
+
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
@@ -1184,8 +1419,10 @@ private fun CartItemQuickEditSheet(
                         onSave(
                             line.copy(
                                 qty = previewQty,
+                                stagingUnit = unitText.trim().ifBlank { "pcs" },
                                 actualUnitPrice = previewBuy,
                                 lineDiscount = previewDisc,
+                                isBonusFree = isBonusFree,
                                 isRemovedFromPo = false
                             )
                         )
@@ -1207,6 +1444,10 @@ private fun PosGrnPaymentTabBody(
 ) {
     val colors = FluentTheme.colors
     val alias = FluentTheme.alias
+    var showInvoiceDatePicker by remember { mutableStateOf(false) }
+    var showDueDatePicker by remember { mutableStateOf(false) }
+    var showVerifyItems by remember { mutableStateOf(false) }
+
     val methodLower = draft.paymentMethod.trim().lowercase(Locale.US)
     val isTempo = !com.example.data.PurchaseOrderEntity.isImmediateCashOrNonDebtMethod(draft.paymentMethod)
     val selectedPillKey = when {
@@ -1226,6 +1467,30 @@ private fun PosGrnPaymentTabBody(
     }
     val quickAmounts = remember(grandTotal) { computeQuickPaymentAmounts(grandTotal) }
 
+    if (showInvoiceDatePicker) {
+        FluentDatePickerSheet(
+            title = "Tanggal Faktur",
+            initialIso = draft.invoiceDateIso,
+            onConfirmIso = { iso ->
+                onDraftChange(draft.copy(invoiceDateIso = iso))
+                showInvoiceDatePicker = false
+            },
+            onDismiss = { showInvoiceDatePicker = false }
+        )
+    }
+
+    if (showDueDatePicker) {
+        FluentDatePickerSheet(
+            title = "Tanggal Jatuh Tempo",
+            initialIso = draft.dueDateIso.ifBlank { draft.invoiceDateIso },
+            onConfirmIso = { iso ->
+                onDraftChange(draft.copy(dueDateIso = iso))
+                showDueDatePicker = false
+            },
+            onDismiss = { showDueDatePicker = false }
+        )
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1233,7 +1498,7 @@ private fun PosGrnPaymentTabBody(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Hero Total Tagihan Card (inspirasi Mockup 03)
+        // Hero Total Tagihan Card (rincian total cukup di 1 kartu + footer)
         item(key = "hero_total_card") {
             Surface(
                 modifier = Modifier
@@ -1247,7 +1512,7 @@ private fun PosGrnPaymentTabBody(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 20.dp),
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -1263,10 +1528,34 @@ private fun PosGrnPaymentTabBody(
                         color = colors.accentBlue
                     )
                     Text(
-                        text = "${draft.activeLines.size} Item • Pembayaran ${draft.paymentMethod.ifBlank { "Tunai" }}",
+                        text = "${draft.activeLines.size} barang • ${com.example.data.PurchaseOrderEntity.sanitizeInputPaymentMethod(draft.paymentMethod)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (totalLineDiscount > 0L || draft.discount > 0L || draft.otherCost > 0L || draft.estimateToActualTotalDelta != null) {
+                        HorizontalDivider(
+                            color = colors.dividerColor,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                        )
+                        GrnSummaryRow("Subtotal Bruto", FormatUtils.formatRupiah(grossSubtotal), alias.neutralForeground1)
+                        if (totalLineDiscount > 0L) {
+                            GrnSummaryRow("Diskon Item", "-${FormatUtils.formatRupiah(totalLineDiscount)}", colors.emeraldText)
+                        }
+                        if (draft.discount > 0L) {
+                            GrnSummaryRow("Diskon Global", "-${FormatUtils.formatRupiah(draft.discount)}", colors.emeraldText)
+                        }
+                        if (draft.otherCost > 0L) {
+                            GrnSummaryRow("Biaya Tambahan", "+${FormatUtils.formatRupiah(draft.otherCost)}", alias.neutralForeground2)
+                        }
+                        draft.estimateToActualTotalDelta?.let { delta ->
+                            val sign = if (delta > 0L) "+" else "-"
+                            GrnSummaryRow(
+                                "Selisih vs PO",
+                                "$sign${FormatUtils.formatRupiah(abs(delta))}",
+                                if (delta > 0L) colors.roseText else colors.emeraldText
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1304,7 +1593,10 @@ private fun PosGrnPaymentTabBody(
                                 } else {
                                     if (grandTotal > 0L) grandTotal.toString() else ""
                                 }
-                                onDraftChange(draft.copy(paymentMethod = opt.methodValue, paidAmountText = nextPaid))
+                                val nextDue = if (opt.key == "TEMPO" && draft.dueDateIso.isBlank()) {
+                                    computeDueDateIsoFromBase(draft.invoiceDateIso, 14)
+                                } else draft.dueDateIso
+                                onDraftChange(draft.copy(paymentMethod = opt.methodValue, paidAmountText = nextPaid, dueDateIso = nextDue))
                             }
                             .testTag(opt.tag)
                     ) {
@@ -1332,7 +1624,7 @@ private fun PosGrnPaymentTabBody(
             }
         }
 
-        // Nominal Dibayar + Quick-Amount Chips + Kembalian / Sisa Hutang Strip
+        // Nominal Dibayar + Quick-Amount Chips + Kembalian / Sisa Hutang Strip + Quick-Fix Guardrail
         item(key = "payment_amount_card") {
             FluentFormSection(title = if (isTempo) "Uang Muka (DP) & Jatuh Tempo" else "Nominal Dibayar") {
                 FluentTextBox(
@@ -1395,9 +1687,7 @@ private fun PosGrnPaymentTabBody(
                                 label = label,
                                 selected = active,
                                 onClick = {
-                                    val cal = java.util.Calendar.getInstance()
-                                    cal.add(java.util.Calendar.DAY_OF_YEAR, days)
-                                    val due = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+                                    val due = computeDueDateIsoFromBase(draft.invoiceDateIso, days)
                                     onDraftChange(draft.copy(paymentMethod = targetMethod, dueDateIso = due))
                                 },
                                 modifier = Modifier.weight(1f)
@@ -1406,12 +1696,44 @@ private fun PosGrnPaymentTabBody(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         FluentFieldLabel("Jatuh Tempo")
-                        FluentTextBox(
-                            value = draft.dueDateIso,
-                            onValueChange = { onDraftChange(draft.copy(dueDateIso = it)) },
-                            placeholder = FilterDateUtils.REFERENCE_TODAY_ISO,
-                            leadingIcon = FluentIcons.Calendar
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.inputBackground,
+                            border = BorderStroke(0.75.dp, colors.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button) { showDueDatePicker = true }
+                                .testTag("pos_due_date_picker_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FluentIcon(
+                                    resId = FluentIcons.Calendar,
+                                    contentDescription = "Pilih jatuh tempo",
+                                    tint = colors.accentBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = draft.dueDateIso.ifBlank { "Pilih tanggal jatuh tempo" },
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                    color = if (draft.dueDateIso.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else alias.neutralForeground1,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FluentIcon(
+                                    resId = FluentIcons.ChevronDown,
+                                    contentDescription = null,
+                                    tint = alias.neutralForeground2,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1438,126 +1760,303 @@ private fun PosGrnPaymentTabBody(
                     shape = RoundedCornerShape(12.dp),
                     color = barBg
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FluentIcon(
+                                    resId = if (isTempo) FluentIcons.Calendar else FluentIcons.ArrowSwap,
+                                    contentDescription = null,
+                                    tint = barFg,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = barLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = barFg
+                                )
+                            }
+                            Text(
+                                text = FormatUtils.formatRupiah(barValue),
+                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = barFg
+                            )
+                        }
+                        if (isShortCash) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FluentSecondaryButton(
+                                    text = "Isi Uang Pas",
+                                    onClick = { onDraftChange(draft.copy(paidAmountText = grandTotal.toString())) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("pos_fix_exact_cash_btn")
+                                )
+                                FluentSecondaryButton(
+                                    text = "Ubah ke Tempo",
+                                    onClick = {
+                                        onDraftChange(
+                                            draft.copy(
+                                                paymentMethod = "Tempo 14 Hari",
+                                                dueDateIso = draft.dueDateIso.ifBlank { computeDueDateIsoFromBase(draft.invoiceDateIso, 14) }
+                                            )
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("pos_fix_switch_tempo_btn")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dokumen Faktur, Gudang, Diskon Global, Biaya Tambahan & Catatan (terpisah rapi dari Keranjang)
+        item(key = "cart_extras_form") {
+            FluentFormSection(title = "Faktur, Gudang, Diskon & Biaya") {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FluentFieldLabel("Gudang Tujuan")
+                        if (resolvedWarehouses.isNotEmpty()) {
+                            FluentDropdownChip(
+                                selectedLabel = draft.warehouse.ifBlank { resolvedWarehouses.first() },
+                                options = resolvedWarehouses,
+                                onSelect = { onDraftChange(draft.copy(warehouse = it)) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            FluentTextBox(
+                                value = draft.warehouse,
+                                onValueChange = { onDraftChange(draft.copy(warehouse = it)) },
+                                placeholder = "Default server"
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FluentFieldLabel("No. Faktur")
+                        FluentTextBox(
+                            value = draft.invoiceNumber,
+                            onValueChange = { onDraftChange(draft.copy(invoiceNumber = it)) },
+                            placeholder = "Otomatis"
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FluentFieldLabel("Tanggal Faktur")
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.inputBackground,
+                        border = BorderStroke(0.75.dp, colors.cardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button) { showInvoiceDatePicker = true }
+                            .testTag("pos_invoice_date_picker_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             FluentIcon(
-                                resId = if (isTempo) FluentIcons.Calendar else FluentIcons.ArrowSwap,
-                                contentDescription = null,
-                                tint = barFg,
+                                resId = FluentIcons.Calendar,
+                                contentDescription = "Pilih tanggal faktur",
+                                tint = colors.accentBlue,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = barLabel,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = barFg
+                                text = draft.invoiceDateIso.ifBlank { "Pilih tanggal faktur" },
+                                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                color = if (draft.invoiceDateIso.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else alias.neutralForeground1,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FluentIcon(
+                                resId = FluentIcons.ChevronDown,
+                                contentDescription = null,
+                                tint = alias.neutralForeground2,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
-                        Text(
-                            text = FormatUtils.formatRupiah(barValue),
-                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            color = barFg
+                    }
+                }
+                HorizontalDivider(color = colors.dividerColor)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FluentFieldLabel("Diskon Global (Rp)")
+                        FluentTextBox(
+                            value = if (draft.discount > 0L) draft.discount.toString() else "",
+                            onValueChange = { if (it.all(Char::isDigit)) onDraftChange(draft.copy(discount = it.toLongOrNull() ?: 0L)) },
+                            placeholder = "0",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.testTag("cart_discount_input")
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FluentFieldLabel("Biaya Tambahan (Rp)")
+                        FluentTextBox(
+                            value = if (draft.otherCost > 0L) draft.otherCost.toString() else "",
+                            onValueChange = { if (it.all(Char::isDigit)) onDraftChange(draft.copy(otherCost = it.toLongOrNull() ?: 0L)) },
+                            placeholder = "0",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.testTag("cart_other_cost_input")
                         )
                     }
                 }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("Ongkir", "Kuli", "Bongkar").forEach { tag ->
+                        val active = draft.notes.contains(tag, ignoreCase = true)
+                        FluentFilterChip(
+                            label = tag,
+                            selected = active,
+                            onClick = {
+                                val nextNotes = if (active) {
+                                    draft.notes
+                                        .replace(Regex("(^| • |, )?${Regex.escape(tag)}( • |, |$)", RegexOption.IGNORE_CASE), " ")
+                                        .replace(Regex("\\s{2,}"), " ")
+                                        .trim(' ', ',', '•')
+                                } else {
+                                    listOf(draft.notes.trim(), tag).filter { it.isNotBlank() }.joinToString(" • ")
+                                }
+                                onDraftChange(draft.copy(notes = nextNotes))
+                            }
+                        )
+                    }
+                }
+                FluentFieldLabel("Catatan")
+                FluentTextBox(
+                    value = draft.notes,
+                    onValueChange = { onDraftChange(draft.copy(notes = it)) },
+                    placeholder = "Catatan pengiriman / ongkir / pesan pemasok...",
+                    modifier = Modifier.testTag("cart_notes_input")
+                )
             }
         }
 
-
-        item(key = "grn_checklist_header") {
-            Text(
-                text = "VERIFIKASI FISIK (${draft.activeLines.size} aktif)",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, start = 2.dp)
-            )
-        }
-
-        itemsIndexed(draft.lines, key = { _, l -> "grn_${l.lineId}" }) { idx, line ->
-            val canSoftRemove = draft.source == GoodsReceiptSource.PO && line.orderedQty != null
+        // Verifikasi Fisik (lipat / collapsible agar tidak mengulang daftar item panjang)
+        item(key = "grn_checklist_toggle") {
             Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(0.75.dp, colors.cardBorder)
+                border = BorderStroke(0.75.dp, colors.cardBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button) { showVerifyItems = !showVerifyItems }
+                    .testTag("grn_verify_items_toggle")
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FluentIcon(
-                        resId = if (line.isRemovedFromPo) FluentIcons.Dismiss else FluentIcons.CheckmarkCircleFilled,
-                        contentDescription = null,
-                        tint = if (line.isRemovedFromPo) colors.roseText else colors.emeraldText,
-                        modifier = Modifier.size(18.dp)
-                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = line.displayName,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                textDecoration = if (line.isRemovedFromPo) TextDecoration.LineThrough else TextDecoration.None
-                            ),
+                            text = "Verifikasi Fisik Barang (${draft.activeLines.size} aktif)",
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = alias.neutralForeground1
                         )
                         Text(
-                            text = "${line.qty} ${line.stagingUnit} × ${FormatUtils.formatRupiah(line.actualUnitPrice ?: 0L)}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            text = if (showVerifyItems) "Ketuk untuk menyembunyikan daftar" else "Ketuk untuk cek ulang barang atau tandai tak dikirim",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (canSoftRemove) {
-                        FluentSubtleButton(
-                            text = if (line.isRemovedFromPo) "Urungkan" else "Tak Dikirim",
-                            onClick = {
-                                val next = draft.lines.toMutableList().apply {
-                                    set(idx, line.copy(isRemovedFromPo = !line.isRemovedFromPo))
-                                }
-                                onDraftChange(draft.copy(lines = next))
-                            },
-                            contentColor = if (line.isRemovedFromPo) colors.accentBlue else colors.roseText
-                        )
-                    }
+                    FluentIcon(
+                        resId = FluentIcons.ChevronDown,
+                        contentDescription = if (showVerifyItems) "Sembunyikan" else "Tampilkan",
+                        tint = alias.neutralForeground2,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .rotate(if (showVerifyItems) 180f else 0f)
+                    )
                 }
             }
         }
 
-        item(key = "grn_summary_card") {
-            FluentFormSection(title = "Ringkasan Total") {
-                GrnSummaryRow("Subtotal Bruto", FormatUtils.formatRupiah(grossSubtotal), alias.neutralForeground1)
-                if (totalLineDiscount > 0L) {
-                    GrnSummaryRow("Diskon Item", "-${FormatUtils.formatRupiah(totalLineDiscount)}", colors.emeraldText)
-                }
-                if (draft.discount > 0L) {
-                    GrnSummaryRow("Diskon Global", "-${FormatUtils.formatRupiah(draft.discount)}", colors.emeraldText)
-                }
-                if (draft.otherCost > 0L) {
-                    GrnSummaryRow("Biaya Tambahan", "+${FormatUtils.formatRupiah(draft.otherCost)}", alias.neutralForeground2)
-                }
-                HorizontalDivider(color = colors.dividerColor)
-                GrnSummaryRow("Total Akhir", FormatUtils.formatRupiah(grandTotal), alias.brandForeground1, bold = true)
-                draft.estimateToActualTotalDelta?.let { delta ->
-                    val sign = if (delta > 0L) "+" else "-"
-                    GrnSummaryRow(
-                        "Selisih vs PO",
-                        "$sign${FormatUtils.formatRupiah(abs(delta))}",
-                        if (delta > 0L) colors.roseText else colors.emeraldText
-                    )
+        if (showVerifyItems) {
+            itemsIndexed(draft.lines, key = { _, l -> "grn_${l.lineId}" }) { idx, line ->
+                val canSoftRemove = draft.source == GoodsReceiptSource.PO && line.orderedQty != null
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(0.75.dp, colors.cardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        FluentIcon(
+                            resId = if (line.isRemovedFromPo) FluentIcons.Dismiss else FluentIcons.CheckmarkCircleFilled,
+                            contentDescription = null,
+                            tint = if (line.isRemovedFromPo) colors.roseText else colors.emeraldText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = line.displayName,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    textDecoration = if (line.isRemovedFromPo) TextDecoration.LineThrough else TextDecoration.None
+                                ),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${line.qty} ${line.stagingUnit} × ${FormatUtils.formatRupiah(line.actualUnitPrice ?: 0L)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (canSoftRemove) {
+                            FluentSubtleButton(
+                                text = if (line.isRemovedFromPo) "Urungkan" else "Tak Dikirim",
+                                onClick = {
+                                    val next = draft.lines.toMutableList().apply {
+                                        set(idx, line.copy(isRemovedFromPo = !line.isRemovedFromPo))
+                                    }
+                                    onDraftChange(draft.copy(lines = next))
+                                },
+                                contentColor = if (line.isRemovedFromPo) colors.accentBlue else colors.roseText
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1572,12 +2071,28 @@ private fun PosSellPriceTabBody(
     val colors = FluentTheme.colors
     val alias = FluentTheme.alias
     var roundingStep by remember { mutableLongStateOf(500L) }
+    var bulkScope by remember { mutableStateOf(PricingBulkScope.ALL) }
 
     val activeLines = remember(draft.lines) { draft.activeLines.filter { it.qty > 0 } }
     val belowCostCount = remember(activeLines) {
         activeLines.count { line ->
             val buy = line.unitPriceFor(ReceiptMode.ACTUAL) ?: 0L
             !line.isBonusFree && buy > 0L && line.effectiveSellPrice < buy
+        }
+    }
+    val priceJumpCount = remember(activeLines) {
+        activeLines.count { line ->
+            val buy = line.unitPriceFor(ReceiptMode.ACTUAL) ?: 0L
+            val prev = line.previousBuyPrice
+            !line.isBonusFree && prev > 0L && buy > prev &&
+                ((buy - prev).toDouble() / prev.toDouble()) >= 0.10
+        }
+    }
+    val totalEstGrossProfit = remember(activeLines) {
+        activeLines.sumOf { line ->
+            val buy = line.unitPriceFor(ReceiptMode.ACTUAL) ?: 0L
+            val sell = line.effectiveSellPrice
+            if (sell > 0L) (sell - buy) * line.qty.toLong() else 0L
         }
     }
     val avgMarginPct = remember(activeLines) {
@@ -1587,7 +2102,11 @@ private fun PosSellPriceTabBody(
 
     val applyBulkMargin: (Double) -> Unit = { pct ->
         val updated = draft.lines.map { line ->
-            if (line.isRemovedFromPo || line.isBonusFree || line.qty <= 0) line
+            val targeted = when (bulkScope) {
+                PricingBulkScope.ALL -> true
+                PricingBulkScope.NEW_ONLY -> line.createNewMaster && line.matchedItemId == null
+            }
+            if (!targeted || line.isRemovedFromPo || line.isBonusFree || line.qty <= 0) line
             else {
                 val buy = line.unitPriceFor(ReceiptMode.ACTUAL) ?: 0L
                 if (buy <= 0L) line
@@ -1614,14 +2133,22 @@ private fun PosSellPriceTabBody(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "${activeLines.size} produk",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Column {
+                        Text(
+                            text = "${activeLines.size} produk",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Est. Laba: ${FormatUtils.formatRupiah(totalEstGrossProfit)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = if (totalEstGrossProfit >= 0L) colors.emeraldText else colors.roseText,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     Text(
                         text = avgMarginPct?.let {
-                            "Rata-rata margin ${String.format(Locale.US, "%.1f%%", it)}"
+                            "Rata-rata ${String.format(Locale.US, "%.1f%%", it)}"
                         } ?: "Margin —",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.SemiBold,
@@ -1637,6 +2164,26 @@ private fun PosSellPriceTabBody(
                         message = "$belowCostCount produk dijual di bawah harga beli baru.",
                         severity = InfoBarSeverity.WARNING
                     )
+                }
+                if (priceJumpCount > 0) {
+                    FluentInfoBar(
+                        message = "$priceJumpCount produk mengalami kenaikan harga beli ≥ 10%.",
+                        severity = InfoBarSeverity.INFO
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Cakupan:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    PricingBulkScope.entries.forEach { scope ->
+                        FluentFilterChip(
+                            label = scope.label,
+                            selected = bulkScope == scope,
+                            onClick = { bulkScope = scope }
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1831,6 +2378,7 @@ private fun CartSupplierPickerSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {

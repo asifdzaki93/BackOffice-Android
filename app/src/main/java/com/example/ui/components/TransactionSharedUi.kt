@@ -102,11 +102,18 @@ fun <T> TransactionSubTabBar(
             ) {
                 Box(
                     modifier = Modifier
-                        .heightIn(min = if (tab.iconRes != null) 48.dp else 40.dp)
-                        .padding(vertical = if (tab.iconRes != null) 6.dp else 10.dp, horizontal = 2.dp),
+                        .heightIn(min = 48.dp)
+                        .padding(vertical = 6.dp, horizontal = 3.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     val fgColor = if (isSelected) colors.accentBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                    val badgeValue = tab.badgeCount?.takeIf { it > 0 }
+                    val badgeText = badgeValue?.let { if (it > 99) "99+" else it.toString() }
+                    val badgeBg = if (isSelected) {
+                        colors.navPillActiveBg
+                    } else {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                    }
                     if (tab.iconRes != null) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -118,26 +125,66 @@ fun <T> TransactionSubTabBar(
                                 tint = fgColor,
                                 modifier = Modifier.size(16.dp)
                             )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = fgColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (badgeText != null) {
+                                    Text(
+                                        text = badgeText,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        fontWeight = FontWeight.Bold,
+                                        color = fgColor,
+                                        maxLines = 1,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(badgeBg)
+                                            .padding(horizontal = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
                             Text(
                                 text = tab.label,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = fgColor,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (badgeText != null) {
+                                Text(
+                                    text = badgeText,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    fontWeight = FontWeight.Bold,
+                                    color = fgColor,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(badgeBg)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
                         }
-                    } else {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = fgColor,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
                 }
             }

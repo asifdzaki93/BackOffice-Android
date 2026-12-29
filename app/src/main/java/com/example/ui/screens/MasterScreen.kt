@@ -92,7 +92,9 @@ fun MasterScreen(
     masterDraftSummary: DraftBannerSummary? = null,
     onResumeMasterDraft: () -> Unit = {},
     onDiscardMasterDraft: () -> Unit = {},
-    isSyncing: Boolean = false
+    isSyncing: Boolean = false,
+    isCartQuickAddMode: Boolean = false,
+    onQuickAddToCart: ((MasterItemEntity) -> Unit)? = null
 ) {
     val colors = FluentTheme.colors
     var showBarcodeScanner by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
@@ -109,7 +111,7 @@ fun MasterScreen(
         )
     }
 
-    BackHandler(enabled = uiState.isMasterSelectionMode || uiState.isPickingItemsForPurchaseDraft) {
+    BackHandler(enabled = uiState.isMasterSelectionMode || uiState.isPickingItemsForPurchaseDraft || isCartQuickAddMode) {
         onClearSelection()
     }
 
@@ -169,6 +171,14 @@ fun MasterScreen(
             ItemSortOption.PRICE_DESC -> base.sortedByDescending { it.price }
             ItemSortOption.PRICE_ASC -> base.sortedBy { it.price }
             ItemSortOption.STOCK_ASC -> base.sortedBy { it.stock }
+            ItemSortOption.MAX_STOCK_DESC -> base.sortedWith(
+                compareByDescending<MasterItemEntity> { it.maxStock }.thenBy { it.name.lowercase() }
+            )
+            ItemSortOption.MAX_STOCK_ASC -> base.sortedWith(
+                compareBy<MasterItemEntity> { if (it.maxStock > 0) 0 else 1 }
+                    .thenBy { it.maxStock }
+                    .thenBy { it.name.lowercase() }
+            )
         }
     }
 
@@ -304,7 +314,7 @@ fun MasterScreen(
         contentPadding = PaddingValues(top = 14.dp, bottom = 140.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (masterDraftSummary != null && !uiState.isPickingItemsForPurchaseDraft) {
+        if (masterDraftSummary != null && !uiState.isPickingItemsForPurchaseDraft && !isCartQuickAddMode) {
             item(key = "master_draft_resume_banner") {
                 Box(modifier = Modifier.padding(horizontal = 14.dp)) {
                     DraftResumeBanner(
@@ -317,8 +327,8 @@ fun MasterScreen(
             }
         }
 
-        // Fluent 2 Pivot / Segmented Control (ikut scroll hilang bersama KPI)
-        item(key = "master_pivot_tabs") {
+        // Fluent 2 Pivot / Segmented Control (ikut scroll hilang bersama KPI; disembunyikan saat tambah cepat ke keranjang)
+        if (!isCartQuickAddMode) item(key = "master_pivot_tabs") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -389,7 +399,9 @@ fun MasterScreen(
                 onSelectAllVisible = { onSelectAllVisible(MasterTab.ITEMS, it) },
                 onClearSelection = onClearSelection,
                 onViewSelected = onViewSelected,
-                onEditItem = onEditItem
+                onEditItem = onEditItem,
+                isCartQuickAddMode = isCartQuickAddMode,
+                onQuickAddToCart = onQuickAddToCart
             )
 
             MasterTab.CUSTOMERS -> masterCustomersSection(

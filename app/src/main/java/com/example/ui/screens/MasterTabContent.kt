@@ -35,6 +35,17 @@ import com.example.ui.components.FluentKpiQuickCard
 import com.example.ui.components.FluentSelectableAvatar
 import com.example.ui.components.FluentStickySearchHeader
 import com.example.ui.components.StatusBadge
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import com.example.ui.components.FluentIcon
 import com.example.ui.components.fluentSelectableCardBackground
 import com.example.ui.components.fluentSelectableCardBorder
 import com.example.ui.components.selectableGroupedItems
@@ -55,10 +66,12 @@ fun LazyListScope.masterItemsSection(
     onSelectAllVisible: (List<String>) -> Unit,
     onClearSelection: () -> Unit,
     onViewSelected: () -> Unit,
-    onEditItem: (MasterItemEntity) -> Unit
+    onEditItem: (MasterItemEntity) -> Unit,
+    isCartQuickAddMode: Boolean = false,
+    onQuickAddToCart: ((MasterItemEntity) -> Unit)? = null
 ) {
-    val selectedIds = uiState.selectedItemIds
-    val isSelectionMode = selectedIds.isNotEmpty() || uiState.isPickingItemsForPurchaseDraft
+    val selectedIds = if (isCartQuickAddMode) emptySet() else uiState.selectedItemIds
+    val isSelectionMode = !isCartQuickAddMode && (selectedIds.isNotEmpty() || uiState.isPickingItemsForPurchaseDraft)
     val allVisibleSelected = filteredItems.isNotEmpty() && filteredItems.all { it.id in selectedIds }
 
     val totalSku = allItems.size
@@ -141,6 +154,8 @@ fun LazyListScope.masterItemsSection(
             onClearSelection = onClearSelection,
             onViewSelected = onViewSelected,
             countSubtitle = when {
+                isCartQuickAddMode ->
+                    "Menampilkan ${filteredItems.size} dari $totalSku barang • Ketuk + untuk tambah ke keranjang"
                 uiState.isPickingItemsForPurchaseDraft ->
                     "Mode pilih draft pembelian • Ketuk produk untuk menambahkan"
                 uiState.itemCodesFilter.isNotEmpty() ->
@@ -170,9 +185,11 @@ fun LazyListScope.masterItemsSection(
             item = item,
             isSelected = checked,
             isSelectionMode = isSelectionMode,
+            isCartQuickAddMode = isCartQuickAddMode,
+            onQuickAddToCart = onQuickAddToCart?.let { cb -> { cb(item) } },
             onToggleSelection = { onToggleSelection(item.id) },
             onClick = { if (isSelectionMode) onToggleSelection(item.id) else onEditItem(item) },
-            onLongClick = { onToggleSelection(item.id) },
+            onLongClick = { if (!isCartQuickAddMode) onToggleSelection(item.id) },
             modifier = Modifier
                 .padding(horizontal = 14.dp)
                 .animateItem()
@@ -185,6 +202,8 @@ private fun MasterItemRowCard(
     item: MasterItemEntity,
     isSelected: Boolean,
     isSelectionMode: Boolean,
+    isCartQuickAddMode: Boolean = false,
+    onQuickAddToCart: (() -> Unit)? = null,
     onToggleSelection: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -203,27 +222,29 @@ private fun MasterItemRowCard(
         com.example.data.StockStatus.AVAILABLE -> Triple("Stok ${item.stock}", colors.emeraldText, colors.emeraldBg)
     }
     FluentCard(
-        borderColor = fluentSelectableCardBorder(isSelected),
-        backgroundColor = fluentSelectableCardBackground(isSelected),
-        contentPadding = PaddingValues(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        borderColor = if (isCartQuickAddMode) colors.cardBorder else fluentSelectableCardBorder(isSelected),
+        backgroundColor = if (isCartQuickAddMode) MaterialTheme.colorScheme.surface else fluentSelectableCardBackground(isSelected),
+        contentPadding = PaddingValues(start = if (isCartQuickAddMode) 12.dp else 6.dp, end = if (isCartQuickAddMode) 6.dp else 12.dp, top = 8.dp, bottom = 8.dp),
         onClick = onClick,
-        onLongClick = onLongClick,
+        onLongClick = if (isCartQuickAddMode) null else onLongClick,
         modifier = modifier.testTag("master_item_${item.id}")
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (isCartQuickAddMode) 8.dp else 6.dp)
         ) {
-            FluentSelectableAvatar(
-                iconRes = FluentIcons.BoxRegular,
-                iconTint = colors.accentBlue,
-                iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
-                isSelected = isSelected,
-                isSelectionMode = isSelectionMode,
-                contentDesc = "Pilih ${item.name}",
-                onToggleSelect = onToggleSelection
-            )
+            if (!isCartQuickAddMode) {
+                FluentSelectableAvatar(
+                    iconRes = FluentIcons.BoxRegular,
+                    iconTint = colors.accentBlue,
+                    iconBg = colors.navPillActiveBg.copy(alpha = 0.72f),
+                    isSelected = isSelected,
+                    isSelectionMode = isSelectionMode,
+                    contentDesc = "Pilih ${item.name}",
+                    onToggleSelect = onToggleSelection
+                )
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -246,20 +267,43 @@ private fun MasterItemRowCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val maxHint = if (item.maxStock > 0) " • Maks ${item.maxStock}" else ""
                     Text(
-                        text = "${item.sku} • ${item.category}/${item.groupName} • ${item.rack} • ${item.unit}",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "${item.sku} • ${item.category}/${item.groupName}$maxHint • ${item.unit}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
-                    Text(
-                        text = FormatUtils.formatRupiah(item.price),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.accentBlue
-                    )
+                    if (!isCartQuickAddMode) {
+                        Text(
+                            text = FormatUtils.formatRupiah(item.price),
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = colors.accentBlue
+                        )
+                    }
+                }
+                if (isCartQuickAddMode) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (item.cost > 0L) "Beli ${FormatUtils.formatRupiah(item.cost)}" else "Beli -",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = colors.accentBlue
+                        )
+                        Text(
+                            text = if (item.price > 0L) "Jual ${FormatUtils.formatRupiah(item.price)}" else "Jual -",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Medium,
+                            color = colors.emeraldText
+                        )
+                    }
                 }
                 if (item.itemType != "Barang" || item.isConsignment || !item.isActive) {
                     Spacer(modifier = Modifier.height(5.dp))
@@ -272,6 +316,36 @@ private fun MasterItemRowCard(
                         }
                         if (!item.isActive) {
                             StatusBadge(text = "Nonaktif", textColor = colors.roseText, backgroundColor = colors.roseBg)
+                        }
+                    }
+                }
+            }
+            if (isCartQuickAddMode && onQuickAddToCart != null) {
+                val haptic = LocalHapticFeedback.current
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button) {
+                            runCatching { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+                            onQuickAddToCart()
+                        }
+                        .testTag("master_item_quick_add_${item.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.accentBlue,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            FluentIcon(
+                                resId = FluentIcons.AddSmall,
+                                contentDescription = "Tambah ${item.name} ke keranjang",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }

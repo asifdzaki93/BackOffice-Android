@@ -201,7 +201,11 @@ class PurchaseAutoMasterCoordinator(
             )
         }
 
-        val normalizedPayment = normalizePaymentMethod(draft.paymentMethod)
+        val sanitizedDraftMethod = PurchaseOrderEntity.sanitizeInputPaymentMethod(draft.paymentMethod)
+        if (sanitizedDraftMethod != draft.paymentMethod) {
+            workingDraft = workingDraft.copy(paymentMethod = sanitizedDraftMethod)
+        }
+        val normalizedPayment = normalizePaymentMethod(workingDraft.paymentMethod)
         ensureLookupsLoadedIfNeeded(suppliersList)
         val lookups = MasterLookupStore.current
         val whCode = lookups.resolveWarehouseCodeOrFallback(draft.warehouse)
@@ -645,8 +649,9 @@ class PurchaseAutoMasterCoordinator(
         // ─── Tahap 4: Commit Pembelian / Penerimaan ──────────────────────────────
         onProgress("3/3 Menyimpan pembelian...")
         val grandTotal = workingDraft.grandTotalFor(ReceiptMode.ACTUAL)
+        val isImmediateNonDebt = PurchaseOrderEntity.isImmediateCashOrNonDebtMethod(normalizedPayment)
         val paidVal = workingDraft.paidAmountText.toLongOrNull()?.coerceIn(0L, grandTotal)
-            ?: if (normalizedPayment.equals("Cash", true)) grandTotal else 0L
+            ?: if (isImmediateNonDebt) grandTotal else 0L
         val fallbackDocNumber = when (workingDraft.source) {
             GoodsReceiptSource.PO -> workingDraft.poNumber
             GoodsReceiptSource.DIRECT_RECEIPT_AI -> workingDraft.invoiceNumber.trim().ifBlank {
@@ -658,8 +663,8 @@ class PurchaseAutoMasterCoordinator(
         }
 
         var officialPoNumber = fallbackDocNumber
-        val cleanNotes = workingDraft.notes.trim().take(200).ifBlank { null }
-        val cleanNoFaktur = workingDraft.invoiceNumber.trim().take(40).ifBlank { null }
+        val cleanNotes = workingDraft.notes.trim().take(100).ifBlank { null }
+        val cleanNoFaktur = workingDraft.invoiceNumber.trim().take(30).ifBlank { null }
         val idemScope = "grn_${workingDraft.draftId}"
         val idemKey = IdempotencyKeys.keyFor(idemScope)
         val finalMutation: MutationResult = if (apiClient.hasToken() && !encounteredNetworkOffline && apiPurchaseItems.isNotEmpty()) {
@@ -715,6 +720,7 @@ class PurchaseAutoMasterCoordinator(
                     MutationResult(syncedRemote = true)
                 }
                 is ApiResult.HttpError -> {
+                    IdempotencyKeys.clear(idemScope)
                     return GoodsReceiptCommitResult(
                         mutation = MutationResult(
                             rejected = true,
@@ -727,6 +733,7 @@ class PurchaseAutoMasterCoordinator(
                     )
                 }
                 is ApiResult.Unauthorized -> {
+                    IdempotencyKeys.clear(idemScope)
                     return GoodsReceiptCommitResult(
                         mutation = MutationResult(
                             rejected = true,
@@ -843,10 +850,23 @@ class PurchaseAutoMasterCoordinator(
 
         fun normalizePaymentMethod(raw: String): String {
             val cleaned = raw.trim()
+            val lower = cleaned.lowercase(java.util.Locale.US)
             return when {
-                cleaned.equals("Tunai", true) || cleaned.equals("Cash", true) -> "Cash"
-                cleaned.contains("Kredit", true) || cleaned.contains("Tempo", true) -> "Kredit"
-                cleaned.isBlank() -> "Cash"
+                cleaned.isBlank() ||
+                    cleaned == "-" ||
+                    lower == "n/a" ||
+                    lower.contains("belum grn") ||
+                    lower.contains("tunai") ||
+                    lower.contains("cash") ||
+                    lower.contains("kontan") -> "Cash"
+                lower.contains("kredit") ||
+                    lower.contains("tempo") ||
+                    (lower.contains("credit") && !lower.contains("credit card")) ||
+                    lower.contains("hutang") ||
+                    lower.contains("utang") ||
+                    lower.contains("cicil") ||
+                    lower.contains("angsuran") ||
+                    lower.contains("termin") -> "Kredit"
                 else -> cleaned
             }
         }

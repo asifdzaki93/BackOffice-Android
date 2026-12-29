@@ -139,10 +139,13 @@ fun ReceiveOrderDetailSheetContent(
     }
     var selectedWarehouse by remember(po, whList) { mutableStateOf(whList.firstOrNull().orEmpty()) }
     var noFaktur by remember(po) { mutableStateOf("") }
-    var caraBayar by remember(po) { mutableStateOf(po.paymentMethod.ifBlank { "Tunai" }) }
+    val initialCaraBayar = remember(po) {
+        PurchaseOrderEntity.sanitizeInputPaymentMethod(po.paymentMethod)
+    }
+    var caraBayar by remember(po) { mutableStateOf(initialCaraBayar) }
     var jmlBayarText by remember(po) {
         mutableStateOf(
-            if (po.paymentMethod.isBlank() || po.paymentMethod.equals("Cash", true) || po.paymentMethod.equals("Tunai", true)) {
+            if (PurchaseOrderEntity.isImmediateCashOrNonDebtMethod(initialCaraBayar)) {
                 po.total.toString()
             } else "0"
         )
@@ -234,7 +237,7 @@ fun ReceiveOrderDetailSheetContent(
                         options = paymentTermOptions,
                         onSelect = {
                             caraBayar = it
-                            if ((it.equals("Cash", true) || it.equals("Tunai", true)) && (jmlBayarText.toLongOrNull() ?: 0L) == 0L) {
+                            if (PurchaseOrderEntity.isImmediateCashOrNonDebtMethod(it) && (jmlBayarText.toLongOrNull() ?: 0L) == 0L) {
                                 jmlBayarText = computedTotal.toString()
                             }
                         },
@@ -392,7 +395,7 @@ fun ReceiveOrderDetailSheetContent(
                         ReceiveOrderRequest(
                             kodeGudang = com.example.data.api.MasterLookupStore.current
                                 .resolveWarehouseCodeOrFallback(selectedWarehouse),
-                            noFaktur = noFaktur.trim().take(40).ifBlank { null },
+                            noFaktur = noFaktur.trim().take(30).ifBlank { null },
                             caraBayar = com.example.data.ai.PurchaseAutoMasterCoordinator
                                 .normalizePaymentMethod(caraBayar),
                             potongan = potonganVal.toDouble(),
@@ -400,7 +403,7 @@ fun ReceiveOrderDetailSheetContent(
                             jmlBayar = jmlBayarText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
                             jmlCicilan = jmlCicilanVal.coerceAtLeast(1),
                             tglJatuhTempo = com.example.data.api.FlexibleJson.toIsoDateTimeOrNull(cleanDue),
-                            catatan = notes.trim().take(200).ifBlank { null },
+                            catatan = notes.trim().take(100).ifBlank { null },
                             items = apiItems
                         )
                     )

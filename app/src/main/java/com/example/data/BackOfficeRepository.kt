@@ -1215,7 +1215,7 @@ class BackOfficeRepository(
                 if (receiveImmediately) apiClient.api.createPurchaseReceipt(req, idempotencyKey = idemKey)
                 else apiClient.api.createPurchaseOrder(req, idempotencyKey = idemKey)
             }
-            if (result.syncedRemote) IdempotencyKeys.clear(idemScope)
+            if (result.syncedRemote || result.rejected) IdempotencyKeys.clear(idemScope)
             result
         } else {
             MutationResult()
@@ -1277,7 +1277,7 @@ class BackOfficeRepository(
                 )
             }
         }
-        if (remote.syncedRemote) IdempotencyKeys.clear(idemScope)
+        if (remote.syncedRemote || remote.rejected) IdempotencyKeys.clear(idemScope)
         if (remote.rejected) return 0 to remote
 
         val stockMap = catalogItems.associate { it.id to it.stock }.toMutableMap()
@@ -1297,7 +1297,7 @@ class BackOfficeRepository(
                     }
                 }
             }
-            val paid = if (po.paymentMethod.equals("Cash", ignoreCase = true) || po.paymentMethod.equals("Tunai", ignoreCase = true)) po.total else po.paidAmount
+            val paid = if (PurchaseOrderEntity.isImmediateCashOrNonDebtMethod(po.paymentMethod)) po.total else po.paidAmount
             po.copy(status = "Diterima", paidAmount = paid)
         }
 
@@ -1471,9 +1471,10 @@ class BackOfficeRepository(
             )
         }
 
-        val defaultPaid = if (po.paymentMethod.isBlank() || po.paymentMethod.equals("Cash", true) || po.paymentMethod.equals("Tunai", true)) {
+        val sanitizedMethod = PurchaseOrderEntity.sanitizeInputPaymentMethod(po.paymentMethod)
+        val defaultPaid = if (PurchaseOrderEntity.isImmediateCashOrNonDebtMethod(sanitizedMethod)) {
             val estTotal = lines.sumOf { it.lineTotal(ReceiptMode.ACTUAL) }.takeIf { it > 0L } ?: po.total
-            estTotal.toString()
+            estTotal.takeIf { it > 0L }?.toString() ?: ""
         } else {
             po.paidAmount.takeIf { it > 0L }?.toString() ?: ""
         }
@@ -1486,7 +1487,7 @@ class BackOfficeRepository(
             warehouse = po.warehouse.ifBlank { MasterLookupStore.current.defaultWarehouseName() },
             invoiceNumber = "",
             invoiceDateIso = po.dateIso,
-            paymentMethod = po.paymentMethod.ifBlank { "Tunai" },
+            paymentMethod = sanitizedMethod,
             dueDateIso = po.dueDateIso.ifBlank { FilterDateUtils.REFERENCE_TODAY_ISO },
             paidAmountText = defaultPaid,
             notes = po.notes,

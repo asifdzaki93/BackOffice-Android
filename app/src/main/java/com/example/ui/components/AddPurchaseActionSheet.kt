@@ -32,6 +32,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ui.components.FluentPrimaryButton
+import com.example.ui.components.FluentSecondaryButton
 import com.example.ui.theme.FluentTheme
 
 /**
@@ -45,7 +47,8 @@ import com.example.ui.theme.FluentTheme
 fun AddPurchaseActionSheet(
     onDismiss: () -> Unit,
     onSelectAiReceipt: () -> Unit,
-    onSelectDirectManual: () -> Unit
+    onSelectDirectManual: () -> Unit,
+    onSelectCreatePo: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val colors = FluentTheme.colors
@@ -79,7 +82,7 @@ fun AddPurchaseActionSheet(
                         color = alias.neutralForeground1
                     )
                     Text(
-                        text = "Pilih alat bantu untuk memasukkan barang ke Cart (untuk PO, buka langsung dari daftar PO)",
+                        text = "Pilih jalur pencatatan belanja langsung, scan nota AI, atau rencana pesanan (PO)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -102,7 +105,7 @@ fun AddPurchaseActionSheet(
                 iconBg = colors.emeraldBg,
                 iconTint = colors.emeraldText,
                 title = "Katalog Barang",
-                subtitle = "Cari, filter & masukkan banyak barang langsung ke Cart",
+                subtitle = "Beli langsung: cari, filter & masukkan produk ke keranjang",
                 onClick = {
                     onDismiss()
                     onSelectDirectManual()
@@ -114,14 +117,29 @@ fun AddPurchaseActionSheet(
                 iconRes = FluentIcons.SparkleFilled,
                 iconBg = colors.navPillActiveBg,
                 iconTint = colors.accentBlue,
-                title = "Scan Struk AI (OCR)",
-                subtitle = "Ekstrak otomatis pemasok, item, qty & harga dari nota ke Cart",
+                title = "Scan Nota AI (OCR)",
+                subtitle = "Ekstrak otomatis pemasok, barang, qty & harga dari foto nota",
                 onClick = {
                     onDismiss()
                     onSelectAiReceipt()
                 },
                 testTag = "purchasing_action_scan_ai"
             )
+
+            if (onSelectCreatePo != null) {
+                AddPurchaseOptionCard(
+                    iconRes = FluentIcons.CartRegular,
+                    iconBg = colors.amberBg,
+                    iconTint = colors.amberText,
+                    title = "Buat Rencana PO",
+                    subtitle = "Susun pesanan pemasok, multi-satuan & saran stok menipis",
+                    onClick = {
+                        onDismiss()
+                        onSelectCreatePo()
+                    },
+                    testTag = "purchasing_action_create_po"
+                )
+            }
 
             Spacer(modifier = Modifier.height(2.dp))
         }
@@ -198,6 +216,68 @@ private fun AddPurchaseOptionCard(
                 tint = alias.neutralForeground2,
                 modifier = Modifier.size(16.dp)
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ReplaceCartDraftDrawer(
+    activeCount: Int,
+    targetLabel: String,
+    onSaveAndReplace: () -> Unit,
+    onDiscardAndReplace: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val alias = FluentTheme.alias
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = { FluentSheetHandle() },
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(start = 18.dp, end = 18.dp, bottom = 22.dp)
+                .testTag("replace_cart_dialog"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Apakah Anda akan menyimpan draft?",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = alias.neutralForeground1
+            )
+            Text(
+                text = "Keranjang saat ini masih berisi $activeCount barang. Memuat $targetLabel akan mengganti isi keranjang sekarang.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FluentSecondaryButton(
+                    text = "Tidak",
+                    onClick = onDiscardAndReplace,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("replace_cart_discard_btn")
+                )
+                FluentPrimaryButton(
+                    text = "Iya",
+                    onClick = onSaveAndReplace,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("replace_cart_save_btn")
+                )
+            }
         }
     }
 }

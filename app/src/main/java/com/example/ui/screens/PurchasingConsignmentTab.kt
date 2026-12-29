@@ -377,7 +377,7 @@ internal fun ConsignmentSelectionBar(
                 FluentSubtleButton(text = "Batal", onClick = onClear)
             }
             FluentPrimaryButton(
-                text = "Settlement ($selectedCount)",
+                text = "Pelunasan ($selectedCount)",
                 leadingIcon = FluentIcons.Money,
                 enabled = !mixedSuppliers,
                 onClick = onSettle,
@@ -435,7 +435,7 @@ private fun ConsignmentSupplierHeader(
             }
         }
         FluentSubtleButton(
-            text = "Settle Semua",
+            text = "Lunasi Semua",
             onClick = onSettleGroup,
             modifier = Modifier.testTag("consignment_settle_group_${supplierName.lowercase().replace(' ', '_')}")
         )
@@ -532,11 +532,17 @@ private fun ConsignmentItemCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
+                    val hasUnpaidHak = row.sisaHak > 0L
+                    val amountColor = when {
+                        hasUnpaidHak -> colors.amberText
+                        row.hakPemasok > 0L -> colors.emeraldText
+                        else -> colors.accentBlue
+                    }
                     Text(
                         text = if (row.hakPemasok > 0L) FormatUtils.formatRupiah(row.sisaHak) else FormatUtils.formatRupiah(row.nilaiStok),
                         style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
-                        color = if (row.sisaHak > 0L) colors.emeraldText else colors.accentBlue
+                        color = amountColor
                     )
                 }
                 Row(
@@ -544,16 +550,21 @@ private fun ConsignmentItemCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val hakTextColor = when {
+                        row.sisaHak > 0L -> colors.amberText
+                        hasHakInfo -> colors.emeraldText
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                     Text(
                         text = if (hasHakInfo) hakLabel else row.namaPemasok.ifBlank { row.kodePemasok.ifBlank { "-" } },
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = if (hasHakInfo) colors.emeraldText else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = hakTextColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
                     FluentSubtleButton(
-                        text = "Settle",
+                        text = "Lunasi",
                         leadingIcon = FluentIcons.Money,
                         onClick = onSettleSingle,
                         modifier = Modifier.testTag("consignment_settle_btn_${row.kodeBarang}")
@@ -777,7 +788,7 @@ internal fun ConsignmentSettlementModal(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Settlement Konsinyasi",
+                        text = "Pelunasan Konsinyasi",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -942,12 +953,12 @@ internal fun ConsignmentSettlementModal(
                     modifier = Modifier.weight(1f)
                 )
                 FluentPrimaryButton(
-                    text = if (isSubmitting) "Menyimpan..." else "Simpan Settlement",
+                    text = if (isSubmitting) "Menyimpan..." else "Simpan Pelunasan",
                     enabled = !isSubmitting,
                     onClick = {
                         val nom = nominalText.toDoubleOrNull() ?: 0.0
                         if (nom <= 0.0) {
-                            errorMsg = "Nominal settlement harus lebih dari 0."
+                            errorMsg = "Nominal pelunasan harus lebih dari 0."
                         } else {
                             onSubmit(
                                 ConsignmentSettleRequest(

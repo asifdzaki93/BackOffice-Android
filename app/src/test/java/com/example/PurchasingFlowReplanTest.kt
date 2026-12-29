@@ -176,7 +176,7 @@ class PurchasingFlowReplanTest {
         }
 
         composeRule.onNodeWithTag("add_purchase_action_sheet").assertIsDisplayed()
-        composeRule.onNodeWithText("Ekstrak otomatis pemasok, item, qty & harga dari nota", substring = true)
+        composeRule.onNodeWithText("Ekstrak otomatis pemasok, barang, qty & harga dari foto nota", substring = true)
             .assertIsDisplayed()
         composeRule.onNodeWithTag("purchasing_action_scan_ai").performClick()
         assertTrue(aiClicked)
@@ -341,8 +341,27 @@ class PurchasingFlowReplanTest {
         }
 
         composeRule.onNodeWithText("Katalog Barang").assertIsDisplayed()
-        composeRule.onNodeWithText("Scan Struk AI (OCR)").assertIsDisplayed()
+        composeRule.onNodeWithText("Scan Nota AI (OCR)").assertIsDisplayed()
         composeRule.onAllNodesWithTag("purchasing_action_create_po").assertCountEquals(0)
+    }
+
+    @Test
+    fun addPurchaseActionSheet_showsPlanPoOptionWhenCallbackProvided() {
+        var poClicked = false
+        composeRule.setContent {
+            BackOfficeTheme {
+                AddPurchaseActionSheet(
+                    onDismiss = {},
+                    onSelectAiReceipt = {},
+                    onSelectDirectManual = {},
+                    onSelectCreatePo = { poClicked = true }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Buat Rencana PO").assertIsDisplayed()
+        composeRule.onNodeWithTag("purchasing_action_create_po").performClick()
+        assertTrue(poClicked)
     }
 
     @Test

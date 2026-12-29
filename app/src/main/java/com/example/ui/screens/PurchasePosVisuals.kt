@@ -49,7 +49,8 @@ data class CommittedPurchaseReceipt(
     val itemCount: Int,
     val totalQty: Int,
     val itemNamesPreview: String,
-    val poSnapshot: PurchaseOrderEntity
+    val poSnapshot: PurchaseOrderEntity,
+    val isSyncedRemote: Boolean = true
 )
 
 /**
@@ -129,6 +130,35 @@ fun computeQuickPaymentAmounts(total: Long): List<Long> {
     candidates.add(firstRound + step)
     candidates.add(firstRound + step * 2L)
     return candidates.take(4)
+}
+
+/**
+ * Menghitung tanggal jatuh tempo ISO (YYYY-MM-DD) dari tanggal faktur acuan + N hari.
+ * Jika tanggal faktur kosong atau tidak valid, otomatis memakai tanggal hari ini.
+ */
+fun computeDueDateIsoFromBase(baseDateIso: String, daysToAdd: Int): String {
+    val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply { isLenient = false }
+    val cal = java.util.Calendar.getInstance()
+    val trimmed = baseDateIso.trim()
+    if (trimmed.isNotEmpty()) {
+        runCatching { sdf.parse(trimmed) }.getOrNull()?.let { parsed ->
+            cal.time = parsed
+        }
+    }
+    cal.add(java.util.Calendar.DAY_OF_YEAR, daysToAdd.coerceAtLeast(0))
+    return sdf.format(cal.time)
+}
+
+/**
+ * Mengembalikan true bila metode pembayaran non-tempo (Tunai / QRIS / Transfer)
+ * namun nominal dibayar yang diinput pengguna lebih kecil dari total tagihan.
+ */
+fun isNonTempoUnderpaid(isTempo: Boolean, paidAmountText: String, grandTotal: Long): Boolean {
+    if (isTempo || grandTotal <= 0L) return false
+    val raw = paidAmountText.trim()
+    if (raw.isEmpty()) return false
+    val paid = raw.toLongOrNull() ?: 0L
+    return paid < grandTotal
 }
 
 /**

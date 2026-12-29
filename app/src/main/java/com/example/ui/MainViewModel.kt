@@ -174,7 +174,9 @@ enum class ItemSortOption(val label: String) {
     CODE_ASC("Kode"),
     PRICE_DESC("Harga Tertinggi"),
     PRICE_ASC("Harga Terendah"),
-    STOCK_ASC("Stok Terendah")
+    STOCK_ASC("Stok Terendah"),
+    MAX_STOCK_DESC("Stok Maks Terbesar"),
+    MAX_STOCK_ASC("Stok Maks Terkecil")
 }
 
 enum class CustomerSortOption(val label: String) {
@@ -481,6 +483,8 @@ data class MainUiState(
     val purchaseEditorOriginDestination: AppDestination = AppDestination.PURCHASING,
     val purchaseEditorSessionKey: Long = 0L,
     val isPickingItemsForPurchaseDraft: Boolean = false,
+    val isPickingItemsForPurchaseCart: Boolean = false,
+    val assignNewSupplierToActiveCart: Boolean = false,
     val analystMessages: List<AnalystChatMessage> = emptyList(),
     val isAnalystBusy: Boolean = false,
     val analystProgressLabel: String? = null,
@@ -1298,7 +1302,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedSupplierIds = if (destination == AppDestination.MASTER) it.selectedSupplierIds else emptySet(),
                 selectedEmployeeIds = if (destination == AppDestination.MASTER) it.selectedEmployeeIds else emptySet(),
                 selectedSalesIds = if (destination == AppDestination.SALES) it.selectedSalesIds else emptySet(),
-                selectedPoIds = if (destination == AppDestination.PURCHASING) it.selectedPoIds else emptySet()
+                selectedPoIds = if (destination == AppDestination.PURCHASING) it.selectedPoIds else emptySet(),
+                isPickingItemsForPurchaseCart = if (destination == AppDestination.MASTER) it.isPickingItemsForPurchaseCart else false
             )
         }
         val state = _uiState.value
@@ -1519,7 +1524,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         detailLoadVersion += 1L
         detailLoadJob?.cancel()
         detailLoadJob = null
-        _uiState.update { it.copy(activeSheet = null) }
+        _uiState.update { it.copy(activeSheet = null, assignNewSupplierToActiveCart = false) }
     }
     fun openFilterDrawer(type: FilterDrawerType) = _uiState.update { it.copy(activeFilterDrawer = type, activeSheet = null) }
     fun closeFilterDrawer() = _uiState.update { it.copy(activeFilterDrawer = null) }
@@ -2562,14 +2567,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             prefsStore.saveMasterDraftJson("")
             val origin = _uiState.value.activeMasterEditor?.originDestination ?: AppDestination.MASTER
+            val shouldAssignToCart = _uiState.value.assignNewSupplierToActiveCart && _uiState.value.activeGoodsReceiptDraft != null
+            val updatedCartDraft = if (shouldAssignToCart) {
+                _uiState.value.activeGoodsReceiptDraft?.let { cart ->
+                    cart.copy(
+                        supplier = cart.supplier.copy(
+                            matchStatus = com.example.data.ai.MatchStatus.MATCHED,
+                            matchedSupplierId = entity.id,
+                            matchedSupplierName = entity.name,
+                            stagingName = entity.name,
+                            createNewMaster = false
+                        )
+                    )
+                }
+            } else {
+                _uiState.value.activeGoodsReceiptDraft
+            }
+            if (shouldAssignToCart && updatedCartDraft != null) {
+                prefsStore.saveGoodsReceiptDraftJson(LocalDraftCodec.encodeGoodsReceiptDraft(updatedCartDraft))
+            }
             _uiState.update {
                 it.copy(
                     activeSheet = null,
                     activeMasterEditor = null,
+                    assignNewSupplierToActiveCart = false,
+                    activeGoodsReceiptDraft = updatedCartDraft,
                     destination = if (it.destination == AppDestination.MASTER_EDITOR) origin else it.destination
                 )
             }
-            notifyMutation(res, "Data pemasok disimpan.")
+            notifyMutation(
+                res,
+                if (shouldAssignToCart) "Pemasok '${entity.name}' disimpan & dipilih di keranjang." else "Data pemasok disimpan."
+            )
         }
     }
 
@@ -4619,9 +4648,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         priceOverrides: Map<String, Long> = emptyMap(),
         originOverride: AppDestination? = null
     ) = openDirectManualPurchaseImpl(selectedItems, initialSupplierName, priceOverrides, originOverride)
-    fun openDirectPurchaseCatalogPicker() = navigateTo(AppDestination.DIRECT_PURCHASE_PICKER)
+    fun openDirectPurchaseCatalogPicker() = openMainCatalogForPurchaseCartImpl()
     fun openDirectManualFormEntry() = openDirectManualFormEntryImpl()
     fun openCatalogPickerFromDraft() = openCatalogPickerFromDraftImpl()
+    fun addSingleItemToPurchaseCart(item: MasterItemEntity) = addSingleItemToPurchaseCartImpl(item)
+    fun returnFromMainCatalogToPurchaseCart() = returnFromMainCatalogToPurchaseCartImpl()
+    fun openAddSupplierForPurchaseCart() {
+        _uiState.update {
+            it.copy(
+                assignNewSupplierToActiveCart = true,
+                activeSheet = ActiveSheet.SupplierEditor(null)
+            )
+        }
+    }
     fun applyCatalogSelectionToDraft(
         selectedItems: List<Pair<MasterItemEntity, Int>>,
         preferredSupplier: String = ""
@@ -4697,7 +4736,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.name.equals(clean, ignoreCase = true)
         }
         if (localMatch != null) {
-            openSheet(ActiveSheet.ItemDetail(localMatch))
+            if (_uiState.value.isPickingItemsForPurchaseCart) {
+                addSingleItemToPurchaseCart(localMatch)
+            } else {
+                openSheet(ActiveSheet.ItemDetail(localMatch))
+            }
             return
         }
         viewModelScope.launch {
@@ -4722,7 +4765,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 else -> null
             }
             if (serverItem != null) {
-                openSheet(ActiveSheet.ItemDetail(serverItem))
+                if (_uiState.value.isPickingItemsForPurchaseCart) {
+                    addSingleItemToPurchaseCart(serverItem)
+                } else {
+                    openSheet(ActiveSheet.ItemDetail(serverItem))
+                }
             } else {
                 updateItemSearch(clean)
                 showToast("Barang dengan barcode '$clean' tidak ditemukan.", isWarning = true)

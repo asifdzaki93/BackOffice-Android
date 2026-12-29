@@ -1,6 +1,11 @@
 package com.example
 
+import android.content.Context
+import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -40,7 +45,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FloatingActionButton
@@ -67,7 +71,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -128,6 +135,7 @@ import com.example.ui.components.FluentPrimaryButton
 import com.example.ui.components.FluentSecondaryButton
 import com.example.ui.components.FluentSnackbarHost
 import com.example.ui.components.FluentSubtleButton
+import com.example.ui.components.ReplaceCartDraftDrawer
 import com.example.ui.components.SupervisorOverrideDialog
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.AdminScreen
@@ -195,6 +203,7 @@ private data class BottomNavSpec(
 @Composable
 private fun BackOfficeRoot(vm: MainViewModel) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val opState by vm.operational.state.collectAsStateWithLifecycle()
     val prefs by vm.preferences.collectAsStateWithLifecycle()
@@ -257,15 +266,17 @@ private fun BackOfficeRoot(vm: MainViewModel) {
             val goodsReceiptDraftSummary = draftSummaries.goodsReceipt
             val stockOpnameDraftSummary = draftSummaries.stockOpname
             val isPickingDraftItems = uiState.destination == AppDestination.MASTER && uiState.isPickingItemsForPurchaseDraft
-            val showBulkBar = uiState.destination == AppDestination.MASTER && uiState.isMasterSelectionMode && !isPickingDraftItems
+            val isPickingCartItems = uiState.destination == AppDestination.MASTER && uiState.isPickingItemsForPurchaseCart
+            val showBulkBar = uiState.destination == AppDestination.MASTER && uiState.isMasterSelectionMode && !isPickingDraftItems && !isPickingCartItems
             val showSalesBulkBar = uiState.destination == AppDestination.SALES && uiState.isSalesSelectionMode
             val showPoBulkBar = uiState.destination == AppDestination.PURCHASING && uiState.isPoSelectionMode
-            val showMasterFab = uiState.destination == AppDestination.MASTER && !showBulkBar && !isPickingDraftItems
+            val showMasterFab = uiState.destination == AppDestination.MASTER && !showBulkBar && !isPickingDraftItems && !isPickingCartItems
             val showPurchasingFab = uiState.destination == AppDestination.PURCHASING &&
                 !showPoBulkBar &&
                 uiState.purchasingTab == PurchasingTab.RECEIPTS_PO
             val showHomeAiFab = uiState.destination == AppDestination.HOME &&
                 !isPickingDraftItems &&
+                !isPickingCartItems &&
                 !showBulkBar &&
                 !showSalesBulkBar &&
                 !showPoBulkBar &&
@@ -288,7 +299,7 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                     val useRail = maxWidth >= 600.dp
 
                     Row(modifier = Modifier.fillMaxSize()) {
-                        if (useRail && !isImmersivePdf) {
+                        if (useRail && !isImmersivePdf && !isPickingCartItems) {
                             NavigationRail(
                                 containerColor = FluentTheme.colors.acrylicBarBackground,
                                 modifier = Modifier
@@ -327,7 +338,19 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                             var showInventoryTopMenu by remember { mutableStateOf(false) }
                             var pendingInventoryTopAction by remember { mutableStateOf<InventoryTopAction?>(null) }
-                            if (!isImmersivePdf) {
+                            if (isPickingCartItems) {
+                                val cartLines = uiState.activeGoodsReceiptDraft?.activeLines.orEmpty()
+                                val cartQty = cartLines.sumOf { it.qty.coerceAtLeast(0) }
+                                com.example.ui.components.FullScreenEditorTopBar(
+                                    title = "Katalog Produk",
+                                    subtitle = if (cartLines.isNotEmpty()) {
+                                        "${cartLines.size} barang ($cartQty qty) di keranjang • ketuk + untuk tambah"
+                                    } else {
+                                        "Ketuk + untuk langsung tambah ke keranjang"
+                                    },
+                                    onBack = { vm.returnFromMainCatalogToPurchaseCart() }
+                                )
+                            } else if (!isImmersivePdf) {
                                 val userInitials = remember(uiState.authUserName) {
                                     uiState.authUserName.trim()
                                         .split(Regex("\\s+"))
@@ -437,10 +460,10 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 onToggleSelection = { tab, id -> vm.toggleMasterSelection(tab, id) },
                                                 onSelectAllVisible = { tab, ids -> vm.toggleSelectAllMaster(tab, ids) },
                                                 onClearSelection = {
-                                                    if (uiState.isPickingItemsForPurchaseDraft) {
-                                                        vm.cancelPickingItemsForPurchaseDraft()
-                                                    } else {
-                                                        vm.clearAllMasterSelections()
+                                                    when {
+                                                        uiState.isPickingItemsForPurchaseCart -> vm.returnFromMainCatalogToPurchaseCart()
+                                                        uiState.isPickingItemsForPurchaseDraft -> vm.cancelPickingItemsForPurchaseDraft()
+                                                        else -> vm.clearAllMasterSelections()
                                                     }
                                                 },
                                                 onItemSearch = { vm.updateItemSearch(it) },
@@ -448,7 +471,12 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 onQuickFilterItemStock = { vm.quickFilterItemStock(it) },
                                                 onQuickFilterItemConsignment = { vm.quickFilterItemConsignment() },
                                                 onEditItem = { vm.openSheet(ActiveSheet.ItemDetail(it)) },
-                                                onScanItemBarcode = { vm.scanMasterItemBarcode(it) },
+                                                onScanItemBarcode = {
+                                                    if (isPickingCartItems) {
+                                                        triggerQuickAddVibration(context, haptic)
+                                                    }
+                                                    vm.scanMasterItemBarcode(it)
+                                                },
                                                 onCustomerSearch = { vm.updateCustomerSearch(it) },
                                                 onCustomerMemberFilter = { vm.updateCustomerMemberFilter(it) },
                                                 onResetCustomerFilters = { vm.resetCustomerFilters() },
@@ -465,7 +493,12 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 masterDraftSummary = masterDraftSummary,
                                                 onResumeMasterDraft = { vm.resumeMasterDraft() },
                                                 onDiscardMasterDraft = { vm.clearMasterDraft() },
-                                                isSyncing = uiState.isSyncing
+                                                isSyncing = uiState.isSyncing,
+                                                isCartQuickAddMode = isPickingCartItems,
+                                                onQuickAddToCart = {
+                                                    triggerQuickAddVibration(context, haptic)
+                                                    vm.addSingleItemToPurchaseCart(it)
+                                                }
                                             )
 
                                             AppDestination.SALES -> SalesScreen(
@@ -840,7 +873,8 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                                 items = items,
                                                 suppliers = suppliers,
                                                 employees = employees,
-                                                allowPoMode = uiState.purchaseEditorOriginDestination != AppDestination.PURCHASING
+                                                allowPoMode = uiState.purchaseEditorOriginDestination != AppDestination.PURCHASING ||
+                                                    uiState.purchaseDraftSession?.receiveImmediately == false
                                             )
 
                                             AppDestination.DIRECT_PURCHASE_PICKER -> {
@@ -1091,8 +1125,90 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                             AddPurchaseActionSheet(
                                                 onDismiss = { showPurchasingActionMenu = false },
                                                 onSelectAiReceipt = { vm.openDirectReceiptAiDrawer() },
-                                                onSelectDirectManual = { vm.openDirectManualFormEntry() }
+                                                onSelectDirectManual = { vm.openDirectManualFormEntry() },
+                                                onSelectCreatePo = {
+                                                    vm.openPurchaseEditor(defaultReceiveImmediately = false)
+                                                }
                                             )
+                                        }
+                                    }
+
+                                    // Floating Pill Bar Keranjang saat tambah cepat satu ketukan di Katalog Produk Utama
+                                    val activeCartForPill = uiState.activeGoodsReceiptDraft
+                                    val activeCartLines = remember(activeCartForPill?.lines) {
+                                        activeCartForPill?.activeLines.orEmpty()
+                                    }
+                                    val activeCartQty = remember(activeCartLines) {
+                                        activeCartLines.sumOf { it.qty.coerceAtLeast(0) }
+                                    }
+                                    val activeCartSubtotal = remember(activeCartForPill?.lines, activeCartForPill?.discount, activeCartForPill?.otherCost) {
+                                        activeCartForPill?.grandTotalFor(com.example.data.ai.ReceiptMode.ACTUAL) ?: 0L
+                                    }
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = isPickingCartItems && activeCartLines.isNotEmpty(),
+                                        enter = fadeIn() + slideInVertically { it },
+                                        exit = fadeOut() + slideOutVertically { it },
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .windowInsetsPadding(WindowInsets.navigationBars)
+                                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(28.dp),
+                                            color = FluentTheme.colors.accentBlue,
+                                            shadowElevation = 10.dp,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(28.dp))
+                                                .clickable { vm.returnFromMainCatalogToPurchaseCart() }
+                                                .testTag("master_cart_pill_btn")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    FluentIcon(
+                                                        resId = FluentIcons.CartFilled,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                    Text(
+                                                        text = "${activeCartLines.size} Item ($activeCartQty qty) • ${com.example.ui.FormatUtils.formatRupiah(activeCartSubtotal)}",
+                                                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color.White,
+                                                        maxLines = 1,
+                                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Keranjang",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color.White
+                                                    )
+                                                    FluentIcon(
+                                                        resId = FluentIcons.ChevronRight,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
 
@@ -1296,7 +1412,7 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                                 }
                             }
 
-                            if (!useRail && !isImmersivePdf) {
+                            if (!useRail && !isImmersivePdf && !isPickingCartItems) {
                                 FluentBottomNavBar(
                                     items = navItems,
                                     activeDestination = activeNav,
@@ -1378,60 +1494,14 @@ private fun BackOfficeRoot(vm: MainViewModel) {
                 val activeCount = uiState.activeGoodsReceiptDraft?.activeLines?.size ?: 0
                 val targetLabel = when (pending) {
                     is PendingCartReplacement.Po -> "PO ${pending.po.poNumber}"
-                    is PendingCartReplacement.AiReceipt -> "Scan Struk AI"
+                    is PendingCartReplacement.AiReceipt -> "Scan Nota AI"
                 }
-                AlertDialog(
-                    onDismissRequest = { vm.dismissReplaceCart() },
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(16.dp),
-                    title = {
-                        Text(
-                            text = "Ganti Isi Cart Pembelian?",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    },
-                    text = {
-                        Text(
-                            text = "Cart saat ini masih berisi $activeCount barang aktif. Memuat $targetLabel akan mengganti isi Cart sekarang. Simpan sebagai draf lokal terlebih dahulu?",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    confirmButton = {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FluentPrimaryButton(
-                                text = "Simpan Draf & Ganti",
-                                onClick = { vm.confirmReplaceCart(saveCurrentDraft = true) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("replace_cart_save_btn")
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FluentSubtleButton(
-                                    text = "Batal",
-                                    onClick = { vm.dismissReplaceCart() },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("replace_cart_cancel_btn")
-                                )
-                                FluentSecondaryButton(
-                                    text = "Ganti Tanpa Simpan",
-                                    onClick = { vm.confirmReplaceCart(saveCurrentDraft = false) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("replace_cart_discard_btn")
-                                )
-                            }
-                        }
-                    },
-                    modifier = Modifier.testTag("replace_cart_dialog")
+                ReplaceCartDraftDrawer(
+                    activeCount = activeCount,
+                    targetLabel = targetLabel,
+                    onSaveAndReplace = { vm.confirmReplaceCart(saveCurrentDraft = true) },
+                    onDiscardAndReplace = { vm.confirmReplaceCart(saveCurrentDraft = false) },
+                    onDismiss = { vm.dismissReplaceCart() }
                 )
             }
 
@@ -1987,6 +2057,26 @@ private fun FloatingPurchasingBulkCommandBar(
                 if (showPoActions) {
                     CommandChip("Hapus PO", FluentIcons.Delete, FluentRose.copy(alpha = 0.22f), colors.commandBarDangerFg, onBulkDelete)
                 }
+            }
+        }
+    }
+}
+
+private fun triggerQuickAddVibration(context: Context, haptic: HapticFeedback) {
+    runCatching { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+    runCatching {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (vibrator?.hasVibrator() == true) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(28L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(28L)
             }
         }
     }

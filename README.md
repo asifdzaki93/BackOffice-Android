@@ -97,3 +97,4 @@ Hasil APK berada di `app\build\outputs\apk\release\app-release.apk`.
 ## Rilis
 
 Unduh APK rilis terbaru yang telah ditandatangani melalui halaman [Releases](https://github.com/asifdzaki93/BackOffice-Android/releases).
+

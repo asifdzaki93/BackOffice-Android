@@ -78,6 +78,7 @@ class KasirApiClient(
 
         val reqBuilder = original.newBuilder()
             .header("Accept", "application/json, application/pdf, */*")
+            .header("X-Client-Platform", "Android")
         if (!isPublicEndpoint && !token.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer $token")
         }
